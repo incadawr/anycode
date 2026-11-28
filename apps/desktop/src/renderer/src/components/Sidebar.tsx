@@ -92,19 +92,33 @@ export function backgroundWorkSummary(agents: number, tasks: number): string | n
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
-/** Row button aria-label: "{title}, {status}, {N background agents}, {N background commands}"; `undefined` when none applies. */
+/**
+ * Row button aria-label: "{title}, {status}, {N background agents}, {N background commands}, {details}"; `undefined` when no status or
+ * background work applies. An aria-label replaces the name the button would take from its content, so everything else the row shows
+ * (the "agent" tag, the engine, the worktree) goes in `details`, or a row with work would read as less than one without.
+ */
 export function rowAriaLabel(
   title: string,
   kind: RowStatusKind | null,
   backgroundAgents: number,
   backgroundTasks: number,
+  details: readonly string[] = [],
 ): string | undefined {
   const parts = [
     kind !== null ? ROW_STATUS_LABEL[kind] : null,
     backgroundAgentsLabel(backgroundAgents),
     backgroundTasksLabel(backgroundTasks),
   ].filter((part): part is string => part !== null);
-  return parts.length > 0 ? `${title}, ${parts.join(", ")}` : undefined;
+  return parts.length > 0 ? `${title}, ${[...parts, ...details].join(", ")}` : undefined;
+}
+
+/** The parts of an open row's name that live in its children: the opened-by-agent tag, the engine and the worktree. */
+export function rowNameDetails(row: { openedByAgent?: boolean; engineId?: string; worktree?: { id: string; branch: string } | null }): string[] {
+  return [
+    row.openedByAgent === true ? "opened by an agent" : null,
+    row.engineId !== undefined ? `engine ${row.engineId}` : null,
+    row.worktree ? `worktree ${row.worktree.id}, branch ${row.worktree.branch}` : null,
+  ].filter((part): part is string => part !== null);
 }
 
 /**
@@ -1385,7 +1399,7 @@ export function Sidebar({
                           type="button"
                           className={`sidebar-row sidebar-row-open${row.hostExited ? " sidebar-row-host-exited" : ""}`}
                           aria-current={row.tabId === activeTabId ? "true" : undefined}
-                          aria-label={rowAriaLabel(row.title, statusKind, backgroundAgents, backgroundTasks)}
+                          aria-label={rowAriaLabel(row.title, statusKind, backgroundAgents, backgroundTasks, rowNameDetails(row))}
                           onClick={() => onSelectTab(row.tabId!)}
                           onDoubleClick={() => onRenameRequest(row)}
                           onKeyDown={event => { if (event.key === "F2") { event.preventDefault(); onRenameRequest(row); } }}

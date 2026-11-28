@@ -32,6 +32,7 @@ import {
   backgroundTasksLabel,
   backgroundWorkSummary,
   rowAriaLabel,
+  rowNameDetails,
   PROJECT_MENU_ITEM_COUNT,
   removeProjectDisabledReason,
   sidebarConfirmCopy,
@@ -1042,6 +1043,20 @@ describe("background agents badge labels", () => {
     expect(rowAriaLabel("T", "running", 0, 0)).toBe("T, running");
     expect(rowAriaLabel("T", null, 2, 0)).toBe("T, 2 background agents");
     expect(rowAriaLabel("T", "running", 2, 0)).toBe("T, running, 2 background agents");
+  });
+  it("keeps what the row's children name in the label, since the label replaces them", () => {
+    const details = ["opened by an agent", "engine claude", "worktree w1, branch feat/x"];
+    expect(rowAriaLabel("T", "running", 2, 1, details)).toBe("T, running, 2 background agents, 1 background command, opened by an agent, engine claude, worktree w1, branch feat/x");
+    expect(rowAriaLabel("T", "attention", 0, 0, ["opened by an agent"])).toBe("T, new results, opened by an agent");
+    // Nothing to say about status or work: no label, and the button keeps its content as its name, details included.
+    expect(rowAriaLabel("T", null, 0, 0, details)).toBeUndefined();
+  });
+  it("names the opened-by-agent tag, the engine and the worktree, only the ones the row shows", () => {
+    expect(rowNameDetails({})).toEqual([]);
+    expect(rowNameDetails({ openedByAgent: true })).toEqual(["opened by an agent"]);
+    expect(rowNameDetails({ openedByAgent: false, engineId: "core" })).toEqual(["engine core"]);
+    expect(rowNameDetails({ openedByAgent: true, engineId: "claude", worktree: { id: "w1", branch: "feat/x" } })).toEqual(["opened by an agent", "engine claude", "worktree w1, branch feat/x"]);
+    expect(rowNameDetails({ worktree: null })).toEqual([]);
   });
   it("labels background commands, singular and plural, and nothing for zero", () => {
     expect(backgroundTasksLabel(0)).toBeNull();

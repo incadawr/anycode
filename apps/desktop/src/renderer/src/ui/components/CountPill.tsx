@@ -15,7 +15,7 @@ export interface CountPillProps {
   items: readonly CountPillItem[];
   /** Draws a slowly rotating dashed ring after the items: something is still running. */
   busy?: boolean;
-  /** Plain-words description for hover. The pill itself is not announced: put the same words in the accessible name of the control that contains it. */
+  /** Plain-words description for hover. The pill is `aria-hidden`, so it is not announced: put the same words in the accessible name of the control that contains it. */
   title?: string;
   className?: string;
 }
@@ -29,7 +29,7 @@ export function CountPill({ items, busy = false, title, className }: CountPillPr
   const visible = items.filter((item) => item.count > 0);
   if (visible.length === 0) return null;
   return (
-    <span className={["ak-countpill", className ?? ""].filter(Boolean).join(" ")} title={title}>
+    <span className={["ak-countpill", className ?? ""].filter(Boolean).join(" ")} title={title} aria-hidden="true">
       {visible.map((item) => (
         <span key={item.id} className="ak-countpill__item" data-item={item.id}>
           {item.icon}

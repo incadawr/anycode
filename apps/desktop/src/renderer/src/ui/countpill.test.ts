@@ -29,6 +29,13 @@ it("draws the ring only while busy, and the ring is decorative", () => {
   expect(ring!.getAttribute("focusable")).toBe("false");
 });
 
+it("hides the whole pill from assistive technology and keeps the hover title, as its doc says", () => {
+  const { container } = mount(h(CountPill, { items: [{ id: "a", icon: glyph("a"), count: 3 }], busy: true, title: "3 things" }));
+  const pill = container.querySelector(".ak-countpill")!;
+  expect(pill.getAttribute("aria-hidden")).toBe("true");
+  expect(pill.getAttribute("title")).toBe("3 things");
+});
+
 it("passes the title and class through and is not interactive", () => {
   const { container } = mount(h(CountPill, { items: [{ id: "a", icon: glyph("a"), count: 1 }], title: "1 thing", className: "extra" }));
   const pill = container.querySelector(".ak-countpill")!;

@@ -113,9 +113,9 @@ it("renames open rows by double click and history rows by F2 without resuming", 
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
-async function mountWithStatus(backgroundAgents: number, backgroundTasks = 0): Promise<{ container: HTMLElement; cleanup: () => Promise<void> }> {
+async function mountWithStatus(backgroundAgents: number, backgroundTasks = 0, tab: { openedByAgent?: true } = {}): Promise<{ container: HTMLElement; cleanup: () => Promise<void> }> {
   (window as unknown as { anycode: unknown }).anycode = { listSessions: async () => [session("history")] };
-  useTabsStore.getState().addTab({ tabId: "t", workspace: "/w" });
+  useTabsStore.getState().addTab({ tabId: "t", workspace: "/w", ...tab });
   useTabStatusStore.setState({
     statuses: new Map([["t", { running: true, needsApproval: false, attention: false, backgroundAgents, backgroundTasks }]]),
   });
@@ -124,6 +124,15 @@ async function mountWithStatus(backgroundAgents: number, backgroundTasks = 0): P
   await act(async () => root.render(createElement(Sidebar, { tabs: useTabsStore.getState().tabs, activeTabId: "t", onRenameRequest: noop, onSelectTab: noop, onCloseTab: noop, onTabCreated: noop, onFocusTab: noop, onOpenSettings: noop, collapsed: false, onToggleCollapsed: noop })));
   return { container, cleanup: async () => { await act(async () => root.unmount()); container.remove(); } };
 }
+
+it("keeps the row's own tags in its accessible name when background work replaces the name with a label", async () => {
+  const { container, cleanup } = await mountWithStatus(1, 0, { openedByAgent: true });
+  try {
+    const row = container.querySelector<HTMLButtonElement>(".sidebar-row-open")!;
+    expect(row.querySelector(".sidebar-row-agent")).not.toBeNull();
+    expect(row.getAttribute("aria-label")).toBe("Untitled task, running, 1 background agent, opened by an agent");
+  } finally { await cleanup(); }
+});
 
 it("shows the background agents badge on an open row, before the spinner, with the count in the label", async () => {
   const { container, cleanup } = await mountWithStatus(2);
