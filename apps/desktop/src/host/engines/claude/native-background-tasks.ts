@@ -64,7 +64,9 @@ export class ClaudeNativeBackgroundTasks {
   /**
    * `background_tasks_changed` lists the tasks the CLI still runs in the background. A background command it no longer lists has
    * ended, whether or not its own notification ever arrived: settle it as "unknown" (the outcome is not known), so it does not stay
-   * running. Its notification, if it comes later, still fills in the outcome. Foreground tasks are never listed and are left alone.
+   * running. Its notification, if it comes later, still fills in the outcome. Foreground tasks are never listed and are left alone,
+   * and so are monitors: the captures show the snapshot listing commands and agents, and nothing shows it lists a monitor, so a
+   * monitor missing from it proves nothing.
    */
   settleOmitted(frame: ClaudeStreamMessage): Task[] {
     if (frame.type !== "system" || frame.subtype !== "background_tasks_changed") return [];
@@ -76,7 +78,7 @@ export class ClaudeNativeBackgroundTasks {
     }
     const changed: Task[] = [];
     for (const [id, task] of this.tasks) {
-      if (task.status !== "running" || task.foreground === true || listed.has(id)) continue;
+      if (task.status !== "running" || task.kind !== "bash" || task.foreground === true || listed.has(id)) continue;
       const unknown: Task = { ...task, status: "unknown" };
       this.tasks.set(id, unknown);
       this.settledEarly.add(id);

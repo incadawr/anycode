@@ -174,6 +174,15 @@ describe("native background tasks whose notification is lost", () => {
     expect(tasks.onFrame(frame("task_notification", { task_id: "a", run_id: "run-a", tool_use_id: "tool-a", status: "completed", summary: "done" }))).toMatchObject({ taskId: "a", status: "completed", summary: "done" });
   });
 
+  it("a snapshot does not settle a monitor: nothing shows that it lists monitors", () => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    start(tasks, "m", { task_type: "monitor" });
+    start(tasks, "b");
+    expect(tasks.settleOmitted(frame("background_tasks_changed", { tasks: [] }))).toMatchObject([{ taskId: "b", status: "unknown" }]);
+    expect(tasks.onFrame(frame("task_progress", { task_id: "m", run_id: "run-m", tool_use_id: "tool-m", description: "still watching" }))).toMatchObject({ taskId: "m", status: "running", description: "still watching" });
+    expect(tasks.settleOmitted(frame("background_tasks_changed", { tasks: [] }))).toEqual([]);
+  });
+
   it("a snapshot leaves foreground tasks alone, since it never lists them, and ignores other frames", () => {
     const tasks = new ClaudeNativeBackgroundTasks();
     start(tasks, "fg", { is_backgrounded: false });
