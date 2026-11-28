@@ -13,6 +13,7 @@ import {
   deriveCoarse,
   isTurnCompletion,
   rowStatusKind,
+  SETTLED_AT_FRESH_MS,
   type CoarseStatus,
   type TabStatus,
 } from "./tab-status-store.js";
@@ -438,5 +439,158 @@ describe("tab-status-store — background tasks", () => {
     send({ ...task, taskId: "b", toolCallId: "cb", status: "completed" });
     apply();
     expect(mirror.getState().statuses.get("t1")).toMatchObject({ backgroundTasks: 0, attention: true });
+  });
+});
+
+describe("tab-status-store — an abandon is tied to its own transition", () => {
+  const at = (turn: TurnState["status"], agents: number, abandoned: boolean, tasks = 0, settledAt?: number): CoarseStatus =>
+    ({ ...coarse(turn, false, true, agents, abandoned, tasks), ...(settledAt === undefined ? {} : { backgroundAgentsSettledAt: settledAt }) });
+  const attention = (store: ReturnType<typeof createTabStatusStore>) => store.getState().statuses.get("t1")?.attention;
+
+  it("raises no dot when the agents are abandoned and the cards that kept the tab busy leave a frame later", () => {
+    const store = createTabStatusStore();
+    const apply = (next: CoarseStatus) => store.getState().applyCoarse("t1", next, true);
+    apply(at("running", 1, false));
+    // The CLI went away: the count goes to 0 flagged as an abandon while the cards are still there ...
+    apply(at("running", 0, true));
+    expect(attention(store)).toBe(false);
+    // ... and their cancelled ends then take the tab from busy to idle. That edge is the abandon's, not a completion.
+    apply(at("idle", 0, true));
+    expect(attention(store)).toBe(false);
+  });
+
+  it("raises no dot when the work is abandoned on an idle tab in one update", () => {
+    const store = createTabStatusStore();
+    store.getState().applyCoarse("t1", at("idle", 0, false, 1), true);
+    store.getState().applyCoarse("t1", at("idle", 0, true, 0), true);
+    expect(attention(store)).toBe(false);
+  });
+
+  it("a turn that starts after an abandon makes it history: the turn's completion is real, though the flag is still set", () => {
+    const store = createTabStatusStore();
+    const apply = (next: CoarseStatus) => store.getState().applyCoarse("t1", next, true);
+    apply(at("running", 1, false));
+    apply(at("running", 0, true));
+    apply(at("idle", 0, true));
+    apply(at("running", 0, true));
+    apply(at("idle", 0, true));
+    expect(attention(store)).toBe(true);
+  });
+
+  it("new work makes it history too: the next completion of that work is real", () => {
+    const store = createTabStatusStore();
+    const apply = (next: CoarseStatus) => store.getState().applyCoarse("t1", next, true);
+    apply(at("idle", 0, false, 1));
+    apply(at("idle", 0, true, 0));
+    expect(attention(store)).toBe(false);
+    apply(at("idle", 0, true, 1));
+    apply(at("idle", 0, false, 0));
+    expect(attention(store)).toBe(true);
+  });
+
+  it("an abandon that waits for an edge that never comes does not swallow the completion of later work", () => {
+    const store = createTabStatusStore();
+    const apply = (next: CoarseStatus) => store.getState().applyCoarse("t1", next, true);
+    apply(at("running", 1, false));
+    apply(at("running", 0, true));   // marked, and the tab is still busy
+    apply(at("running", 1, false));  // new work while still busy
+    apply(at("idle", 1, false));     // busy ends, work goes on: nothing to raise
+    apply(at("idle", 0, false));     // the work completes
+    expect(attention(store)).toBe(true);
+  });
+
+  it("the flag alone, set while the tab had no work, marks nothing", () => {
+    const store = createTabStatusStore();
+    const apply = (next: CoarseStatus) => store.getState().applyCoarse("t1", next, true);
+    apply(at("idle", 0, true));
+    apply(at("running", 0, true));
+    apply(at("idle", 0, true));
+    expect(attention(store)).toBe(true);
+  });
+
+  it("is not applied on a host that is not live", () => {
+    const store = createTabStatusStore();
+    store.getState().applyCoarse("t1", at("idle", 0, false, 1), true);
+    store.getState().applyCoarse("t1", { ...at("idle", 0, true, 0), live: false }, true);
+    expect(attention(store)).toBe(false);
+  });
+
+  it("remove and reset forget a pending mark", () => {
+    const store = createTabStatusStore();
+    store.getState().applyCoarse("t1", at("running", 1, false), true);
+    store.getState().applyCoarse("t1", at("running", 0, true), true);
+    store.getState().remove("t1");
+    store.getState().applyCoarse("t1", at("idle", 0, false, 0), true);
+    store.getState().applyCoarse("t1", at("running", 0, false), true);
+    store.getState().applyCoarse("t1", at("idle", 0, false), true);
+    expect(attention(store)).toBe(true);
+    store.getState().applyCoarse("t1", at("running", 1, false), true);
+    store.getState().applyCoarse("t1", at("running", 0, true), true);
+    store.getState().reset();
+    store.getState().applyCoarse("t1", at("idle", 0, false), true);
+    store.getState().applyCoarse("t1", at("running", 0, false), true);
+    store.getState().applyCoarse("t1", at("idle", 0, false), true);
+    expect(attention(store)).toBe(true);
+  });
+});
+
+describe("tab-status-store — whether anyone was looking when the work ended", () => {
+  const at = (settledAt: number | undefined, agents: number, tasks = 0, turn: TurnState["status"] = "idle"): CoarseStatus =>
+    ({ ...coarse(turn, false, true, agents, false, tasks), ...(settledAt === undefined ? {} : { backgroundAgentsSettledAt: settledAt }) });
+  const attention = (store: ReturnType<typeof createTabStatusStore>) => store.getState().statuses.get("t1")?.attention;
+
+  it("a result that ended while the tab was on screen stays seen when the report comes after the user left", () => {
+    const store = createTabStatusStore();
+    store.getState().applyCoarse("t1", at(undefined, 1), false);
+    // The report arrives with the tab already in the background, but the work ended while it was visible.
+    store.getState().applyCoarse("t1", at(Date.now() - 100, 0), true, () => false);
+    expect(attention(store)).toBe(false);
+  });
+
+  it("raises the dot when the tab was already in the background at that moment", () => {
+    const store = createTabStatusStore();
+    store.getState().applyCoarse("t1", at(undefined, 1), true);
+    store.getState().applyCoarse("t1", at(Date.now() - 100, 0), true, () => true);
+    expect(attention(store)).toBe(true);
+  });
+
+  it("asks about the moment the work ended, not the moment of the report", () => {
+    const store = createTabStatusStore();
+    const settledAt = Date.now() - 200;
+    const asked: number[] = [];
+    store.getState().applyCoarse("t1", at(undefined, 1), true);
+    store.getState().applyCoarse("t1", at(settledAt, 0), true, (when) => { asked.push(when); return true; });
+    expect(asked).toEqual([settledAt]);
+  });
+
+  it("an old settle time is not read: work that ends later, with no new report, uses the arrival", () => {
+    const store = createTabStatusStore();
+    const stale = Date.now() - SETTLED_AT_FRESH_MS - 1;
+    store.getState().applyCoarse("t1", at(stale, 0, 1), true);
+    store.getState().applyCoarse("t1", at(stale, 0, 0), true, () => false);
+    expect(attention(store)).toBe(true);
+  });
+
+  it("without a lookup the arrival decides, as before", () => {
+    const store = createTabStatusStore();
+    store.getState().applyCoarse("t1", at(undefined, 1), false);
+    store.getState().applyCoarse("t1", at(Date.now() - 100, 0), false);
+    expect(attention(store)).toBe(false);
+    const other = createTabStatusStore();
+    other.getState().applyCoarse("t1", at(undefined, 1), true);
+    other.getState().applyCoarse("t1", at(Date.now() - 100, 0), true);
+    expect(attention(other)).toBe(true);
+  });
+
+  it("does not touch a turn completion, which is decided on arrival", () => {
+    const store = createTabStatusStore();
+    store.getState().applyCoarse("t1", at(undefined, 0, 0, "running"), true);
+    store.getState().applyCoarse("t1", at(Date.now() - 100, 0, 0, "idle"), true, () => false);
+    expect(attention(store)).toBe(true);
+  });
+
+  it("deriveCoarse carries the time the engine's count really reached 0", () => {
+    expect(deriveCoarse(deriveInput("idle", "ready", null, new Set(), { count: 0, abandoned: false, settledAt: 42 })).backgroundAgentsSettledAt).toBe(42);
+    expect(deriveCoarse(deriveInput("idle", "ready", null, new Set(), { count: 1, abandoned: false })).backgroundAgentsSettledAt).toBeUndefined();
   });
 });

@@ -50,6 +50,13 @@ export interface TabStatus {
 }
 
 /**
+ * A `settledAt` older than this is not read: background work that ended long ago says nothing about who was looking now (a command
+ * that finishes later with no engine report carries the stale time of an earlier drop). The host holds a drop to 0 for 250 ms, so a
+ * second is room for the report to arrive.
+ */
+export const SETTLED_AT_FRESH_MS = 1000;
+
+/**
  * Raw coarse projection of one tab store's state (input to `applyCoarse`).
  * `live` gates BOTH rendering (a dead/handshaking host neither "runs" nor
  * "needs approval" — host_exited already has its own danger channel via
@@ -64,8 +71,10 @@ export interface CoarseStatus {
   live: boolean;
   /** The engine's background agents (Claude CLI today) plus running detached children, regardless of liveness (`applyCoarse` gates it). */
   backgroundAgents: number;
-  /** The session ended with the engine's agents unsettled: their drop to 0 is not a completion. */
+  /** The session ended with the engine's work unsettled: the drop to 0 that comes with it, and the turn edge that follows, are not completions. */
   backgroundAgentsAbandoned: boolean;
+  /** When the engine's count really dropped to 0; the report of it is later (the host holds a drop back). Absent for any other change. */
+  backgroundAgentsSettledAt?: number;
   /** Running background Bash/monitor tasks, regardless of liveness (`applyCoarse` gates it). */
   backgroundTasks: number;
 }
@@ -102,6 +111,7 @@ export function deriveCoarse(
     live: state.connection === "ready",
     backgroundAgents: state.engineBackgroundAgents.count + state.runningBackgroundChildren,
     backgroundAgentsAbandoned: state.engineBackgroundAgents.abandoned,
+    ...(state.engineBackgroundAgents.settledAt === undefined ? {} : { backgroundAgentsSettledAt: state.engineBackgroundAgents.settledAt }),
     backgroundTasks: state.runningBackgroundTasks,
   };
 }
@@ -157,15 +167,23 @@ export interface TabStatusState {
    *  - backgroundAgents = next.live ? next.backgroundAgents : 0
    *  - backgroundTasks  = next.live ? next.backgroundTasks : 0
    *  - agentsCompleted  = stored total (agents + tasks) > 0 && shown total === 0 && next.live
-   *    && next.turn !== "running" && !next.backgroundAgentsAbandoned
-   *    (work settling mid-turn, or an abandoned session, are not completions)
+   *    && next.turn !== "running" (work settling mid-turn is not a completion)
+   *  - abandon       = the engine flagged `backgroundAgentsAbandoned` while the stored tab had work. It is tied to THAT transition, not
+   *    to the flag: the work ends, and the next completion edge, if any (the turn the work kept alive going idle, which can arrive
+   *    a frame later), is not a completion either. The mark is cleared by the next edge it swallows, by a turn that starts, and by
+   *    new work, so it never outlives the transition it belongs to. The flag alone stays set until new work starts and is not read.
    *  - attention     = running ? false            // a new turn clears it
-   *                  : completion || agentsCompleted ? background  // set only when unseen
-   *                  : stored.attention            // otherwise sticky
+   *                  : completion ? background    // set only when unseen
+   *                  : agentsCompleted ? backgroundAtSettle  // set only when unseen at the moment the work ended
+   *                  : stored.attention           // otherwise sticky
    * `background` (activeTabId !== tabId) is read by the CALLER at event time —
-   * the completion moment decides, not registration order.
+   * the completion moment decides, not registration order. The one exception
+   * is the end of background work: the host reports a drop to 0 a quarter of a
+   * second late, so `backgroundAt(settledAt)` asks whether the tab was in the
+   * background when the work really ended, which is how a result seen on screen
+   * stays seen when the user switches tabs inside that quarter second.
    */
-  applyCoarse(tabId: string, next: CoarseStatus, background: boolean): void;
+  applyCoarse(tabId: string, next: CoarseStatus, background: boolean, backgroundAt?: (at: number) => boolean): void;
 
   /** Marks a visit: clears `attention` for `tabId`. No-op (no set, same map identity) when nothing to clear. */
   clearAttention(tabId: string): void;
@@ -179,25 +197,39 @@ export interface TabStatusState {
 
 /** Builds a tab-status store instance; the factory exists so tests get an isolated store instead of sharing the singleton. */
 export function createTabStatusStore() {
+  /**
+   * Per tab: the work it had just ended by abandon (see `applyCoarse`). Outside the state on purpose: it is bookkeeping for the next
+   * completion edge, not something the sidebar draws, and a write to it must not notify anyone.
+   */
+  const abandonMark = new Map<string, boolean>();
   return create<TabStatusState>()((set, get) => ({
     statuses: new Map<string, TabStatus>(),
 
-    applyCoarse(tabId, next, background): void {
+    applyCoarse(tabId, next, background, backgroundAt): void {
       const prev = get().statuses.get(tabId);
       const running = next.live && next.turn === "running";
       const needsApproval = next.live && next.needsApproval;
-      const completed =
-        prev !== undefined && next.live && isTurnCompletion(prev.running ? "running" : "idle", next.turn);
+      const turnEdge = prev !== undefined && next.live && isTurnCompletion(prev.running ? "running" : "idle", next.turn);
       const backgroundAgents = next.live ? next.backgroundAgents : 0;
       const backgroundTasks = next.live ? next.backgroundTasks : 0;
-      const agentsCompleted =
-        prev !== undefined &&
-        prev.backgroundAgents + prev.backgroundTasks > 0 &&
-        backgroundAgents + backgroundTasks === 0 &&
-        next.live &&
-        next.turn !== "running" &&
-        !next.backgroundAgentsAbandoned;
-      const attention = running ? false : completed || agentsCompleted ? background : (prev?.attention ?? false);
+      const hadWork = prev !== undefined && prev.backgroundAgents + prev.backgroundTasks > 0;
+      const hasWork = backgroundAgents + backgroundTasks > 0;
+      const workEdge = hadWork && !hasWork && next.live && next.turn !== "running";
+      // The abandon: the engine flags it in the very update in which the tab's work goes to 0. What it ended is not a completion, and
+      // neither is the turn edge it may cause a frame later (the work's cards leave, the tab stops looking busy).
+      const abandonNow = next.live && next.backgroundAgentsAbandoned && hadWork && !hasWork;
+      // A turn that starts or new work makes an earlier mark history.
+      const startedWork = (running && prev?.running !== true) || (!hadWork && hasWork);
+      const marked = abandonNow || (abandonMark.get(tabId) === true && !startedWork);
+      const completed = turnEdge && !marked;
+      const agentsCompleted = workEdge && !marked;
+      // An edge swallows the mark; until one comes it waits.
+      const keepMark = marked && !(turnEdge || workEdge);
+      if (keepMark) abandonMark.set(tabId, true);
+      else abandonMark.delete(tabId);
+      const settledAt = next.backgroundAgentsSettledAt;
+      const backgroundAtSettle = settledAt !== undefined && Date.now() - settledAt <= SETTLED_AT_FRESH_MS && backgroundAt !== undefined ? backgroundAt(settledAt) : background;
+      const attention = running ? false : completed ? background : agentsCompleted ? backgroundAtSettle : (prev?.attention ?? false);
       if (
         prev !== undefined &&
         prev.running === running &&
@@ -224,6 +256,7 @@ export function createTabStatusStore() {
     },
 
     remove(tabId): void {
+      abandonMark.delete(tabId);
       if (!get().statuses.has(tabId)) {
         return;
       }
@@ -233,6 +266,7 @@ export function createTabStatusStore() {
     },
 
     reset(): void {
+      abandonMark.clear();
       set({ statuses: new Map<string, TabStatus>() });
     },
   }));

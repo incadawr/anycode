@@ -496,6 +496,17 @@ export function createTabRegistry(
     }
   }
 
+  // When each tab was last on screen: `[from, to]`, `to` null while it still is. The status mirror asks whether a tab was in view at the
+  // moment background work finished, which can be earlier than the event that says so (the host holds a drop to 0 back for a quarter of
+  // a second, and the user may switch tabs inside it). Only the latest span matters for an event that recent. A tab with no record has
+  // been on screen since before this registry looked, or never.
+  const visibleSpans = new Map<string, { from: number; to: number | null }>();
+  const wasBackgroundAt = (tabId: string, at: number): boolean => {
+    const span = visibleSpans.get(tabId);
+    if (span === undefined) return tabsStore.getState().activeTabId !== tabId;
+    return !(span.from <= at && (span.to === null || at <= span.to));
+  };
+
   // R10 visit-clear (slice-R10-cut §2.3): a tab BECOMING ACTIVE is the "visit"
   // that marks its unseen completion seen — watched here, at the store level,
   // because setActiveTab has many callers (sidebar click, ⌘1-9, palette
@@ -507,6 +518,15 @@ export function createTabRegistry(
   // as the registry itself (app lifetime for the singleton; per-instance in
   // tests, which build isolated store pairs anyway).
   tabsStore.subscribe((state, prevState) => {
+    if (state.activeTabId !== prevState.activeTabId) {
+      const now = Date.now();
+      if (prevState.activeTabId !== null) {
+        visibleSpans.set(prevState.activeTabId, { from: visibleSpans.get(prevState.activeTabId)?.from ?? 0, to: now });
+      }
+      if (state.activeTabId !== null) {
+        visibleSpans.set(state.activeTabId, { from: now, to: null });
+      }
+    }
     if (state.activeTabId !== prevState.activeTabId && state.activeTabId !== null) {
       statusStore.getState().clearAttention(state.activeTabId);
     }
@@ -785,7 +805,7 @@ export function createTabRegistry(
           // was "unseen". Seeded synchronously so the mirror never has a gap
           // between a tab existing and its status being readable.
           const mirrorStatus = (state: DesktopState): void => {
-            statusStore.getState().applyCoarse(tabId, deriveCoarse(state), tabsStore.getState().activeTabId !== tabId);
+            statusStore.getState().applyCoarse(tabId, deriveCoarse(state), tabsStore.getState().activeTabId !== tabId, at => wasBackgroundAt(tabId, at));
           };
           entry.unsubscribeStatus = entry.store.subscribe(mirrorStatus);
           mirrorStatus(entry.store.getState());
@@ -952,6 +972,7 @@ export function createTabRegistry(
       tabsStore.getState().removeTab(tabId);
       terminalView.dispose(tabId);
       statusStore.getState().remove(tabId);
+      visibleSpans.delete(tabId);
     },
 
     sendToTab(tabId, message): void {

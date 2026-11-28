@@ -1527,8 +1527,11 @@ export interface DesktopState {
   backgroundChildren: WireBackgroundChild[];
   /** `countRunningBackgroundChildren(backgroundChildren)`, kept in step so the per-tab status derivation stays O(1). */
   runningBackgroundChildren: number;
-  /** The engine's background agent count as the host last reported it (Claude CLI today); `abandoned` = the session ended with agents unsettled. */
-  engineBackgroundAgents: { count: number; abandoned: boolean };
+  /**
+   * The engine's background agent count as the host last reported it (Claude CLI today). `abandoned` = the session ended with work unsettled
+   * (it stays true until new work starts). `settledAt` = when a count of 0 really happened, which is earlier than its report.
+   */
+  engineBackgroundAgents: { count: number; abandoned: boolean; settledAt?: number };
   /** Running Bash/monitor tasks the composer lists (`claudeBackgroundTasks`), kept in step so the per-tab status derivation stays O(1). */
   runningBackgroundTasks: number;
   recentBackgroundChildren: WireBackgroundChild[];
@@ -1944,8 +1947,11 @@ interface SessionSlice {
   backgroundChildren: WireBackgroundChild[];
   /** `countRunningBackgroundChildren(backgroundChildren)`, kept in step so the per-tab status derivation stays O(1). */
   runningBackgroundChildren: number;
-  /** The engine's background agent count as the host last reported it (Claude CLI today); `abandoned` = the session ended with agents unsettled. */
-  engineBackgroundAgents: { count: number; abandoned: boolean };
+  /**
+   * The engine's background agent count as the host last reported it (Claude CLI today). `abandoned` = the session ended with work unsettled
+   * (it stays true until new work starts). `settledAt` = when a count of 0 really happened, which is earlier than its report.
+   */
+  engineBackgroundAgents: { count: number; abandoned: boolean; settledAt?: number };
   /** Running Bash/monitor tasks the composer lists (`claudeBackgroundTasks`), kept in step so the per-tab status derivation stays O(1). */
   runningBackgroundTasks: number;
   recentBackgroundChildren: WireBackgroundChild[];
@@ -2551,6 +2557,16 @@ export function snapshotBlockAnchor(
  * construct an isolated store with an injected `FrameScheduler` test double
  * instead of sharing a single store's buffered-delta state across test cases.
  */
+/**
+ * New running work makes an earlier abandon history: the flag says the work that just ended did so because its engine went away, so it
+ * must not outlive that work and swallow the completion of the next command. Spread into the update that raises the running count.
+ */
+function abandonEnded(state: Pick<DesktopState, "runningBackgroundTasks" | "engineBackgroundAgents">, nextRunning: number): Partial<Pick<DesktopState, "engineBackgroundAgents">> {
+  return nextRunning > state.runningBackgroundTasks && state.engineBackgroundAgents.abandoned
+    ? { engineBackgroundAgents: { ...state.engineBackgroundAgents, abandoned: false } }
+    : {};
+}
+
 export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler, projectionMaps?: {
   streams: Map<string, string>;
   reasoning: Map<string, { key: string; attempt?: number }>;
@@ -4997,9 +5013,9 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
           return;
         case "engine_background_agents":
           set(state =>
-            state.engineBackgroundAgents.count === event.count && state.engineBackgroundAgents.abandoned === event.abandoned
+            state.engineBackgroundAgents.count === event.count && state.engineBackgroundAgents.abandoned === event.abandoned && state.engineBackgroundAgents.settledAt === event.settledAt
               ? state
-              : { engineBackgroundAgents: { count: event.count, abandoned: event.abandoned } },
+              : { engineBackgroundAgents: { count: event.count, abandoned: event.abandoned, ...(event.settledAt === undefined ? {} : { settledAt: event.settledAt }) } },
           );
           return;
         case "claude_background_task":
@@ -6323,10 +6339,10 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
           case "task_list":
             // Renderer Panels sub-slice D: full snapshot replacement; output is
             // carried by task_output chunks below because core exposes a cursor.
-            set((state) => ({
-              backgroundTasks: message.tasks,
-              runningBackgroundTasks: badgeTaskCount(state.engine?.id, state.claudeBackgroundTasks, message.tasks),
-            }));
+            set((state) => {
+              const runningBackgroundTasks = badgeTaskCount(state.engine?.id, state.claudeBackgroundTasks, message.tasks);
+              return { backgroundTasks: message.tasks, runningBackgroundTasks, ...abandonEnded(state, runningBackgroundTasks) };
+            });
             return;
           case "task_output":
             if (message.snapshot !== null) {
@@ -6334,9 +6350,11 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
                 const backgroundTasks = state.backgroundTasks.some((task) => task.taskId === message.snapshot!.taskId)
                   ? state.backgroundTasks.map((task) => (task.taskId === message.snapshot!.taskId ? message.snapshot! : task))
                   : [...state.backgroundTasks, message.snapshot!];
+                const runningBackgroundTasks = badgeTaskCount(state.engine?.id, state.claudeBackgroundTasks, backgroundTasks);
                 return {
                 backgroundTasks,
-                runningBackgroundTasks: badgeTaskCount(state.engine?.id, state.claudeBackgroundTasks, backgroundTasks),
+                runningBackgroundTasks,
+                ...abandonEnded(state, runningBackgroundTasks),
                 backgroundTaskOutput:
                   message.newOutput.length === 0
                     ? state.backgroundTaskOutput
@@ -6745,9 +6763,17 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
               });
             }
             // The pill counts only the engine that is live now.
+            // Commands the engine we left was running are not finished by this: when the pill's count falls because of the switch (core's
+            // own tasks stop counting once the tab is on another engine), flag it as an abandon in the same snapshot, so the sidebar mirror
+            // raises no completion dot even when the tab is no longer the one on screen by the time this arrives.
             set((current) => {
               const count = badgeTaskCount(current.engine?.id ?? message.engine, current.claudeBackgroundTasks, current.backgroundTasks);
-              return count === current.runningBackgroundTasks ? current : { runningBackgroundTasks: count };
+              if (count === current.runningBackgroundTasks) return current;
+              return {
+                runningBackgroundTasks: count,
+                ...(count < current.runningBackgroundTasks && !current.engineBackgroundAgents.abandoned ? { engineBackgroundAgents: { ...current.engineBackgroundAgents, abandoned: true } } : {}),
+                ...abandonEnded(current, count),
+              };
             });
             return;
           }

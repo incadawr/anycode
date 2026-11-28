@@ -10103,6 +10103,37 @@ describe("runningBackgroundTasks", () => {
       sendTask(store, { taskId: "x", toolCallId: "cx", status: "running" });
       expect(store.getState().runningBackgroundTasks).toBe(2);
     });
+    it("leaving core drops its running commands from the count and flags the abandon, so no completion follows", () => {
+      const store = createDesktopStore();
+      store.setState({ engine: { id: "core" } } as never);
+      store.getState().applyHostMessage({ type: "task_list", tasks: [coreTask("a", "running")] as never });
+      expect(store.getState().runningBackgroundTasks).toBe(1);
+      store.getState().applyHostMessage({ type: "engine_switched", requestId: "sw", engine: "claude", previousEngine: "core" });
+      expect(store.getState().runningBackgroundTasks).toBe(0);
+      expect(store.getState().engineBackgroundAgents.abandoned).toBe(true);
+    });
+
+    it("clears an abandon when core starts a command, from a snapshot or a live update, so the next completion is real", () => {
+      const abandoned = () => {
+        const store = createDesktopStore();
+        store.setState({ engine: { id: "core" }, engineBackgroundAgents: { count: 0, abandoned: true } } as never);
+        return store;
+      };
+      const fromSnapshot = abandoned();
+      fromSnapshot.getState().applyHostMessage({ type: "task_list", tasks: [coreTask("b", "running")] as never });
+      expect(fromSnapshot.getState().runningBackgroundTasks).toBe(1);
+      expect(fromSnapshot.getState().engineBackgroundAgents.abandoned).toBe(false);
+      const fromUpdate = abandoned();
+      fromUpdate.getState().applyHostMessage({ type: "task_output", taskId: "c", snapshot: coreTask("c", "running") as never, newOutput: "" });
+      expect(fromUpdate.getState().engineBackgroundAgents.abandoned).toBe(false);
+    });
+
+    it("keeps an abandon while nothing new runs: a snapshot of settled or unchanged work does not clear it", () => {
+      const store = createDesktopStore();
+      store.setState({ engine: { id: "core" }, engineBackgroundAgents: { count: 0, abandoned: true } } as never);
+      store.getState().applyHostMessage({ type: "task_list", tasks: [coreTask("a", "completed")] as never });
+      expect(store.getState().engineBackgroundAgents.abandoned).toBe(true);
+    });
   });
 
   describe("leaving the Claude engine", () => {
@@ -10131,6 +10162,16 @@ describe("runningBackgroundTasks", () => {
       idle.getState().applyHostMessage({ type: "engine_switched", requestId: "sw", engine: "core", previousEngine: "claude" });
       expect(idle.getState().engineBackgroundAgents.abandoned).toBe(false);
     });
+  });
+
+  it("keeps the time a count of 0 really happened, and drops it with the next count", () => {
+    const store = createDesktopStore();
+    const send = (event: object) => store.getState().applyHostMessage({ type: "agent_event", turnId: "detached-subagent", event: event as never });
+    send({ type: "engine_background_agents", count: 1, abandoned: false });
+    send({ type: "engine_background_agents", count: 0, abandoned: false, settledAt: 1234 });
+    expect(store.getState().engineBackgroundAgents).toEqual({ count: 0, abandoned: false, settledAt: 1234 });
+    send({ type: "engine_background_agents", count: 1, abandoned: false });
+    expect(store.getState().engineBackgroundAgents).toEqual({ count: 1, abandoned: false });
   });
 
   it("flags the engine abandon when a running task becomes unknown, and clears it when new work starts", () => {
