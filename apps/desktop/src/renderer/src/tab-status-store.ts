@@ -57,6 +57,26 @@ export interface TabStatus {
 export const SETTLED_AT_FRESH_MS = 1000;
 
 /**
+ * Whether the end of background work went unseen. Normally that is `background`, the arrival of the update. The host reports a drop of
+ * the engine's agents to 0 a quarter of a second after it happened, and `backgroundAt(settledAt)` says whether the tab was in the
+ * background when it really did. Both must say "background": a tab that was hidden at the time and has been visited since is on
+ * screen now, and a dot on the tab being looked at would stay until the next visit. The settle time belongs to the agents' drop, so
+ * it is read only when the agents dropped in this very update (a command that ends later is judged on arrival), and only while fresh.
+ */
+function workEndedUnseen(
+  next: CoarseStatus,
+  prev: TabStatus | undefined,
+  backgroundAgents: number,
+  background: boolean,
+  backgroundAt: ((at: number) => boolean) | undefined,
+): boolean {
+  const settledAt = next.backgroundAgentsSettledAt;
+  if (!background || backgroundAt === undefined || settledAt === undefined) return background;
+  if (prev === undefined || prev.backgroundAgents <= backgroundAgents || Date.now() - settledAt > SETTLED_AT_FRESH_MS) return background;
+  return backgroundAt(settledAt);
+}
+
+/**
  * Raw coarse projection of one tab store's state (input to `applyCoarse`).
  * `live` gates BOTH rendering (a dead/handshaking host neither "runs" nor
  * "needs approval" — host_exited already has its own danger channel via
@@ -226,10 +246,8 @@ export function createTabStatusStore() {
       // An edge swallows the mark; until one comes it waits.
       const keepMark = marked && !(turnEdge || workEdge);
       if (keepMark) abandonMark.set(tabId, true);
-      else abandonMark.delete(tabId);
-      const settledAt = next.backgroundAgentsSettledAt;
-      const backgroundAtSettle = settledAt !== undefined && Date.now() - settledAt <= SETTLED_AT_FRESH_MS && backgroundAt !== undefined ? backgroundAt(settledAt) : background;
-      const attention = running ? false : completed ? background : agentsCompleted ? backgroundAtSettle : (prev?.attention ?? false);
+      else if (abandonMark.size > 0) abandonMark.delete(tabId);
+      const attention = running ? false : completed ? background : agentsCompleted ? workEndedUnseen(next, prev, backgroundAgents, background, backgroundAt) : (prev?.attention ?? false);
       if (
         prev !== undefined &&
         prev.running === running &&

@@ -804,8 +804,9 @@ export function createTabRegistry(
           // activeTabId at the completion moment decides whether the completion
           // was "unseen". Seeded synchronously so the mirror never has a gap
           // between a tab existing and its status being readable.
+          const backgroundAt = (at: number): boolean => wasBackgroundAt(tabId, at);
           const mirrorStatus = (state: DesktopState): void => {
-            statusStore.getState().applyCoarse(tabId, deriveCoarse(state), tabsStore.getState().activeTabId !== tabId, at => wasBackgroundAt(tabId, at));
+            statusStore.getState().applyCoarse(tabId, deriveCoarse(state), tabsStore.getState().activeTabId !== tabId, backgroundAt);
           };
           entry.unsubscribeStatus = entry.store.subscribe(mirrorStatus);
           mirrorStatus(entry.store.getState());

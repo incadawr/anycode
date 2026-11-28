@@ -572,6 +572,33 @@ describe("tab-status-store — whether anyone was looking when the work ended", 
     expect(attention(store)).toBe(true);
   });
 
+  it("a tab that was hidden when the work ended and is on screen by the time it is reported gets no dot", () => {
+    const store = createTabStatusStore();
+    store.getState().applyCoarse("t1", at(undefined, 1), true);
+    // The user visited the tab inside the hold: it is not in the background now, though it was when the work ended.
+    store.getState().applyCoarse("t1", at(Date.now() - 100, 0), false, () => true);
+    expect(attention(store)).toBe(false);
+  });
+
+  it("reads the settle time only when the agents dropped in this update: a command that ends later is judged on arrival", () => {
+    const store = createTabStatusStore();
+    const settledAt = Date.now() - 100;
+    store.getState().applyCoarse("t1", at(settledAt, 0, 1), true);
+    const asked: number[] = [];
+    // The agents were already at 0; the command ends now, in the background, with the agents' settle time still in the state.
+    store.getState().applyCoarse("t1", at(settledAt, 0, 0), true, (when) => { asked.push(when); return false; });
+    expect(asked).toEqual([]);
+    expect(attention(store)).toBe(true);
+  });
+
+  it("asks nothing when the tab is on screen or the work did not end", () => {
+    const store = createTabStatusStore();
+    const asked: number[] = [];
+    store.getState().applyCoarse("t1", at(undefined, 1), false);
+    store.getState().applyCoarse("t1", at(Date.now() - 100, 0), false, (when) => { asked.push(when); return true; });
+    expect(asked).toEqual([]);
+  });
+
   it("without a lookup the arrival decides, as before", () => {
     const store = createTabStatusStore();
     store.getState().applyCoarse("t1", at(undefined, 1), false);

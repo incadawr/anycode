@@ -2646,6 +2646,22 @@ describe("tab-registry — status mirror (slice-R10)", () => {
       } finally { vi.useRealTimers(); }
     });
 
+    it("a tab that was hidden when the work ended and is visited inside the hold gets no dot on screen", () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(1_000_000);
+        const { tabsStore, statusStore, portB } = twoTabs();
+        vi.setSystemTime(1_000_100);
+        portB.emit(count(1));
+        vi.setSystemTime(1_000_300);
+        tabsStore.getState().setActiveTab("tab-b");
+        // The work ended at 1_000_250 while tab-b was hidden; the user opened it before the held report came.
+        vi.setSystemTime(1_000_400);
+        portB.emit(count(0, 1_000_250));
+        expect(statusStore.getState().statuses.get("tab-b")).toMatchObject({ backgroundAgents: 0, attention: false });
+      } finally { vi.useRealTimers(); }
+    });
+
     it("a tab that comes back and leaves again is asked about its latest stay", () => {
       vi.useFakeTimers();
       try {
