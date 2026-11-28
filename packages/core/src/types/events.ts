@@ -240,9 +240,14 @@ export type AgentEvent =
    * How many agents the session's engine has working in the background. Emitted
    * today by the Claude engine, so another engine can emit the same event
    * later. `abandoned` is true when the count fell to 0 because the engine
-   * process that ran them is gone, not because they finished.
+   * process that ran them is gone, not because they finished. `settledAt` is
+   * set on a drop to 0: the epoch ms at which the count really reached 0, which
+   * is earlier than this event when the drop was held back to rule out a
+   * transient 0 (an agent restarted right after its command ended). A consumer
+   * that cares whether anyone was looking at the moment the work finished reads
+   * it instead of the arrival time.
    */
-  | { type: "engine_background_agents"; count: number; abandoned: boolean }
+  | { type: "engine_background_agents"; count: number; abandoned: boolean; settledAt?: number }
   /** Ephemeral unassigned Claude output; never a transcript or history item. */
   | { type: "claude_turn_preview"; preview: { text: string; tools: Array<{ id: string; name: string; status: "preparing" | "requested" | "completed" | "failed" }> } | null }
   | { type: "turn_start"; turn: number }

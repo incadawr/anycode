@@ -3771,9 +3771,12 @@ describe("ClaudeEngine — the CLI's own background agents", () => {
     // that ends the card; its 0 is reported once BACKGROUND_AGENTS_ZERO_HOLD_MS has passed.
     await vi.waitFor(() => expect(counts()).toEqual([
       { type: "engine_background_agents", count: 1, abandoned: false },
-      { type: "engine_background_agents", count: 0, abandoned: false },
+      { type: "engine_background_agents", count: 0, abandoned: false, settledAt: expect.any(Number) },
     ]));
-    expect(detached.indexOf(counts()[1]!)).toBeGreaterThan(detached.findIndex((event) => event.type === "subagent_end"));
+    const endAt = detached.findIndex((event) => event.type === "subagent_end");
+    // The card's end has to exist: findIndex answers -1 for none, and every index is greater than that.
+    expect(endAt).toBeGreaterThanOrEqual(0);
+    expect(detached.indexOf(counts()[1]!)).toBeGreaterThan(endAt);
     await engine.dispose("session-close");
     expect(counts()).toHaveLength(2);
   });

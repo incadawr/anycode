@@ -341,7 +341,7 @@ describe("ClaudeSubagentTasks — an agent resumed by SendMessage", () => {
 });
 
 describe("ClaudeSubagentTasks — background agent count", () => {
-  type Update = { count: number; abandoned: boolean };
+  type Update = { count: number; abandoned: boolean; settledAt?: number };
   function tracker(): { tasks: ClaudeSubagentTasks; updates: Update[] } {
     const updates: Update[] = [];
     return { tasks: new ClaudeSubagentTasks(() => {}, (update) => updates.push(update)), updates };
@@ -365,7 +365,7 @@ describe("ClaudeSubagentTasks — background agent count", () => {
     feed(tasks, "w0-19-background-agent.jsonl");
     expect(updates).toEqual([{ count: 1, abandoned: false }]);
     vi.advanceTimersByTime(BACKGROUND_AGENTS_ZERO_HOLD_MS);
-    expect(updates).toEqual([{ count: 1, abandoned: false }, { count: 0, abandoned: false }]);
+    expect(updates).toEqual([{ count: 1, abandoned: false }, { count: 0, abandoned: false, settledAt: expect.any(Number) }]);
   });
 
   it("w0-20 (a foreground agent) reports nothing", () => {
@@ -398,7 +398,7 @@ describe("ClaudeSubagentTasks — background agent count", () => {
       { count: 1, abandoned: false },
       { count: 2, abandoned: false },
       { count: 1, abandoned: false },
-      { count: 0, abandoned: false },
+      { count: 0, abandoned: false, settledAt: expect.any(Number) },
     ]);
   });
 
@@ -409,7 +409,7 @@ describe("ClaudeSubagentTasks — background agent count", () => {
     vi.advanceTimersByTime(BACKGROUND_AGENTS_ZERO_HOLD_MS - 1);
     expect(updates).toEqual([{ count: 1, abandoned: false }]);
     vi.advanceTimersByTime(1);
-    expect(updates).toEqual([{ count: 1, abandoned: false }, { count: 0, abandoned: false }]);
+    expect(updates).toEqual([{ count: 1, abandoned: false }, { count: 0, abandoned: false, settledAt: expect.any(Number) }]);
     vi.runAllTimers();
     expect(updates).toHaveLength(2);
   });
@@ -472,7 +472,26 @@ describe("ClaudeSubagentTasks — background agent count", () => {
     updates.length = 0;
     feed(tasks, "w0-19-background-agent.jsonl");
     vi.runAllTimers();
-    expect(updates).toEqual([{ count: 1, abandoned: false }, { count: 0, abandoned: false }]);
+    expect(updates).toEqual([{ count: 1, abandoned: false }, { count: 0, abandoned: false, settledAt: expect.any(Number) }]);
+  });
+
+  it("reports when the held 0 really happened, not when the hold ended", () => {
+    const { tasks, updates } = tracker();
+    vi.setSystemTime(10_000);
+    tasks.onFrame(started("a"));
+    vi.setSystemTime(20_000);
+    tasks.onFrame(settled("a"));
+    vi.advanceTimersByTime(BACKGROUND_AGENTS_ZERO_HOLD_MS);
+    expect(updates.at(-1)).toEqual({ count: 0, abandoned: false, settledAt: 20_000 });
+    expect(Date.now()).toBe(20_000 + BACKGROUND_AGENTS_ZERO_HOLD_MS);
+  });
+
+  it("a non-zero count and an abandon carry no settle time", () => {
+    const { tasks, updates } = tracker();
+    tasks.onFrame(started("a"));
+    expect(updates).toEqual([{ count: 1, abandoned: false }]);
+    tasks.abandonAll();
+    expect(updates.at(-1)).toEqual({ count: 0, abandoned: true });
   });
 
   it("detachLive does not change the count", () => {

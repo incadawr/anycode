@@ -112,6 +112,8 @@ export class ClaudeSubagentTasks {
   private publishedCount = 0;
   /** A pending report of 0, started when the count dropped to it. */
   private zeroHold: ReturnType<typeof setTimeout> | undefined;
+  /** When the count dropped to the 0 that is held; reported with it, since the report itself is late. */
+  private zeroSince = 0;
   private disposed = false;
 
   /**
@@ -122,7 +124,7 @@ export class ClaudeSubagentTasks {
   constructor(
     private readonly detach: (event: AgentEvent) => void = () => {},
     /** Receives the number of agents working in the background whenever it changes. */
-    private readonly onBackgroundAgents: (update: { count: number; abandoned: boolean }) => void = () => {},
+    private readonly onBackgroundAgents: (update: { count: number; abandoned: boolean; settledAt?: number }) => void = () => {},
   ) {}
 
   /** Check before translating: translation consumes a terminal task. */
@@ -156,9 +158,10 @@ export class ClaudeSubagentTasks {
     this.lastCount = count;
     if (count === 0) {
       if (this.publishedCount === 0 || this.zeroHold !== undefined || this.disposed) return;
+      this.zeroSince = Date.now();
       this.zeroHold = setTimeout(() => {
         this.zeroHold = undefined;
-        this.publish(0, false);
+        this.publish(0, false, this.zeroSince);
       }, BACKGROUND_AGENTS_ZERO_HOLD_MS);
       this.zeroHold.unref?.();
       return;
@@ -167,9 +170,9 @@ export class ClaudeSubagentTasks {
     if (count !== this.publishedCount) this.publish(count, false);
   }
 
-  private publish(count: number, abandoned: boolean): void {
+  private publish(count: number, abandoned: boolean, settledAt?: number): void {
     this.publishedCount = count;
-    this.onBackgroundAgents({ count, abandoned });
+    this.onBackgroundAgents({ count, abandoned, ...(settledAt === undefined ? {} : { settledAt }) });
   }
 
   private cancelZeroHold(): void {
