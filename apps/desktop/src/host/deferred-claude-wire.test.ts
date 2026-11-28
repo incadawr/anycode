@@ -326,3 +326,32 @@ it("a detached command that is still running replays once as running after a rel
     expect(commandEvents(received).map((m) => (m as { event: { status: string } }).event.status)).toEqual(["running"]);
   } finally { await close(); }
 });
+
+it("does not replay a command started inside a turn from the ring: a reload sees only its latest state", async () => {
+  const { received, send, settle, close, session } = await wireFixture();
+  try {
+    await settle();
+    // Started inside the owner's turn: it rides the ring with the turn's own id. It finishes later, outside any turn.
+    session.emitAgentEvent(detachedCommand("running"));
+    session.emitDetachedSubagentEvent(detachedCommand("running"));
+    session.emitDetachedSubagentEvent(detachedCommand("completed"));
+    await settle();
+    received.length = 0;
+    send({ type: "ui_ready" });
+    await settle();
+    expect(commandEvents(received).map((m) => (m as { event: { status: string } }).event.status)).toEqual(["completed"]);
+  } finally { await close(); }
+});
+
+it("still replays the rest of the ring on reload", async () => {
+  const { received, send, settle, close, session } = await wireFixture();
+  try {
+    await settle();
+    session.emitAgentEvent({ type: "engine_notice", level: "info", message: "kept in the ring" } as never);
+    await settle();
+    received.length = 0;
+    send({ type: "ui_ready" });
+    await settle();
+    expect(received.filter((m) => m.type === "agent_event" && m.event.type === "engine_notice")).toHaveLength(1);
+  } finally { await close(); }
+});

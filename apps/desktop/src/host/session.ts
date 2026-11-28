@@ -430,10 +430,16 @@ export class Outbound {
     this.write(message);
   }
 
-  /** Re-posts the whole ring buffer to the current port (on ui_ready). */
+  /**
+   * Re-posts the whole ring buffer to the current port (on ui_ready), except the Claude background commands: ui_ready re-sends the
+   * latest state of each remembered command right after, and a ring copy would replay its history first (running, then completed),
+   * which a renderer that just reloaded reads as a command that finished while nobody looked. That holds for a command started
+   * inside a turn as much as for a detached one.
+   */
   replay(): void {
     for (const message of this.buffer) {
       if (message.type === "steer_requeued" && this.settledRequests.has(message.requestId)) continue;
+      if (message.type === "agent_event" && message.event.type === "claude_background_task") continue;
       this.write(message);
     }
   }
