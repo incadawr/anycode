@@ -3,10 +3,21 @@ import type { ClaudeStreamMessage } from "./protocol.js";
 
 type Task = Extract<AgentEvent, { type: "claude_background_task" }>;
 
+/** The terminal status a CLI status word stands for, or undefined for a word that does not end a task. */
+function terminalStatus(value: unknown): "completed" | "failed" | "stopped" | undefined {
+  return value === "completed" ? "completed" : value === "failed" ? "failed" : value === "stopped" || value === "killed" ? "stopped" : undefined;
+}
+
 /** Tracks explicit native task lifecycle frames. Unknown task types are ignored. */
 export class ClaudeNativeBackgroundTasks {
   private readonly tasks = new Map<string, Task>();
   private readonly runs = new Map<string, string>();
+  /**
+   * Tasks settled by a terminal `task_updated` patch or by a snapshot that stopped listing them, before their own
+   * `task_notification`. The notification is what carries the summary and the output file, so it still enriches the record when
+   * it comes; if it never comes, the task is no longer left "running".
+   */
+  private readonly settledEarly = new Set<string>();
   /**
    * Tasks the CLI tracks for a FOREGROUND tool call (`is_backgrounded:false`),
    * of any task type: a long Bash command or a foreground Agent. CLI 2.1.330
@@ -50,6 +61,30 @@ export class ClaudeNativeBackgroundTasks {
     return changed;
   }
 
+  /**
+   * `background_tasks_changed` lists the tasks the CLI still runs in the background. A background command it no longer lists has
+   * ended, whether or not its own notification ever arrived: settle it as "unknown" (the outcome is not known), so it does not stay
+   * running. Its notification, if it comes later, still fills in the outcome. Foreground tasks are never listed and are left alone.
+   */
+  settleOmitted(frame: ClaudeStreamMessage): Task[] {
+    if (frame.type !== "system" || frame.subtype !== "background_tasks_changed") return [];
+    const listed = new Set<string>();
+    const items = (frame as Record<string, unknown>).tasks;
+    for (const item of Array.isArray(items) ? items : []) {
+      const id = item && typeof item === "object" ? (item as Record<string, unknown>).task_id : undefined;
+      if (typeof id === "string") listed.add(id);
+    }
+    const changed: Task[] = [];
+    for (const [id, task] of this.tasks) {
+      if (task.status !== "running" || task.foreground === true || listed.has(id)) continue;
+      const unknown: Task = { ...task, status: "unknown" };
+      this.tasks.set(id, unknown);
+      this.settledEarly.add(id);
+      changed.push(unknown);
+    }
+    return changed;
+  }
+
   knowsNotification(frame: ClaudeStreamMessage): boolean {
     if (frame.type !== "system" || frame.subtype !== "task_notification") return false;
     const f = frame as Record<string, unknown>;
@@ -74,12 +109,23 @@ export class ClaudeNativeBackgroundTasks {
         description: typeof f.description === "string" ? f.description : "", startedAt: Date.now(), status: "running",
         ...(f.is_backgrounded === false ? { foreground: true as const } : {}) };
       this.tasks.set(id, task);
+      this.settledEarly.delete(id);
       if (typeof f.run_id === "string") this.runs.set(id, f.run_id);
       else this.runs.delete(id);
       return task;
     }
     if (f.subtype === "task_updated") {
       const patch = f.patch && typeof f.patch === "object" ? f.patch as Record<string, unknown> : undefined;
+      const ended = terminalStatus(patch?.status);
+      if (ended !== undefined) {
+        const running = this.tasks.get(id);
+        const known = this.runs.get(id);
+        if (!running || running.status !== "running" || (known && typeof f.run_id === "string" && known !== f.run_id)) return undefined;
+        const settled: Task = { ...running, status: ended };
+        this.tasks.set(id, settled);
+        this.settledEarly.add(id);
+        return settled;
+      }
       if (patch?.is_backgrounded !== true) return undefined;
       if (this.foregroundRunMatches(id, f)) this.foreground.delete(id);
       const current = this.tasks.get(id);
@@ -91,7 +137,9 @@ export class ClaudeNativeBackgroundTasks {
       return moved;
     }
     const old = this.tasks.get(id);
-    if (!old || (old.status !== "running" && !(old.status === "unknown" && f.subtype === "task_notification")) || (typeof f.tool_use_id === "string" && f.tool_use_id !== old.toolCallId)) return undefined;
+    // A settled record still takes its own notification (an abandoned task, or one settled early), to learn its outcome and summary.
+    const enrichable = f.subtype === "task_notification" && (old?.status === "unknown" || this.settledEarly.has(id));
+    if (!old || (old.status !== "running" && !enrichable) || (typeof f.tool_use_id === "string" && f.tool_use_id !== old.toolCallId)) return undefined;
     const run = this.runs.get(id);
     if (run && typeof f.run_id === "string" && run !== f.run_id) return undefined;
     if (f.subtype === "task_progress") {
@@ -101,8 +149,9 @@ export class ClaudeNativeBackgroundTasks {
       return task;
     }
     if (f.subtype !== "task_notification") return undefined;
-    const status = f.status === "completed" ? "completed" : f.status === "failed" ? "failed" : f.status === "stopped" || f.status === "killed" ? "stopped" : undefined;
+    const status = terminalStatus(f.status);
     if (!status) return undefined;
+    this.settledEarly.delete(id);
     const task: Task = { ...old, status,
       ...(typeof f.summary === "string" ? { summary: f.summary } : {}),
       ...(typeof f.output_file === "string" ? { outputFile: f.output_file } : {}) };

@@ -2603,6 +2603,7 @@ export class ClaudeEngine implements SessionEngine {
           for (const event of this.subagentTasks.onFrame(frame)) this.emitDetached(event);
           const task = this.nativeBackgroundTasks.onFrame(frame);
           if (task) this.emitDetached(task);
+          for (const settled of this.nativeBackgroundTasks.settleOmitted(frame)) this.emitDetached(settled);
           continue;
         }
         if (frame.type === "system") {
@@ -3216,6 +3217,7 @@ export class ClaudeEngine implements SessionEngine {
         for (const event of this.subagentTasks.onFrame(frame)) this.emitDetached(event);
         const task = this.nativeBackgroundTasks.onFrame(frame);
         if (task) this.emitDetached(task);
+        for (const settled of this.nativeBackgroundTasks.settleOmitted(frame)) this.emitDetached(settled);
         this.trackNotification(frame, knownSubagent || (task !== undefined && task.status !== "running"));
         return;
       }
