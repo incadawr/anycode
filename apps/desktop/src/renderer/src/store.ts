@@ -5034,14 +5034,17 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             for (const key of keys.slice(0, Math.max(0, keys.length - 100))) delete byCall[key];
             const claudeBackgroundTasks = [...tasks.filter(task => task.status === "running"), ...tasks.filter(task => task.status !== "running").slice(-5)];
             // The CLI going away settles its running commands as "unknown" (abandonAll) without an engine_background_agents abandon when only commands ran:
-            // flag it here, in the same snapshot, so the sidebar mirror raises no completion dot. New running work makes that abandon history.
+            // flag it here, in the same snapshot as the LAST of them, so the sidebar mirror raises no completion dot. One command settling as
+            // "unknown" while others still run (a snapshot stopped listing it) is not the CLI going away: a flag set then would swallow the
+            // genuine completion of the others. New running work makes that abandon history.
+            const runningBackgroundTasks = badgeTaskCount(state.engine?.id, claudeBackgroundTasks, state.backgroundTasks);
             const abandoned = previous?.status === "running" && event.status === "unknown"
-              ? true
+              ? runningBackgroundTasks === 0 || state.engineBackgroundAgents.abandoned
               : previous?.status !== "running" && event.status === "running" ? false : state.engineBackgroundAgents.abandoned;
             return {
               claudeTaskByToolCall: byCall,
               claudeBackgroundTasks,
-              runningBackgroundTasks: badgeTaskCount(state.engine?.id, claudeBackgroundTasks, state.backgroundTasks),
+              runningBackgroundTasks,
               ...(abandoned !== state.engineBackgroundAgents.abandoned ? { engineBackgroundAgents: { ...state.engineBackgroundAgents, abandoned } } : {}),
             };
           });
