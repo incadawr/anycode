@@ -298,3 +298,117 @@ describe("agent census rules", () => {
     expect(countWorkingBackgroundAgents(census)).toBe(1);
   });
 });
+
+describe("agent census identity of a run", () => {
+  const notified = (taskId: string, fields: Record<string, unknown>) => system("task_notification", { task_id: taskId, status: "completed", ...fields });
+
+  it("a late notification of an earlier call does not settle a task resumed under another call, when no run id is there to say so", () => {
+    const census = fold(started("t", { tool_use_id: "call-a" }), started("t", { tool_use_id: "call-b" }));
+    expect(countWorkingBackgroundAgents(census)).toBe(1);
+    const late = reduceAgentCensus(census, notified("t", { tool_use_id: "call-a" }));
+    expect(late).toBe(census);
+    expect(countWorkingBackgroundAgents(reduceAgentCensus(census, notified("t", { tool_use_id: "call-b" })))).toBe(0);
+  });
+
+  it("a run id on only one side falls back to the tool call, and one on both sides decides alone", () => {
+    const oneSide = fold(started("t", { tool_use_id: "call-b" }));
+    expect(reduceAgentCensus(oneSide, notified("t", { run_id: "r1", tool_use_id: "call-a" }))).toBe(oneSide);
+    const bothSides = fold(started("t", { run_id: "r2", tool_use_id: "call-b" }));
+    expect(reduceAgentCensus(bothSides, notified("t", { run_id: "r1", tool_use_id: "call-b" }))).toBe(bothSides);
+    expect(countWorkingBackgroundAgents(reduceAgentCensus(bothSides, notified("t", { run_id: "r2", tool_use_id: "call-other" })))).toBe(0);
+  });
+
+  it("a frame or an entry without a tool call still matches, as before", () => {
+    const census = fold(started("t"));
+    expect(countWorkingBackgroundAgents(reduceAgentCensus(census, notified("t", { tool_use_id: "call-a" })))).toBe(0);
+    const named = fold(started("t", { tool_use_id: "call-a" }));
+    expect(countWorkingBackgroundAgents(reduceAgentCensus(named, notified("t", {})))).toBe(0);
+  });
+
+  it("an update patch of an earlier call is ignored the same way", () => {
+    const census = fold(started("t", { tool_use_id: "call-b" }));
+    const stale = reduceAgentCensus(census, system("task_updated", { task_id: "t", tool_use_id: "call-a", patch: { status: "completed" } }));
+    expect(stale).toBe(census);
+  });
+});
+
+describe("agent census foreground work of a settled agent", () => {
+  const settled = (...list: ClaudeStreamMessage[]) => reduceAgentCensus(fold(...list), system("task_notification", { task_id: "p", status: "completed" }));
+
+  it("retires a foreground child and its command when the owning agent settles", () => {
+    const census = settled(
+      started("p"),
+      started("f", { parent_task_id: "p", is_backgrounded: false }),
+      started("c", { task_type: "local_bash", parent_task_id: "f", is_backgrounded: false }),
+    );
+    expect(census.get("f")?.running).toBe(false);
+    expect(census.has("c")).toBe(false);
+    expect(countWorkingBackgroundAgents(census)).toBe(0);
+  });
+
+  it("keeps a background child of the agent that settled", () => {
+    const census = settled(started("p"), started("bgchild", { parent_task_id: "p" }));
+    expect(census.get("bgchild")?.running).toBe(true);
+    expect(countWorkingBackgroundAgents(census)).toBe(1);
+  });
+
+  it("retires foreground children when a snapshot omits their parent too", () => {
+    const census = fold(started("p"), started("f", { parent_task_id: "p", is_backgrounded: false }));
+    const next = reduceAgentCensus(census, system("background_tasks_changed", { tasks: [] }));
+    expect(next.get("p")?.running).toBe(false);
+    expect(next.get("f")?.running).toBe(false);
+  });
+
+  it("holds the settled cap when every completed parent leaves a foreground child behind", () => {
+    let census: AgentCensus = EMPTY_AGENT_CENSUS;
+    for (let i = 0; i < 700; i += 1) {
+      census = reduceAgentCensus(census, started(`p${i}`));
+      census = reduceAgentCensus(census, started(`f${i}`, { parent_task_id: `p${i}`, is_backgrounded: false }));
+      census = reduceAgentCensus(census, system("task_notification", { task_id: `p${i}`, status: "completed" }));
+    }
+    expect(census.size).toBeLessThanOrEqual(500);
+    expect([...census.values()].every((entry) => !entry.running)).toBe(true);
+  });
+});
+
+describe("agent census from background_tasks_changed", () => {
+  const snapshot = (...tasks: Record<string, unknown>[]) => system("background_tasks_changed", { tasks });
+
+  it("counts a listed agent whose task_started was missed, for its whole run", () => {
+    const census = reduceAgentCensus(EMPTY_AGENT_CENSUS, snapshot({ task_id: "a", run_id: "r1", task_type: "local_agent" }));
+    expect(countWorkingBackgroundAgents(census)).toBe(1);
+    expect(countWorkingBackgroundAgents(reduceAgentCensus(census, system("task_notification", { task_id: "a", run_id: "r1", status: "completed" })))).toBe(0);
+  });
+
+  it("does not add an entry without a task type, or a type it does not count", () => {
+    expect(reduceAgentCensus(EMPTY_AGENT_CENSUS, snapshot({ task_id: "a" }))).toBe(EMPTY_AGENT_CENSUS);
+    expect(reduceAgentCensus(EMPTY_AGENT_CENSUS, snapshot({ task_id: "m", task_type: "monitor" }))).toBe(EMPTY_AGENT_CENSUS);
+  });
+
+  it("adds a listed command only under a known agent, and then the waiting agent counts", () => {
+    expect(reduceAgentCensus(EMPTY_AGENT_CENSUS, snapshot({ task_id: "b", task_type: "local_bash", parent_task_id: "a" }))).toBe(EMPTY_AGENT_CENSUS);
+    const census = fold(started("a"), system("task_notification", { task_id: "a", status: "completed" }));
+    expect(countWorkingBackgroundAgents(census)).toBe(0);
+    const waiting = reduceAgentCensus(census, snapshot({ task_id: "b", task_type: "local_bash", parent_task_id: "a" }));
+    expect(waiting.get("b")?.kind).toBe("command");
+    expect(countWorkingBackgroundAgents(waiting)).toBe(1);
+  });
+
+  it("restarts an agent the snapshot lists under a new run", () => {
+    const census = fold(started("a", { run_id: "r1" }), system("task_notification", { task_id: "a", run_id: "r1", status: "completed" }));
+    const next = reduceAgentCensus(census, snapshot({ task_id: "a", run_id: "r2", task_type: "local_agent" }));
+    expect(next.get("a")).toMatchObject({ running: true, runId: "r2" });
+  });
+
+  it("does not bring back an agent it already settled when the same run is still listed", () => {
+    const census = fold(started("a", { run_id: "r1" }), system("task_notification", { task_id: "a", run_id: "r1", status: "completed" }));
+    expect(reduceAgentCensus(census, snapshot({ task_id: "a", run_id: "r1", task_type: "local_agent" }))).toBe(census);
+  });
+
+  it("moves a foreground entry the snapshot now lists to the background", () => {
+    const census = fold(started("a", { is_backgrounded: false }));
+    expect(countWorkingBackgroundAgents(census)).toBe(0);
+    const next = reduceAgentCensus(census, snapshot({ task_id: "a", task_type: "local_agent" }));
+    expect(countWorkingBackgroundAgents(next)).toBe(1);
+  });
+});

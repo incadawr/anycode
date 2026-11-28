@@ -37,6 +37,17 @@
  * `task_notification`. The two frames are one apart on the wire, the update
  * first; the badge only needs the status, the card needs the final usage.
  *
+ * A foreground child cannot outlive the agent that owns it, so when an agent
+ * settles, its running foreground agents and commands are retired with it. Without
+ * that, a child a snapshot never omitted would stay running forever and keep its
+ * settled parent safe from eviction, and the settled-entry cap would not hold.
+ *
+ * `background_tasks_changed` lists the backgrounded tasks and nothing else. It
+ * also adds a listed `local_agent` (or a `local_bash` of a known agent) the census
+ * never saw start (a missed `task_started`), so it is counted for its whole run, and
+ * it moves a foreground entry it now lists to the background. An entry without a
+ * `task_type` is ignored.
+ *
  * Never mutates: every reduction returns a new map, or the very same one when
  * the frame changes nothing.
  */
@@ -47,6 +58,11 @@ export interface AgentCensusAgent {
   readonly kind: "agent";
   /** The CLI's `run_id`; absent on an older CLI. A frame of an earlier run must not settle the current one. */
   readonly runId?: string;
+  /**
+   * The `tool_use_id` of the call that started this run. Where a run id is missing on either side it tells a late frame of an
+   * earlier call from the current run: a task resumed under another call keeps its `task_id`.
+   */
+  readonly toolUseId?: string;
   readonly parentTaskId?: string;
   /** The CLI's `is_backgrounded`; absent counts as backgrounded. */
   readonly backgrounded: boolean;
@@ -57,6 +73,7 @@ export interface AgentCensusAgent {
 export interface AgentCensusCommand {
   readonly kind: "command";
   readonly runId?: string;
+  readonly toolUseId?: string;
   /** The agent that started it. */
   readonly parentTaskId: string;
   /** False for a foreground command, kept only so a later patch can background it. */
@@ -85,9 +102,15 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-/** A frame without a run_id, or an entry without one, matches. */
-function sameRun(entry: AgentCensusEntry, runId: string | undefined): boolean {
-  return runId === undefined || entry.runId === undefined || runId === entry.runId;
+/**
+ * Whether a frame belongs to the entry's current run: the run ids decide when both carry one, else the `tool_use_id` when both
+ * carry one (the card tracker's identity rule, subagent-tasks.ts), else the frame matches.
+ */
+function sameRun(entry: AgentCensusEntry, fields: Record<string, unknown>): boolean {
+  const runId = text(fields.run_id);
+  if (runId !== undefined && entry.runId !== undefined) return runId === entry.runId;
+  const toolUseId = text(fields.tool_use_id);
+  return toolUseId === undefined || entry.toolUseId === undefined || toolUseId === entry.toolUseId;
 }
 
 function withEntry(census: AgentCensus, taskId: string, entry: AgentCensusEntry): AgentCensus {
@@ -133,8 +156,33 @@ function evictSettled(census: Map<string, AgentCensusEntry>): Map<string, AgentC
   return census;
 }
 
+/**
+ * Retires the running foreground agents and commands whose owning agent has settled: a foreground call ends with its caller, and
+ * nothing later would say so. Follows chains (a foreground agent's own foreground children), bounded like the lineage walk.
+ */
+function retireOrphanedForeground(census: AgentCensus): AgentCensus {
+  let current = census;
+  for (let pass = 0; pass < MAX_DEPTH; pass += 1) {
+    const orphans: string[] = [];
+    for (const [id, entry] of current) {
+      if (!entry.running || entry.backgrounded || entry.parentTaskId === undefined) continue;
+      const parent = current.get(entry.parentTaskId);
+      if (parent?.kind === "agent" && !parent.running) orphans.push(id);
+    }
+    if (orphans.length === 0) break;
+    const next = new Map(current);
+    for (const id of orphans) {
+      const entry = next.get(id)!;
+      if (entry.kind === "command") next.delete(id);
+      else next.set(id, { ...entry, running: false });
+    }
+    current = next;
+  }
+  return current === census ? census : evictSettled(new Map(current));
+}
+
 function reduceCommand(census: AgentCensus, taskId: string, entry: AgentCensusCommand, fields: Record<string, unknown>): AgentCensus {
-  if (!sameRun(entry, text(fields.run_id))) return census;
+  if (!sameRun(entry, fields)) return census;
   if (fields.subtype === "task_notification") return withoutEntry(census, taskId);
   const patch = record(fields.patch);
   const status = text(patch?.status);
@@ -152,12 +200,14 @@ export function reduceAgentCensus(census: AgentCensus, frame: ClaudeStreamMessag
       const taskType = text(fields.task_type);
       if (taskId === undefined) return census;
       const runId = text(fields.run_id);
+      const toolUseId = text(fields.tool_use_id);
       const parentTaskId = text(fields.parent_task_id);
       if (taskType === "local_bash") {
         if (parentTaskId === undefined || census.get(parentTaskId)?.kind !== "agent") return census;
         return withEntry(census, taskId, {
           kind: "command",
           ...(runId === undefined ? {} : { runId }),
+          ...(toolUseId === undefined ? {} : { toolUseId }),
           parentTaskId,
           backgrounded: fields.is_backgrounded !== false,
           running: true,
@@ -167,6 +217,7 @@ export function reduceAgentCensus(census: AgentCensus, frame: ClaudeStreamMessag
       return withEntry(census, taskId, {
         kind: "agent",
         ...(runId === undefined ? {} : { runId }),
+        ...(toolUseId === undefined ? {} : { toolUseId }),
         ...(parentTaskId === undefined ? {} : { parentTaskId }),
         backgrounded: fields.is_backgrounded !== false,
         running: true,
@@ -176,31 +227,63 @@ export function reduceAgentCensus(census: AgentCensus, frame: ClaudeStreamMessag
       const entry = taskId === undefined ? undefined : census.get(taskId);
       if (taskId === undefined || entry === undefined) return census;
       if (entry.kind === "command") return reduceCommand(census, taskId, entry, fields);
-      if (!sameRun(entry, text(fields.run_id))) return census;
+      if (!sameRun(entry, fields)) return census;
       const patch = record(fields.patch);
       const status = text(patch?.status);
       const settles = entry.running && status !== undefined && TERMINAL_STATUS.has(status);
       const moves = !entry.backgrounded && patch?.is_backgrounded === true;
       if (!settles && !moves) return census;
-      return withEntry(census, taskId, { ...entry, backgrounded: entry.backgrounded || moves, running: entry.running && !settles });
+      const next = withEntry(census, taskId, { ...entry, backgrounded: entry.backgrounded || moves, running: entry.running && !settles });
+      return settles ? retireOrphanedForeground(next) : next;
     }
     case "task_notification": {
       const entry = taskId === undefined ? undefined : census.get(taskId);
       if (taskId === undefined || entry === undefined) return census;
       if (entry.kind === "command") return reduceCommand(census, taskId, entry, fields);
-      if (!entry.running || !sameRun(entry, text(fields.run_id))) return census;
-      return withEntry(census, taskId, { ...entry, running: false });
+      if (!entry.running || !sameRun(entry, fields)) return census;
+      return retireOrphanedForeground(withEntry(census, taskId, { ...entry, running: false }));
     }
     case "background_tasks_changed": {
-      const listed = new Set((Array.isArray(fields.tasks) ? fields.tasks : []).map((task) => text(record(task)?.task_id)));
+      const listed = new Map<string, Record<string, unknown>>();
+      for (const item of Array.isArray(fields.tasks) ? fields.tasks : []) {
+        const fieldsOfTask = record(item);
+        const id = text(fieldsOfTask?.task_id);
+        if (fieldsOfTask !== null && id !== undefined) listed.set(id, fieldsOfTask);
+      }
       let next: Map<string, AgentCensusEntry> | undefined;
       for (const [id, entry] of census) {
-        if (!entry.running || !entry.backgrounded || listed.has(id)) continue;
-        next ??= new Map(census);
-        if (entry.kind === "command") next.delete(id);
-        else next.set(id, { ...entry, running: false });
+        const item = listed.get(id);
+        if (item === undefined) {
+          if (!entry.running || !entry.backgrounded) continue;
+          next ??= new Map(census);
+          if (entry.kind === "command") next.delete(id);
+          else next.set(id, { ...entry, running: false });
+        } else if (entry.running && !entry.backgrounded && sameRun(entry, item)) {
+          // Listed means backgrounded: a foreground entry that now appears has moved to the background.
+          next ??= new Map(census);
+          next.set(id, { ...entry, backgrounded: true });
+        }
       }
-      return next === undefined ? census : evictSettled(next);
+      // What the snapshot lists and the census does not know, or knows only as another run, started without a frame we saw.
+      for (const [id, item] of listed) {
+        const known = (next ?? census).get(id);
+        const runId = text(item.run_id);
+        if (known !== undefined && (known.running || runId === undefined || known.runId === undefined || known.runId === runId)) continue;
+        const parentTaskId = text(item.parent_task_id);
+        const taskType = text(item.task_type);
+        let entry: AgentCensusEntry | undefined;
+        if (taskType === "local_bash") {
+          if (parentTaskId !== undefined && (next ?? census).get(parentTaskId)?.kind === "agent") {
+            entry = { kind: "command", ...(runId === undefined ? {} : { runId }), parentTaskId, backgrounded: true, running: true };
+          }
+        } else if (taskType === "local_agent") {
+          entry = { kind: "agent", ...(runId === undefined ? {} : { runId }), ...(parentTaskId === undefined ? {} : { parentTaskId }), backgrounded: true, running: true };
+        }
+        if (entry === undefined) continue;
+        next ??= new Map(census);
+        next.set(id, entry);
+      }
+      return next === undefined ? census : retireOrphanedForeground(evictSettled(next));
     }
     default:
       return census;
