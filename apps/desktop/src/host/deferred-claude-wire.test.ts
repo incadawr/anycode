@@ -292,3 +292,37 @@ it.each([[[0]], [[1, 0]]])("ui_ready sends no count event when the count is 0 (%
     expect(countEvents(received)).toEqual([]);
   } finally { await close(); }
 });
+
+const detachedCommand = (status: "running" | "completed") => ({ type: "claude_background_task" as const, taskId: "cmd", toolCallId: "tool-cmd", kind: "bash" as const, description: "sleep 5", startedAt: 1, status });
+const commandEvents = (received: HostToUiMessage[]) => received.filter((m) => m.type === "agent_event" && m.event.type === "claude_background_task");
+
+it("delivers a detached command live outside the replay ring, so a reload sees only its latest state", async () => {
+  const { received, send, settle, close, session } = await wireFixture();
+  try {
+    await settle();
+    received.length = 0;
+    session.emitDetachedSubagentEvent(detachedCommand("running"));
+    session.emitDetachedSubagentEvent(detachedCommand("completed"));
+    await settle();
+    // Live: both transitions reach a renderer that is attached.
+    expect(commandEvents(received).map((m) => (m as { event: { status: string } }).event.status)).toEqual(["running", "completed"]);
+    received.length = 0;
+    send({ type: "ui_ready" });
+    await settle();
+    // Reload: one copy, the remembered latest state. A ring copy would replay running and then completed, which a fresh renderer
+    // reads as a command that finished while nobody looked.
+    expect(commandEvents(received).map((m) => (m as { event: { status: string } }).event.status)).toEqual(["completed"]);
+  } finally { await close(); }
+});
+
+it("a detached command that is still running replays once as running after a reload", async () => {
+  const { received, send, settle, close, session } = await wireFixture();
+  try {
+    session.emitDetachedSubagentEvent(detachedCommand("running"));
+    await settle();
+    received.length = 0;
+    send({ type: "ui_ready" });
+    await settle();
+    expect(commandEvents(received).map((m) => (m as { event: { status: string } }).event.status)).toEqual(["running"]);
+  } finally { await close(); }
+});

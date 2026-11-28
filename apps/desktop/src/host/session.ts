@@ -5208,7 +5208,14 @@ export class Session {
       this.outbound.sendDirect({ type: "agent_event", turnId: "detached-subagent", event: wire });
       return;
     }
-    if (wire.type === "claude_background_task") this.rememberClaudeBackgroundTask(wire);
+    if (wire.type === "claude_background_task") {
+      this.rememberClaudeBackgroundTask(wire);
+      // Live only, like the count: ui_ready re-sends the latest state of every remembered task, so a ring copy would replay the
+      // whole history (running, then completed) into a renderer that just reloaded, and the sidebar would read it as a command that
+      // finished while nobody looked.
+      this.outbound.sendDirect({ type: "agent_event", turnId: "detached-subagent", event: wire });
+      return;
+    }
     if (wire.type === "subagent_start" || wire.type === "subagent_progress" || wire.type === "subagent_end") {
       const state = this.detachedCardStates.get(wire.toolCallId) ?? { finished: false };
       if (wire.type === "subagent_start") state.start = wire;
