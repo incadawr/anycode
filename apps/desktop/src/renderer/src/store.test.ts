@@ -10148,6 +10148,19 @@ describe("runningBackgroundTasks", () => {
       expect(fromUpdate.getState().engineBackgroundAgents.abandoned).toBe(false);
     });
 
+    it("a switch that brings running commands back clears a pending abandon: the pill rises, so it is new work", () => {
+      const store = createDesktopStore();
+      store.setState({
+        engine: { id: "claude" },
+        backgroundTasks: [coreTask("a", "running")] as never,
+        runningBackgroundTasks: 0,
+        engineBackgroundAgents: { count: 0, abandoned: true },
+      } as never);
+      store.getState().applyHostMessage({ type: "engine_switched", requestId: "sw", engine: "core", previousEngine: "claude" });
+      expect(store.getState().runningBackgroundTasks).toBe(1);
+      expect(store.getState().engineBackgroundAgents.abandoned).toBe(false);
+    });
+
     it("keeps an abandon while nothing new runs: a snapshot of settled or unchanged work does not clear it", () => {
       const store = createDesktopStore();
       store.setState({ engine: { id: "core" }, engineBackgroundAgents: { count: 0, abandoned: true } } as never);

@@ -346,6 +346,18 @@ describe("agent census foreground work of a settled agent", () => {
     expect(countWorkingBackgroundAgents(census)).toBe(0);
   });
 
+  it("retires them when the owning agent settles by an update patch, not only by a notification", () => {
+    const census = fold(
+      started("p"),
+      started("f", { parent_task_id: "p", is_backgrounded: false }),
+      started("c", { task_type: "local_bash", parent_task_id: "f", is_backgrounded: false }),
+    );
+    const next = reduceAgentCensus(census, system("task_updated", { task_id: "p", patch: { status: "completed" } }));
+    expect(next.get("p")?.running).toBe(false);
+    expect(next.get("f")?.running).toBe(false);
+    expect(next.has("c")).toBe(false);
+  });
+
   it("keeps a background child of the agent that settled", () => {
     const census = settled(started("p"), started("bgchild", { parent_task_id: "p" }));
     expect(census.get("bgchild")?.running).toBe(true);
