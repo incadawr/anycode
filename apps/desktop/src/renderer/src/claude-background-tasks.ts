@@ -15,16 +15,17 @@ export function runningBackgroundTaskCount(tasks: readonly ClaudeBackgroundTask[
 /**
  * The command count the sidebar pill shows for a tab: the CLI's own list on a Claude tab, core's task list on a core tab
  * (the engines AnyCode runs DeepSeek and other providers on), and none on other engines. Only the engine that is live
- * counts, so a list left behind by an engine the tab switched away from can not keep the pill lit. An engine that is
- * not known yet counts both lists, which is safe because only the live engine ever fills its own.
+ * counts, so a list left behind by an engine the tab switched away from can not keep the pill lit. A store with no engine
+ * block is a core store (core omits its engine projection on a completed handshake, the reading `tasksForEngine` in
+ * running-deck.ts and the rest of the store use), so a missing engine counts core's list and never the Claude one.
  */
 export function badgeTaskCount(
   engineId: string | undefined,
   claudeTasks: readonly ClaudeBackgroundTask[],
   coreTasks: readonly { status: string }[],
 ): number {
-  const claude = engineId === undefined || engineId === "claude" ? runningBackgroundTaskCount(claudeTasks) : 0;
-  const core = engineId === undefined || engineId === "core" ? coreTasks.filter(task => task.status === "running").length : 0;
+  const claude = engineId === "claude" ? runningBackgroundTaskCount(claudeTasks) : 0;
+  const core = (engineId ?? "core") === "core" ? coreTasks.filter(task => task.status === "running").length : 0;
   return claude + core;
 }
 

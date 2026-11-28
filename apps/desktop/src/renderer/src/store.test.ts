@@ -10053,8 +10053,15 @@ describe("runningBackgroundTasks", () => {
   const sendTask = (store: ReturnType<typeof createDesktopStore>, event: object) =>
     store.getState().applyHostMessage({ type: "agent_event", turnId: "detached-subagent", event: { type: "claude_background_task", kind: "bash", description: "x", startedAt: 1, toolCallId: "c", ...event } as never });
 
-  it("counts running tasks only, never foreground or settled ones", () => {
+  /** The engine decides which list counts, and a store with none is a core store: Claude's commands need the Claude engine. */
+  const claudeStore = () => {
     const store = createDesktopStore();
+    store.setState({ engine: { id: "claude" } } as never);
+    return store;
+  };
+
+  it("counts running tasks only, never foreground or settled ones", () => {
+    const store = claudeStore();
     expect(store.getState().runningBackgroundTasks).toBe(0);
     sendTask(store, { taskId: "a", toolCallId: "ca", status: "running" });
     expect(store.getState().runningBackgroundTasks).toBe(1);
@@ -10097,12 +10104,25 @@ describe("runningBackgroundTasks", () => {
       expect(store.getState().runningBackgroundTasks).toBe(1);
     });
 
-    it("adds nothing to the Claude count on a tab with no engine, and the two lists do not overlap in practice", () => {
+    it("reads a tab with no engine as core: its own list counts and a Claude command does not", () => {
       const store = createDesktopStore();
       store.getState().applyHostMessage({ type: "task_list", tasks: [coreTask("a", "running")] as never });
       sendTask(store, { taskId: "x", toolCallId: "cx", status: "running" });
-      expect(store.getState().runningBackgroundTasks).toBe(2);
+      expect(store.getState().runningBackgroundTasks).toBe(1);
     });
+
+    it("counts only the live engine's list when both hold a running command", () => {
+      const claude = claudeStore();
+      claude.getState().applyHostMessage({ type: "task_list", tasks: [coreTask("a", "running")] as never });
+      sendTask(claude, { taskId: "x", toolCallId: "cx", status: "running" });
+      expect(claude.getState().runningBackgroundTasks).toBe(1);
+      const core = createDesktopStore();
+      core.setState({ engine: { id: "core" } } as never);
+      core.getState().applyHostMessage({ type: "task_list", tasks: [coreTask("a", "running")] as never });
+      sendTask(core, { taskId: "x", toolCallId: "cx", status: "running" });
+      expect(core.getState().runningBackgroundTasks).toBe(1);
+    });
+
     it("leaving core drops its running commands from the count and flags the abandon, so no completion follows", () => {
       const store = createDesktopStore();
       store.setState({ engine: { id: "core" } } as never);
@@ -10138,7 +10158,7 @@ describe("runningBackgroundTasks", () => {
 
   describe("leaving the Claude engine", () => {
     it("settles the commands the CLI was still running, drops them from the count and flags an abandon", () => {
-      const store = createDesktopStore();
+      const store = claudeStore();
       sendTask(store, { taskId: "a", toolCallId: "ca", status: "running" });
       sendTask(store, { taskId: "b", toolCallId: "cb", status: "running" });
       expect(store.getState().runningBackgroundTasks).toBe(2);
@@ -10176,6 +10196,7 @@ describe("runningBackgroundTasks", () => {
 
   it("flags the engine abandon when a running task becomes unknown, and clears it when new work starts", () => {
     const store = createDesktopStore();
+    store.setState({ engine: { id: "claude" } } as never);
     sendTask(store, { taskId: "a", status: "running" });
     expect(store.getState().engineBackgroundAgents.abandoned).toBe(false);
     sendTask(store, { taskId: "a", status: "completed" });

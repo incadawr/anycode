@@ -428,6 +428,7 @@ describe("tab-status-store — background tasks", () => {
     const apply = () => mirror.getState().applyCoarse("t1", deriveCoarse(desktop.getState()), true);
     const task = { type: "claude_background_task", kind: "bash", description: "x", startedAt: 1 };
     desktop.getState().applyHostMessage({ type: "host_ready", workspace: "/ws", mode: "build", model: "m", sessionId: "s" });
+    desktop.setState({ engine: { id: "claude" } } as never);
     send({ ...task, taskId: "a", toolCallId: "ca", status: "running" });
     apply();
     expect(mirror.getState().statuses.get("t1")?.backgroundTasks).toBe(1);
