@@ -4841,15 +4841,26 @@ describe("Claude notification-driven turns (5370 review follow-ups)", () => {
     } finally { await engine.dispose("session-close"); }
   });
 
-  it("waits for the compaction marker after an untagged result when a prior init advertised CLI 2.1.332", async () => {
+  it("waits for the compaction marker after a tagged result when a prior init advertised CLI 2.1.332", async () => {
+    const transport = new FakeTransport({ frames: [manualCompactInit(), ...ownerFrames("initial")] });
+    const engine = engineWith(transport);
+    try {
+      const options = { signal: new AbortController().signal };
+      await collect(engine.runTurn("launch", options));
+      transport.enqueue({ ...tagged("other", "run-other"), is_error: true, subtype: "error_during_execution" } as ClaudeStreamMessage);
+      transport.enqueue(manualCompactResult());
+      expect(await collectWithin(engine.compactNow(options))).toContainEqual(expect.objectContaining({ type: "compaction_end", ok: true }));
+    } finally { await engine.dispose("session-close"); }
+  });
+
+  it("ends the compaction on an untagged failed result without the marker on CLI 2.1.332", async () => {
     const transport = new FakeTransport({ frames: [manualCompactInit(), ...ownerFrames("initial")] });
     const engine = engineWith(transport);
     try {
       const options = { signal: new AbortController().signal };
       await collect(engine.runTurn("launch", options));
       transport.enqueue({ ...foreignResultFrame("other"), is_error: true, subtype: "error_during_execution" } as ClaudeStreamMessage);
-      transport.enqueue(manualCompactResult());
-      expect(await collectWithin(engine.compactNow(options))).toContainEqual(expect.objectContaining({ type: "compaction_end", ok: true }));
+      expect(await collectWithin(engine.compactNow(options))).toContainEqual(expect.objectContaining({ type: "compaction_end", ok: false }));
     } finally { await engine.dispose("session-close"); }
   });
 

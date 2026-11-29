@@ -2671,9 +2671,11 @@ export class ClaudeEngine implements SessionEngine {
         }
         const taggedRun = taskNotificationRunId(frame);
         // w0-29's ordinary result omits local_command. On a CLI that emits
-        // the marker, only an explicit "compact" result ends the compaction.
+        // the marker, a tagged report result never ends the compaction; an
+        // untagged one still does, so a failed /compact without the marker
+        // cannot leave the compaction waiting.
         if (frame.type === "result" && frame.local_command !== "compact" &&
-          (this.expectsCompactResultMarker || "local_command" in frame || (taggedRun !== undefined && !compactionBegan))) {
+          ((this.expectsCompactResultMarker && taggedRun !== undefined) || "local_command" in frame || (taggedRun !== undefined && !compactionBegan))) {
           for (const candidate of notificationFrames ?? []) this.absorbIdleFrame(candidate);
           notificationFrames = null;
           this.absorbIdleFrame(frame);
