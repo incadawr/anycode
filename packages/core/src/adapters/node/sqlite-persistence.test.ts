@@ -3016,6 +3016,37 @@ describe("SqlitePersistenceAdapter", () => {
       });
     });
 
+    it("enriches a pending background card intact, keeping JSON nulls inside its snapshot", async () => {
+      const adapter = new SqlitePersistenceAdapter(":memory:");
+      const row = (presentation: Record<string, unknown>) => ({
+        itemId: "1:0",
+        turnOrdinal: 1,
+        positionInTurn: 0,
+        data: { id: "r", createdAt: 1, message: { role: "tool", content: [{ type: "tool_result", toolCallId: "call-1", presentation }] } },
+      });
+      const snapshot = (status: string) => ({
+        kind: "subagent",
+        identity: { model: null, name: "researcher" },
+        counters: { turns: 2, lastTool: null },
+        final: { status },
+      });
+      const presentation = async () =>
+        ((await adapter.listClaudeTranscriptItems("s"))[0]!.data as {
+          message: { content: { presentation: Record<string, unknown> }[] };
+        }).message.content[0]!.presentation;
+
+      await adapter.recordClaudeTranscriptItem("s", row({ kind: "agent", subagentOutcomePending: true }));
+      // Provisional cancellation, outcome still pending.
+      await adapter.recordClaudeTranscriptItem("s", row({ kind: "agent", subagent: snapshot("cancelled"), subagentOutcomePending: true }));
+      expect(await presentation()).toEqual({ kind: "agent", subagent: snapshot("cancelled"), subagentOutcomePending: true });
+      // Real outcome: nulls survive and the pending flag is cleared.
+      await adapter.recordClaudeTranscriptItem("s", row({ kind: "agent", subagent: snapshot("completed") }));
+      expect(await presentation()).toEqual({ kind: "agent", subagent: snapshot("completed") });
+      // Settled rows stay first-write-wins.
+      await adapter.recordClaudeTranscriptItem("s", row({ kind: "agent", subagent: snapshot("error") }));
+      expect(await presentation()).toEqual({ kind: "agent", subagent: snapshot("completed") });
+    });
+
     it("scopes items to their own session_ref", async () => {
       const adapter = new SqlitePersistenceAdapter(":memory:");
       await adapter.recordClaudeTranscriptItem("session-1", {

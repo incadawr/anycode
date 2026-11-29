@@ -12,10 +12,11 @@ describe("native background task correlation", () => {
     tasks.onFrame(frame("task_started", { task_id: "a", tool_use_id: "ta", task_type: "local_bash" }));
     tasks.onFrame(frame("task_started", { task_id: "b", tool_use_id: "tb", task_type: "monitor" }));
     tasks.onFrame(frame("task_notification", { task_id: "a", tool_use_id: "ta", status: "completed" }));
-    expect(tasks.abandonAll()).toMatchObject([{ taskId: "b", status: "unknown", summary: "Claude connection ended; task status is unknown." }]);
+    expect(tasks.abandonAll()).toMatchObject([{ taskId: "b", status: "unknown", abandoned: true, summary: "Claude connection ended; task status is unknown." }]);
     expect(tasks.abandonAll()).toEqual([]);
     const later = tasks.onFrame(frame("task_notification", { task_id: "b", tool_use_id: "tb", status: "completed" }));
     expect(later).toMatchObject({ taskId: "b", status: "completed" });
+    expect(later).not.toHaveProperty("abandoned");
     expect(later?.summary).toBeUndefined();
   });
   it("records the real ordering of notification, distinct result, and the next permission request", () => {
@@ -128,6 +129,73 @@ describe("native background task correlation", () => {
 describe("native background tasks whose notification is lost", () => {
   const start = (tasks: ClaudeNativeBackgroundTasks, id = "a", extra: Record<string, unknown> = {}) =>
     tasks.onFrame(frame("task_started", { task_id: id, run_id: `run-${id}`, tool_use_id: `tool-${id}`, task_type: "local_bash", description: `job ${id}`, ...extra }));
+
+  it.each(["before", "after"])("tracks a Bash moved to the background %s owner teardown", (timing) => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    const original = start(tasks, "a", { is_backgrounded: false })!;
+    const move = frame("task_updated", { task_id: "a", run_id: "run-a", patch: { is_backgrounded: true } });
+    if (timing === "after") tasks.retireOwnerForeground(() => false);
+    const moved = tasks.onFrame(move);
+    if (timing === "before") tasks.retireOwnerForeground(() => false);
+    expect(moved).toMatchObject({ toolCallId: "tool-a", status: "running", description: original.description, startedAt: original.startedAt });
+    expect(moved).not.toHaveProperty("foreground");
+    const notification = frame("task_notification", { task_id: "a", run_id: "run-a", status: "completed" });
+    expect(tasks.onFrame(notification)).toMatchObject({ status: "completed" });
+    expect(tasks.takeForegroundCompletion(notification)).toBe(false);
+  });
+
+  it("restores an owner-retired Bash after its enrichment payload has aged out", () => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    const original = start(tasks, "a", { is_backgrounded: false })!;
+    tasks.retireOwnerForeground(() => false);
+    for (let i = 0; i < 100; i += 1) {
+      const id = `other-${i}`;
+      start(tasks, id);
+      tasks.onFrame(frame("task_updated", { task_id: id, patch: { status: "completed" } }));
+    }
+    expect(tasks.onFrame(frame("task_updated", { task_id: "a", run_id: "run-a", patch: { is_backgrounded: true } })))
+      .toMatchObject({ toolCallId: "tool-a", status: "running", startedAt: original.startedAt, kind: "bash" });
+  });
+
+  it("forgets a superseded run once its notification arrives", () => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    start(tasks, "same", { run_id: "a", tool_use_id: "tool-a" });
+    tasks.onFrame(frame("task_updated", { task_id: "same", run_id: "a", patch: { status: "completed" } }));
+    start(tasks, "same", { run_id: "b", tool_use_id: "tool-b" });
+    const older = frame("task_notification", { task_id: "same", run_id: "a", tool_use_id: "tool-a", status: "completed" });
+    expect(tasks.knowsNotification(older)).toBe(true);
+    expect(tasks.onFrame(older)).toBeUndefined();
+    expect(tasks.knowsNotification(older)).toBe(false);
+  });
+
+  it("retains old identities while bounding notification enrichment", () => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    for (let i = 0; i < 700; i += 1) {
+      const id = `done-${i}`;
+      start(tasks, id);
+      tasks.onFrame(frame("task_notification", { task_id: id, status: "completed" }));
+      start(tasks, `early-${i}`);
+      tasks.onFrame(frame("task_updated", { task_id: `early-${i}`, patch: { status: "completed" } }));
+    }
+    const late = frame("task_notification", { task_id: "early-0", run_id: "run-early-0", tool_use_id: "tool-early-0", status: "completed" });
+    expect(tasks.knowsNotification(late)).toBe(true);
+    expect(tasks.onFrame(late)).toBeUndefined();
+    start(tasks, "early-0", { run_id: "reused", tool_use_id: "new-call" });
+    expect(tasks.knowsNotification(late)).toBe(false);
+    expect(tasks.onFrame(late)).toBeUndefined();
+    start(tasks, "live");
+    expect(tasks.settleOmitted(frame("background_tasks_changed", { tasks: [{ task_id: "early-0" }] }))).toMatchObject([{ taskId: "live", status: "unknown" }]);
+    expect(tasks.onFrame(frame("task_notification", { task_id: "early-699", status: "completed", summary: "done" }))).toMatchObject({ summary: "done" });
+  });
+
+  it.each([{}, { run_id: "new-run" }])("ignores an old call's terminal patch after the task id is reused (%j)", (run) => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    start(tasks);
+    tasks.onFrame(frame("task_started", { task_id: "a", tool_use_id: "new-call", task_type: "local_bash", ...run }));
+    expect(tasks.onFrame(frame("task_updated", { task_id: "a", tool_use_id: "tool-a", patch: { status: "completed" } }))).toBeUndefined();
+    expect(tasks.onFrame(frame("task_notification", { task_id: "a", tool_use_id: "new-call", status: "failed" })))
+      .toMatchObject({ toolCallId: "new-call", status: "failed" });
+  });
 
   it("a terminal update patch settles the task, whatever status word it carries", () => {
     for (const [word, expected] of [["completed", "completed"], ["failed", "failed"], ["stopped", "stopped"], ["killed", "stopped"]] as const) {

@@ -3,6 +3,7 @@ import { useTabSend, useTabStore } from "../tab-context.js";
 import { useOverlayFlag } from "../preview/overlay-flag.js";
 import { AnchoredPanel, Button, IconButton, IconDanger, IconInfo, IconSpinner, IconSuccess } from "../ui/index.js";
 import type { TranscriptBlock } from "../store.js";
+import { transcriptToolCalls } from "../transcript-tool-calls.js";
 import { backgroundCardStatus, backgroundTaskKindLabel, formatTaskElapsed, outputFileFromResult, visibleBackgroundTasks, type ClaudeBackgroundTask } from "../claude-background-tasks.js";
 
 type Task = ClaudeBackgroundTask;
@@ -19,14 +20,13 @@ export function taskDescriptionFromCall(task: Task, call: TranscriptBlock | unde
 
 export function taskDescription(task: Task, transcript: readonly TranscriptBlock[]): string {
   if (task.description.trim()) return task.description;
-  return taskDescriptionFromCall(task, transcript.find(block => block.kind === "tool_call" && block.toolCallId === task.toolCallId));
+  return taskDescriptionFromCall(task, transcriptToolCalls(transcript).get(task.toolCallId));
 }
 
 /** The path the launch result named, else the notification's own `output_file`. Main re-validates either. */
 export function taskOutputHint(task: Task, transcript: readonly TranscriptBlock[]): string | undefined {
   if (task.outputFile) return task.outputFile;
-  const call = transcript.find(block => block.kind === "tool_call" && block.toolCallId === task.toolCallId);
-  return call?.kind === "tool_call" ? outputFileFromResult(call.modelText) : undefined;
+  return outputFileFromResult(transcriptToolCalls(transcript).get(task.toolCallId)?.modelText);
 }
 
 function tail(content: string): string {

@@ -69,6 +69,33 @@ export class PresentationJournal {
     }
   }
 
+  /** Fold detached Claude card events into their launch turn in arrival order, before its footer. */
+  recordDetachedClaudeCard(event: Extract<WireAgentEvent, { type: "subagent_start" | "subagent_progress" | "subagent_activity" | "subagent_end" }>): boolean {
+    for (const turn of this.turns) {
+      const start = turn.events.find(entry => entry.event.type === "subagent_start" && entry.event.toolCallId === event.toolCallId);
+      if (!start) continue;
+      // Progress is cumulative: keep only the latest one per card so a long
+      // background run cannot push the launch turn's own events past the cap.
+      let recorded: WireAgentEvent = { ...event };
+      if (event.type === "subagent_progress") {
+        const previous = turn.events.findIndex(entry => entry.event.type === "subagent_progress" && entry.event.toolCallId === event.toolCallId);
+        if (previous >= 0) {
+          const earlier = turn.events[previous]!.event;
+          // An absent model claim keeps the earlier one (same rule as the store).
+          if (event.responseModel === undefined && earlier.type === "subagent_progress" && earlier.responseModel !== undefined) {
+            recorded = { ...event, responseModel: earlier.responseModel };
+          }
+          turn.events.splice(previous, 1);
+        }
+      }
+      const footer = turn.events.findIndex(entry => entry.event.type === "loop_end");
+      turn.events.splice(footer < 0 ? turn.events.length : footer, 0, { ...start, event: recorded });
+      this.trimEvents(turn);
+      return true;
+    }
+    return false;
+  }
+
   private trimEvents(turn: PresentationTurn): void {
     while (turn.events.length > this.replayLimit) {
       // Remove the oldest event, together with its paired stream event if any.

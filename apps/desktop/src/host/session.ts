@@ -1860,6 +1860,8 @@ export class Session {
    * (mirror of lspUnsubscribe) — no push-after-dispose, no leaked listener.
    */
   private tasksSettledUnsubscribe: (() => void) | undefined;
+  private taskListDeferred = false;
+  private taskListRequested = false;
 
   // ── child-mode state (CUT-S2 §2.6.3); every field below is inert
   // (never read or mutated) whenever `this.child === undefined`. ──
@@ -3453,7 +3455,8 @@ export class Session {
         if (journalSnapshot.coveredTurnIds.length > 0) this.outbound.sendDirect({ type: "presentation_replay_end" });
         if (this.claudeTurnPreview && this.claudeTurnPreview.turnId === this.turnId) this.outbound.sendDirect({ type: "agent_event", ...this.claudeTurnPreview });
         for (const state of this.detachedCardStates.values()) {
-          for (const event of [state.start, state.latest]) {
+          const start = state.finished && state.start?.type === "subagent_start" && state.start.claudeBackground ? undefined : state.start;
+          for (const event of [start, state.latest]) {
             if (event) this.outbound.sendDirect({ type: "agent_event", turnId: "detached-subagent", event });
           }
         }
@@ -3877,7 +3880,8 @@ export class Session {
         void this.onEngineSwitch(message);
         break;
       case "task_list_request":
-        if (this.engine.capabilities.supportsTasks) this.pushTaskList();
+        if (this.taskListDeferred) this.taskListRequested = true;
+        else if (this.engine.capabilities.supportsTasks) this.pushTaskList();
         break;
       case "task_output_request":
         if (this.engine.capabilities.supportsTasks) this.pushTaskOutput(message.taskId);
@@ -4410,6 +4414,7 @@ export class Session {
   }
 
   private pushTaskList(): void {
+    if (this.taskListDeferred) return;
     this.outbound.sendDirect({ type: "task_list", tasks: this.tasks?.list?.() ?? [] });
   }
 
@@ -4863,13 +4868,14 @@ export class Session {
     let candidateSettingsUnsubscribe: (() => void) | undefined;
     let candidateChildrenUnsubscribe: (() => void) | undefined;
     let committed = false;
+    let announceSwitch: (() => void) | undefined;
+    const previousEngine = this.engine;
     let prepared = false;
     let nextRuntime: SwitchRuntime | undefined;
     const unsubscribe = (callback: (() => void) | undefined) => {
       try { callback?.(); } catch (error) { console.error(`[host] engine switch subscription cleanup failed: ${describeError(error)}`); }
     };
     try {
-      const previousEngine = this.engine;
       const generation = this.boundGeneration;
       if (this.shuttingDown || this.engine !== previousEngine || this.boundGeneration !== generation) throw new Error("session changed during engine switch");
       this.persistRuntimeSettings();
@@ -5014,6 +5020,10 @@ export class Session {
       committed = true;
       candidate = undefined;
       this.engine = next;
+      announceSwitch = () => this.outbound.sendDirect({ type: "engine_switched", requestId: message.requestId, engine: next.id, previousEngine: previousEngine.id,
+        ...(this.engineSwitchCoordinator ? { generation: this.engineSwitchCoordinator.generation } : {}),
+        projection,
+      });
       this.claudeRestartAvailable = false;
       this.pushClaudeRestartState();
       this.preOrchestrateMode = this.orchestrate ? targetBase : null;
@@ -5064,11 +5074,12 @@ export class Session {
       // The task manager follows the runtime: a switched-in core runtime starts its commands on its own manager, so the
       // session must list, read, kill and drain notices there, not on the boot one (whose tasks retire with its runtime).
       if (nextRuntime?.tasks || this.engineSwitchCoordinator) {
+        // Hold replacement snapshots (including live updates and requests) until the renderer has the new engine.
+        this.taskListDeferred = true;
         unsubscribe(this.tasksSettledUnsubscribe);
         this.tasks = nextRuntime?.tasks;
         this.uiTaskOutputCursors.clear();
         this.tasksSettledUnsubscribe = this.subscribeTaskChanges();
-        if (this.uiReady) this.pushTaskList();
       }
       if (nextRuntime?.onOrchestrateChanged) this.onOrchestrateChanged = nextRuntime.onOrchestrateChanged;
       this.engineSwitchImportPending = this.runtimeHistory ? null : pendingImport;
@@ -5114,15 +5125,6 @@ export class Session {
       }
       // Main cleared authority at identity commit; republish even if the display mode is unchanged.
       this.publishPermissionAuthority();
-      // Dispose ONLY after the new engine is live and the notice emitted.
-      try { await previousEngine.dispose("session-close"); }
-      catch (error) { console.error(`[host] previous engine dispose threw: ${describeError(error)}`); }
-      try { await this.engineSwitchCoordinator?.retire(message.requestId); }
-      catch (error) { console.error(`[host] engine retirement acknowledgement failed: ${describeError(error)}`); }
-      this.outbound.sendDirect({ type: "engine_switched", requestId: message.requestId, engine: next.id, previousEngine: previousEngine.id,
-        ...(this.engineSwitchCoordinator ? { generation: this.engineSwitchCoordinator.generation } : {}),
-        projection,
-      });
     } catch (error) {
       unsubscribe(candidateSettingsUnsubscribe);
       unsubscribe(candidateChildrenUnsubscribe);
@@ -5134,6 +5136,24 @@ export class Session {
       if (!committed) fail(`engine switch failed: ${describeError(error)}`);
       else console.error(`[host] committed engine switch cleanup failed: ${describeError(error)}`);
     } finally {
+      if (committed) {
+        try { await previousEngine.dispose("session-close"); }
+        catch (error) { console.error(`[host] previous engine dispose threw: ${describeError(error)}`); }
+        try { await this.engineSwitchCoordinator?.retire(message.requestId); }
+        catch (error) { console.error(`[host] engine retirement acknowledgement failed: ${describeError(error)}`); }
+      }
+      // Once committed, publish the engine before its task list even if cleanup failed.
+      try { announceSwitch?.(); }
+      catch (error) { console.error(`[host] engine switch announcement failed: ${describeError(error)}`); }
+      if (this.taskListDeferred) {
+        this.taskListDeferred = false;
+        const requested = this.taskListRequested;
+        this.taskListRequested = false;
+        if (committed && (this.uiReady || requested)) {
+          try { this.pushTaskList(); }
+          catch (error) { console.error(`[host] switched task list push failed: ${describeError(error)}`); }
+        }
+      }
       if (prepared && !committed) await this.engineSwitchCoordinator?.abort(message.requestId).catch(() => {});
       if (committed && this.shuttingDown) await this.engine.dispose("host-shutdown").catch(() => {});
       release();
@@ -5206,7 +5226,7 @@ export class Session {
     return this.imageInputEnabled?.() === true || this.imageFallbackAvailable?.() === true;
   }
 
-  /** Detached events intentionally bypass presentationJournal and durable history; they have no turn, step, or attempt. */
+  /** Send detached events without attributing live activity to the current turn. */
   emitDetachedSubagentEvent(event: AgentEvent): void {
     const wire = sanitizeAgentEvent(event, this.engine.id);
     if (wire.type === "engine_background_agents") {
@@ -5222,24 +5242,37 @@ export class Session {
       this.outbound.sendDirect({ type: "agent_event", turnId: "detached-subagent", event: wire });
       return;
     }
+    let journaled = false;
+    if (wire.type === "subagent_start" || wire.type === "subagent_progress" || wire.type === "subagent_activity" || wire.type === "subagent_end") {
+      if (this.engine.id === "claude") journaled = this.presentationJournal.recordDetachedClaudeCard(wire);
+    }
     if (wire.type === "subagent_start" || wire.type === "subagent_progress" || wire.type === "subagent_end") {
       const state = this.detachedCardStates.get(wire.toolCallId) ?? { finished: false };
-      if (wire.type === "subagent_start") state.start = wire;
-      else if (!state.finished) state.latest = wire;
-      if (wire.type === "subagent_end") {
-        state.finished = true;
-        this.presentationJournal.recordDetachedTerminal(wire);
+      if (wire.type === "subagent_start") {
+        state.start = wire;
+        if (wire.claudeBackground?.revived) {
+          state.finished = false;
+          delete state.latest;
+        }
       }
+      else if (wire.type === "subagent_end") {
+        state.latest = wire;
+        state.finished = true;
+        if (this.engine.id !== "claude") this.presentationJournal.recordDetachedTerminal(wire);
+      } else if (!state.finished) state.latest = wire;
       this.detachedCardStates.delete(wire.toolCallId);
       this.detachedCardStates.set(wire.toolCallId, state);
       const finished = [...this.detachedCardStates].filter(([, value]) => value.finished);
       if (finished.length > 500) this.detachedCardStates.delete(finished[0]![0]);
     }
-    this.outbound.emit({ type: "agent_event", turnId: "detached-subagent", event: wire });
+    const message = { type: "agent_event", turnId: "detached-subagent", event: wire } as const;
+    if (journaled) this.outbound.sendDirect(message);
+    else this.outbound.emit(message);
   }
 
   private rememberClaudeBackgroundTask(event: Extract<WireAgentEvent, { type: "claude_background_task" }>): void {
     this.claudeBackgroundTasks.delete(event.taskId);
+    if (event.foreground === true) return;
     this.claudeBackgroundTasks.set(event.taskId, event);
     if (this.claudeBackgroundTasks.size > 100) {
       const finished = [...this.claudeBackgroundTasks].find(([, task]) => task.status !== "running");
@@ -6514,6 +6547,11 @@ export class Session {
         // one are the same row.
         const wireEvent = this.recordCompactionOutcome(sanitizeAgentEvent(event, this.engine.id));
         if (wireEvent.type === "claude_background_task") this.rememberClaudeBackgroundTask(wireEvent);
+        if (wireEvent.type === "subagent_start" && wireEvent.claudeBackground) {
+          this.detachedCardStates.set(wireEvent.toolCallId, { start: wireEvent, finished: false });
+        } else if (wireEvent.type === "subagent_end") {
+          this.detachedCardStates.delete(wireEvent.toolCallId);
+        }
         // track the inner request ordinal (core's turn_start.turn,
         // reset per outer turn) and stamp it onto the envelope for core
         // turns — the renderer's fold checkpoint keys events and durable

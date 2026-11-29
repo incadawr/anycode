@@ -3,10 +3,11 @@ import { useStore, type StoreApi } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { useShallow } from "zustand/react/shallow";
 import { deckRowsFrom, tasksForEngine, type DeckRow } from "../running-deck.js";
-import type { DesktopState, TranscriptBlock } from "../store.js";
+import type { DesktopState, ToolCallBlock, TranscriptBlock } from "../store.js";
 import { TabContext } from "../tab-context.js";
-import { visibleBackgroundTasks } from "../claude-background-tasks.js";
-import { blockIdEntry, useDeckAnchors, type BlockIdEntry } from "../use-deck-anchors.js";
+import type { ClaudeBackgroundTask } from "../claude-background-tasks.js";
+import { transcriptToolCalls } from "../transcript-tool-calls.js";
+import { useDeckAnchors } from "../use-deck-anchors.js";
 import { taskDescriptionFromCall } from "./ClaudeBackgroundTasks.js";
 import { RunningDeck } from "./RunningDeck.js";
 
@@ -67,19 +68,26 @@ export function deckPlacement(
 /** Nothing to show until the first anchor read: a row for a card that is on screen would otherwise flash on a remount of the list. */
 const NO_ROWS: readonly DeckRow[] = [];
 
-/** The tool call block for an id, searched from the end: a running task's call is among the recent blocks. */
-function findLastToolCall(blocks: readonly TranscriptBlock[], toolCallId: string): TranscriptBlock | undefined {
-  for (let i = blocks.length - 1; i >= 0; i -= 1) {
-    const block = blocks[i]!;
-    if (block.kind === "tool_call" && block.toolCallId === toolCallId) return block;
-  }
-  return undefined;
+const NO_CALLS: ReadonlyMap<string, ToolCallBlock> = new Map();
+const taskTitles = { bash: new WeakMap<ToolCallBlock, string>(), monitor: new WeakMap<ToolCallBlock, string>() };
+
+function taskTitle(task: ClaudeBackgroundTask, calls: ReadonlyMap<string, ToolCallBlock>): string | undefined {
+  if (task.description.trim()) return undefined;
+  const call = calls.get(task.toolCallId);
+  if (call === undefined) return undefined;
+  const titles = taskTitles[task.kind];
+  const cached = titles.get(call);
+  if (cached !== undefined) return cached;
+  const title = taskDescriptionFromCall(task, call);
+  titles.set(call, title);
+  return title;
 }
 
-type DeckSources = Pick<DesktopState, "claudeBackgroundTasks" | "backgroundTasks" | "backgroundChildren" | "engine">;
+type DeckSources = Pick<DesktopState, "claudeBackgroundTasks" | "backgroundTasks" | "backgroundChildren" | "engine" | "liveClaudeAgents">;
+const NO_AGENTS: DesktopState["liveClaudeAgents"] = new Map();
 
 /** Stand-in when no tab provides a store (render tests): no rows, no deck. */
-const EMPTY_STORE: StoreApi<DeckSources> = createStore<DeckSources>(() => ({ claudeBackgroundTasks: [], backgroundTasks: [], backgroundChildren: [], engine: null }));
+const EMPTY_STORE: StoreApi<DeckSources> = createStore<DeckSources>(() => ({ claudeBackgroundTasks: [], backgroundTasks: [], backgroundChildren: [], engine: null, liveClaudeAgents: NO_AGENTS }));
 
 /**
  * Per-tab "folded" flag, keyed by the tab's store. MessageList is remounted per tab (key={tabId}), so the flag lives at module
@@ -87,6 +95,7 @@ const EMPTY_STORE: StoreApi<DeckSources> = createStore<DeckSources>(() => ({ cla
  * the tab has no rows, and a deck that mounts with none of those rows (the batch changed while the tab was away) starts open.
  */
 let foldedTabs = new WeakMap<object, ReadonlySet<string>>();
+const rowFoldKey = (row: DeckRow): string => JSON.stringify([row.key, row.toolCallId]);
 
 /** Test hook: forget every tab's folded flag. */
 export function resetFoldedDecks(): void {
@@ -130,6 +139,7 @@ export interface RunningDeckHostProps {
 
 interface DeckMachineryProps extends RunningDeckHostProps {
   readonly rows: readonly DeckRow[];
+  readonly toolCalls: ReadonlyMap<string, ToolCallBlock>;
   readonly collapsed: boolean;
   readonly onCollapsedChange: (collapsed: boolean) => void;
 }
@@ -139,25 +149,22 @@ interface DeckMachineryProps extends RunningDeckHostProps {
  * Mounted only while rows exist, so a transcript with no background work pays
  * for none of it.
  */
-function DeckMachinery({ listRef, columnRef, blocks, onJumpToBlock, rows, collapsed, onCollapsedChange }: DeckMachineryProps) {
-  const idEntry = useRef<BlockIdEntry | null>(null);
-  const blockIds = useMemo(() => {
-    idEntry.current = blockIdEntry(idEntry.current, blocks);
-    return idEntry.current.map;
-  }, [blocks]);
+function DeckMachinery({ listRef, columnRef, blocks, onJumpToBlock, rows, toolCalls, collapsed, onCollapsedChange }: DeckMachineryProps) {
+  const blockIdForToolCall = useCallback((id: string) => toolCalls.get(id)?.id, [toolCalls]);
 
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const cardRef = useRef<HTMLElement | null>(null);
   const spacingRef = useRef<DeckSpacing | null>(null);
   const [chipOnly, setChipOnly] = useState(false);
   const written = useRef<{ top: string | null; max: string | null }>({ top: null, max: null });
+  const anchorBottom = useRef(Number.NEGATIVE_INFINITY);
 
   /** Measure, then write --deck-top/--deck-max straight onto the wrapper (never React state). */
-  const place = useCallback((): { originTop: number; top: number; rowHeight: number } | null => {
+  const place = useCallback((): number => {
     const list = listRef.current;
     const wrap = wrapRef.current;
     if (!list || !wrap) {
-      return null;
+      return Number.NEGATIVE_INFINITY;
     }
     const spacing = spacingRef.current ?? (spacingRef.current = readSpacing(wrap));
     const listRect = list.getBoundingClientRect();
@@ -190,7 +197,7 @@ function DeckMachinery({ listRef, columnRef, blocks, onJumpToBlock, rows, collap
     }
     written.current = { top, max };
     setChipOnly(p.chipOnly);
-    return { originTop, top: p.top === "default" ? spacing.defaultTop : p.top, rowHeight: spacing.rowHeight };
+    return originTop + (p.top === "default" ? spacing.defaultTop : p.top) + spacing.rowHeight;
   }, [listRef]);
 
   const { anchors, ready, schedule } = useDeckAnchors({
@@ -198,10 +205,10 @@ function DeckMachinery({ listRef, columnRef, blocks, onJumpToBlock, rows, collap
     columnRef,
     blocks,
     rows,
-    idByCall: blockIds,
+    toolCalls,
     collapsedDeckBottom: () => {
-      const placed = place();
-      return placed === null ? Number.NEGATIVE_INFINITY : placed.originTop + placed.top + placed.rowHeight;
+      anchorBottom.current = place();
+      return anchorBottom.current;
     },
   });
 
@@ -262,8 +269,8 @@ function DeckMachinery({ listRef, columnRef, blocks, onJumpToBlock, rows, collap
   // place again then. The count shown also follows the anchors (a card scrolling out of view lists its row), not only `rows`, so this
   // runs after every commit while a chip shows; `place` writes only what changed.
   useLayoutEffect(() => {
-    if (chipOnly || collapsed) {
-      place();
+    if ((chipOnly || collapsed) && place() !== anchorBottom.current) {
+      schedule();
     }
   });
 
@@ -289,7 +296,7 @@ function DeckMachinery({ listRef, columnRef, blocks, onJumpToBlock, rows, collap
       <RunningDeck
         rows={ready ? rows : NO_ROWS}
         anchors={anchors}
-        blockIdByToolCall={blockIds}
+        blockIdForToolCall={blockIdForToolCall}
         elapsedNow={now}
         onJumpToBlock={jump}
         collapsed={collapsed}
@@ -306,53 +313,25 @@ export function RunningDeckHost(props: RunningDeckHostProps) {
   const ctx = useContext(TabContext);
   // The folded flag is keyed by the tab's store: it lives and dies with the tab, so a closed tab leaves nothing behind.
   const foldKey: object = ctx?.store ?? EMPTY_STORE;
-  const { tasks, coreTasks, children } = useStore(
+  const { tasks, coreTasks, children, claudeAgents } = useStore(
     (ctx?.store ?? EMPTY_STORE) as StoreApi<DeckSources>,
     useShallow((state: DeckSources) => {
       const lists = tasksForEngine(state.engine?.id, state.claudeBackgroundTasks, state.backgroundTasks);
-      return { tasks: lists.claude, coreTasks: lists.core, children: state.backgroundChildren };
+      return { tasks: lists.claude, coreTasks: lists.core, children: state.backgroundChildren, claudeAgents: state.engine?.id === "claude" ? state.liveClaudeAgents : NO_AGENTS };
     }),
   );
-  // A task with no description of its own is titled from its tool call's input, found in the transcript. The title never changes, so
-  // it is looked up once per task, searching from the end where the call is, and only for tasks the deck lists (running ones): an idle
-  // deck, or a text-only flush, reads no block. A call not in the transcript yet is retried when a block is added.
-  const blocksRef = useRef(blocks);
-  blocksRef.current = blocks;
-  const titles = useRef(new Map<string, string>());
-  const missedAt = useRef(new Map<string, string>());
-  const untitled = visibleBackgroundTasks(tasks).filter(task => task.status === "running" && !task.description.trim());
-  const live = new Set(untitled.map(task => task.taskId));
-  for (const id of titles.current.keys()) {
-    if (!live.has(id)) titles.current.delete(id);
-  }
-  // A call that is not in the transcript is searched for again only once a block has been added, not on every render. The length of
-  // the last miss is kept per task, so a task that appears later is still searched for once.
-  for (const id of missedAt.current.keys()) {
-    if (!live.has(id)) missedAt.current.delete(id);
-  }
-  // The tail block's id goes with the length: a batch that drops one block and adds another keeps the length but not the tail.
-  const tail = `${blocks.length}:${blocks[blocks.length - 1]?.id ?? ""}`;
-  for (const task of untitled) {
-    if (titles.current.has(task.taskId)) {
-      continue;
+  const hasCalls = tasks.some(task => task.status === "running" && task.foreground !== true)
+    || children.some(child => child.spawnToolCallId !== undefined && child.endedAt === undefined && child.failureReason === undefined)
+    || claudeAgents.size > 0;
+  const toolCalls = hasCalls ? transcriptToolCalls(blocks) : NO_CALLS;
+  const rows = useMemo(() => {
+    const rows = [...deckRowsFrom(tasks, children, task => taskTitle(task, toolCalls), coreTasks)];
+    for (const [toolCallId, agent] of claudeAgents) {
+      rows.push({ key: `claude-agent:${toolCallId}`, kind: "child", toolCallId, title: agent.description || "Background agent",
+        typeLabel: agent.agentType, startedAt: agent.startedAt, detail: undefined });
     }
-    if (missedAt.current.get(task.taskId) === tail) {
-      continue;
-    }
-    const call = findLastToolCall(blocks, task.toolCallId);
-    if (call === undefined) {
-      missedAt.current.set(task.taskId, tail);
-    } else {
-      titles.current.set(task.taskId, taskDescriptionFromCall(task, call));
-      missedAt.current.delete(task.taskId);
-    }
-  }
-  const resolved = untitled.map(task => titles.current.get(task.taskId) ?? "").join("\u0000");
-  const rows = useMemo(
-    () => deckRowsFrom(tasks, children, task => (task.description.trim() ? undefined : titles.current.get(task.taskId)), coreTasks),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `resolved` stands for the transcript reads the titles make.
-    [tasks, coreTasks, children, resolved],
-  );
+    return rows;
+  }, [tasks, coreTasks, children, claudeAgents, toolCalls]);
   const hasRows = rows.length > 0;
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
@@ -360,22 +339,24 @@ export function RunningDeckHost(props: RunningDeckHostProps) {
   if (!foldChecked.current) {
     foldChecked.current = true;
     const saved = foldedTabs.get(foldKey);
-    if (saved !== undefined && hasRows && !rows.some(row => saved.has(row.key))) {
+    if (saved !== undefined && hasRows && !rows.some(row => saved.has(rowFoldKey(row)))) {
       foldedTabs.delete(foldKey);
     }
   }
-  // Nothing left to fold: forget the flag, so the next batch of work starts open. The set is keyed by the tab's store, so a tab closed
-  // while folded is collected with its store.
-  useEffect(() => {
+  const collapsed = foldedTabs.has(foldKey);
+  // Keep the saved keys current while the folded tab is mounted. Once it has no rows, the next batch starts open.
+  useLayoutEffect(() => {
     if (!hasRows) {
       foldedTabs.delete(foldKey);
+    } else if (collapsed) {
+      foldedTabs.set(foldKey, new Set(rows.map(rowFoldKey)));
     }
-  }, [hasRows, foldKey]);
+  }, [rows, hasRows, collapsed, foldKey]);
 
   const [, setVersion] = useState(0);
   const onCollapsedChange = useCallback((collapsed: boolean) => {
     if (collapsed) {
-      foldedTabs.set(foldKey, new Set(rowsRef.current.map(row => row.key)));
+      foldedTabs.set(foldKey, new Set(rowsRef.current.map(rowFoldKey)));
     } else {
       foldedTabs.delete(foldKey);
     }
@@ -385,5 +366,5 @@ export function RunningDeckHost(props: RunningDeckHostProps) {
   if (!hasRows) {
     return null;
   }
-  return <DeckMachinery {...props} rows={rows} collapsed={foldedTabs.has(foldKey)} onCollapsedChange={onCollapsedChange} />;
+  return <DeckMachinery {...props} rows={rows} toolCalls={toolCalls} collapsed={collapsed} onCollapsedChange={onCollapsedChange} />;
 }

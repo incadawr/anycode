@@ -235,7 +235,7 @@ export type CeilingRefusalReason =
 /** Full event stream produced by the agent loop; superset of the model stream vocabulary. */
 export type AgentEvent =
   | ModelStreamEvent
-  | { type: "claude_background_task"; taskId: string; toolCallId: string; kind: "bash" | "monitor"; description: string; startedAt: number; status: "running" | "completed" | "failed" | "stopped" | "unknown"; summary?: string; outputFile?: string; /** The CLI tracks it for a foreground call (`is_backgrounded:false`): not a background task for display. */ foreground?: true }
+  | { type: "claude_background_task"; taskId: string; toolCallId: string; kind: "bash" | "monitor"; description: string; startedAt: number; status: "running" | "completed" | "failed" | "stopped" | "unknown"; summary?: string; outputFile?: string; /** The CLI tracks it for a foreground call (`is_backgrounded:false`): not a background task for display. */ foreground?: true; /** Observation ended with the Claude connection. */ abandoned?: true }
   /**
    * How many agents the session's engine has working in the background. Emitted
    * today by the Claude engine, so another engine can emit the same event
@@ -413,6 +413,8 @@ export type AgentEvent =
       toolCallId: string;
       agentType: string;
       description: string;
+      /** A native Claude agent confirmed to be working in the background. */
+      claudeBackground?: { startedAt: number; revived?: true };
       /**
        * REQUESTED child model id (request override, else the persona's own
        * `model:`) — what we put in the request, not the constructed port's
@@ -475,6 +477,8 @@ export type AgentEvent =
       type: "subagent_end";
       toolCallId: string;
       status: "completed" | "max_turns" | "cancelled" | "error";
+      /** Claude stopped tracking this card before the actual agent outcome arrived. */
+      claudeProvisional?: "owner-ended" | "snapshot-omitted";
       turns: number;
       /**
        * The run's exact final tool-call count (mirror of the terminal

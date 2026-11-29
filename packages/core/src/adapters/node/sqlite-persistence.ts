@@ -2568,7 +2568,8 @@ export class SqlitePersistenceAdapter implements PersistencePort, CheckpointStor
 
   /**
    * Mirror rows are first-write-wins. A background launch can acquire its
-   * terminal card later; enrich only that field on the same call, once.
+   * terminal card later. Enrich only a pending card on the same call,
+   * including a provisional cancellation while its outcome is still pending.
    */
   async recordClaudeTranscriptItem(sessionRef: string, item: ClaudeTranscriptItem): Promise<void> {
     const db = this.open();
@@ -2576,11 +2577,18 @@ export class SqlitePersistenceAdapter implements PersistencePort, CheckpointStor
       `INSERT INTO claude_transcript_items
          (session_ref, turn_ordinal, position_in_turn, item_id, data, created_at)
        VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(session_ref, item_id) DO UPDATE SET data=json_set(
-         claude_transcript_items.data, '$.message.content[0].presentation.subagent',
-         json_extract(excluded.data, '$.message.content[0].presentation.subagent'))
+       ON CONFLICT(session_ref, item_id) DO UPDATE SET data=CASE
+         WHEN json_extract(excluded.data, '$.message.content[0].presentation.subagentOutcomePending')=1
+         THEN json_set(claude_transcript_items.data,
+           '$.message.content[0].presentation.subagent', json_extract(excluded.data, '$.message.content[0].presentation.subagent'),
+           '$.message.content[0].presentation.subagentOutcomePending', json('true'))
+         ELSE json_remove(json_set(claude_transcript_items.data,
+           '$.message.content[0].presentation.subagent', json_extract(excluded.data, '$.message.content[0].presentation.subagent')),
+           '$.message.content[0].presentation.subagentOutcomePending')
+         END
        WHERE json_extract(claude_transcript_items.data,'$.message.content[0].presentation.subagentOutcomePending')=1
-         AND json_extract(claude_transcript_items.data,'$.message.content[0].presentation.subagent') IS NULL
+         AND (json_extract(claude_transcript_items.data,'$.message.content[0].presentation.subagent') IS NULL
+           OR json_extract(claude_transcript_items.data,'$.message.content[0].presentation.subagent.final.status')='cancelled')
          AND json_extract(excluded.data,'$.message.content[0].presentation.subagent.kind')='subagent'
          AND json_extract(claude_transcript_items.data,'$.message.content[0].toolCallId')
              =json_extract(excluded.data,'$.message.content[0].toolCallId')`,

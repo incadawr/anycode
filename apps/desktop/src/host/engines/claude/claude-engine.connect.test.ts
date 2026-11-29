@@ -909,7 +909,7 @@ describe("the CLI's own agents across a transport replacement", () => {
       await vi.waitFor(() => expect(detached.some(event => event.type === "subagent_start")).toBe(true));
       await engine.replaceTransport({ resume: sessionRef });
       expect(detached.filter(event => event.type !== "engine_background_agents")).toEqual([
-        { type: "subagent_start", toolCallId: "toolu_bg", agentType: "agent", description: "Scan docs" },
+        { type: "subagent_start", toolCallId: "toolu_bg", agentType: "agent", description: "Scan docs", claudeBackground: { startedAt: expect.any(Number) } },
         { type: "subagent_end", toolCallId: "toolu_bg", status: "cancelled", turns: 0, toolCalls: 0, durationMs: -1 },
       ]);
       expect(detached.filter(event => event.type === "engine_background_agents")).toEqual([

@@ -432,7 +432,7 @@ describe("tab-status-store — background tasks", () => {
     send({ ...task, taskId: "a", toolCallId: "ca", status: "running" });
     apply();
     expect(mirror.getState().statuses.get("t1")?.backgroundTasks).toBe(1);
-    send({ ...task, taskId: "a", toolCallId: "ca", status: "unknown" });
+    send({ ...task, taskId: "a", toolCallId: "ca", status: "unknown", abandoned: true });
     apply();
     expect(mirror.getState().statuses.get("t1")).toMatchObject({ backgroundTasks: 0, attention: false });
     send({ ...task, taskId: "b", toolCallId: "cb", status: "running" });
@@ -630,10 +630,25 @@ describe("tab-status-store — one command settled as unknown among others", () 
     desktop.getState().applyHostMessage({ type: "host_ready", workspace: "/ws", mode: "build", model: "m", sessionId: "s" });
     desktop.setState({ engine: { id: "claude" } } as never);
     const task = { type: "claude_background_task", kind: "bash", description: "x", startedAt: 1 };
-    const send = (taskId: string, status: string) => desktop.getState().applyHostMessage({ type: "agent_event", turnId: "detached-subagent", event: { ...task, taskId, toolCallId: `c${taskId}`, status } as never });
+    const send = (taskId: string, status: string, abandoned?: true) => desktop.getState().applyHostMessage({ type: "agent_event", turnId: "detached-subagent", event: { ...task, taskId, toolCallId: `c${taskId}`, status, abandoned } as never });
     const apply = () => mirror.getState().applyCoarse("t1", deriveCoarse(desktop.getState()), true);
     return { desktop, mirror, send, apply };
   }
+
+  it.each(["idle", "running"] as const)("raises the unseen-result dot after a snapshot omits the last command on a %s tab", (turn) => {
+    const { desktop, mirror, send, apply } = claudeTab();
+    if (turn === "running") desktop.setState({ turn: { status: "running", turnId: "owner", requestId: null } });
+    send("a", "running"); apply();
+    send("a", "unknown"); apply();
+    expect(mirror.getState().statuses.get("t1")).toMatchObject({ backgroundTasks: 0, attention: turn === "idle" });
+    send("a", "completed"); apply();
+    if (turn === "running") {
+      expect(mirror.getState().statuses.get("t1")?.attention).toBe(false);
+      desktop.getState().applyHostMessage({ type: "agent_event", turnId: "owner", event: { type: "loop_end", reason: "completed", turns: 1 } });
+      apply();
+    }
+    expect(mirror.getState().statuses.get("t1")).toMatchObject({ backgroundTasks: 0, attention: true });
+  });
 
   it("a snapshot settling one of two commands does not swallow the completion of the other", () => {
     const { desktop, mirror, send, apply } = claudeTab();
@@ -649,17 +664,17 @@ describe("tab-status-store — one command settled as unknown among others", () 
   it("the CLI going away settles them all: the last one carries the abandon and raises no dot", () => {
     const { desktop, mirror, send, apply } = claudeTab();
     send("a", "running"); send("b", "running"); apply();
-    send("a", "unknown"); apply();
-    send("b", "unknown"); apply();
+    send("a", "unknown", true); apply();
+    send("b", "unknown", true); apply();
     expect(desktop.getState().engineBackgroundAgents.abandoned).toBe(true);
     expect(mirror.getState().statuses.get("t1")).toMatchObject({ backgroundTasks: 0, attention: false });
   });
 
-  it("a command settling as unknown after another one already completed is the last, so it is an abandon", () => {
+  it("suppresses attention when the connection ends after another command already completed", () => {
     const { mirror, send, apply } = claudeTab();
     send("a", "running"); send("b", "running"); apply();
     send("a", "completed"); apply();
-    send("b", "unknown"); apply();
+    send("b", "unknown", true); apply();
     expect(mirror.getState().statuses.get("t1")).toMatchObject({ backgroundTasks: 0, attention: false });
   });
 });

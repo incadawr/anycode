@@ -33,6 +33,20 @@ describe("presentation journal retention", () => {
     expect(events[1]!.event).toMatchObject({ type: "subagent_end", toolCallId: "call-0", status: "completed" });
   });
 
+  it("keeps only the latest detached progress per card so a long background run does not evict the launch turn", () => {
+    const journal = new PresentationJournal(1, 50);
+    journal.start("t", "r", 1, "prompt");
+    journal.record("t", { type: "subagent_start", toolCallId: "a", agentType: "executor", description: "work" });
+    journal.record("t", { type: "loop_end", reason: "completed", turns: 1 });
+    journal.recordDetachedClaudeCard({ type: "subagent_progress", toolCallId: "a", turns: 0, toolCalls: 0, responseModel: "model-x" });
+    for (let i = 1; i <= 1000; i++) {
+      expect(journal.recordDetachedClaudeCard({ type: "subagent_progress", toolCallId: "a", turns: i, toolCalls: i })).toBe(true);
+    }
+    const events = journal.snapshot().turns[0]!.events.map((entry) => entry.event);
+    expect(events.map((event) => event.type)).toEqual(["subagent_start", "subagent_progress", "loop_end"]);
+    expect(events[1]).toMatchObject({ toolCalls: 1000, responseModel: "model-x" });
+  });
+
   it("bounds events and prunes history as it advances", () => {
     const journal = new PresentationJournal(2, 3);
     const item = (i: number) => ({ id: `i${i}`, createdAt: i, tokenEstimate: 1, turnId: `t${i}`, step: 0, message: { role: "user" as const, content: `p${i}` } });

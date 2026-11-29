@@ -170,6 +170,12 @@ export function projectClaudeTurn(
   return items;
 }
 
+interface ShadowCard {
+  activity: SubagentCardAccumulator;
+  result?: ClaudeTranscriptItem & { data: HistoryItem };
+  provisional?: Extract<AgentEvent, { type: "subagent_end" }>["claudeProvisional"];
+}
+
 /**
  * Decorator over a live `ClaudeEngine`-shaped `SessionEngine`: forwards every
  * `runTurn` event unchanged (tee, never alters what the UI sees), then
@@ -187,23 +193,43 @@ export class ClaudeShadowTranscriptEngine implements SessionEngine {
   private projectionFailure: unknown;
   // A native background task can finish on either side of its launch turn's
   // commit. Keep the bounded activity accumulator until both halves arrive.
-  private readonly cards = new Map<string, {
-    activity: SubagentCardAccumulator;
-    result?: ClaudeTranscriptItem & { data: HistoryItem };
-  }>();
+  private readonly cards = new Map<string, ShadowCard>();
+  private readonly provisionalCards = new Map<string, ShadowCard>();
 
   observeSubagent(event: AgentEvent): void {
     if (event.type !== "subagent_start" && event.type !== "subagent_activity" &&
         event.type !== "subagent_progress" && event.type !== "subagent_end") return;
-    const card = this.cards.get(event.toolCallId) ??
-      (event.type === "subagent_start" ? { activity: createSubagentCardAccumulator(), result: undefined } : undefined);
+    const id = event.toolCallId;
+    const revived = event.type === "subagent_start" && event.claudeBackground?.revived;
+    const suspended = this.provisionalCards.get(id);
+    const card = this.cards.get(id) ??
+      ((revived || event.type === "subagent_end") ? suspended :
+        event.type === "subagent_start" ? { activity: createSubagentCardAccumulator() } : undefined);
     if (!card) return;
+    if (revived || (event.type === "subagent_end" && suspended)) {
+      this.provisionalCards.delete(id);
+      card.activity = { ...card.activity, end: null };
+      delete card.provisional;
+    }
+    this.cards.set(id, card);
+    if (event.type === "subagent_end") {
+      card.provisional = event.claudeProvisional;
+      if (card.provisional === "snapshot-omitted") {
+        this.retainProvisionalCard(id, card);
+        return;
+      }
+    }
     card.activity = reduceSubagentCardEvent(card.activity, event.type === "subagent_start" ? { ...event, engine: event.engine ?? "claude" } : event);
-    this.cards.set(event.toolCallId, card);
     if (card.result && event.type === "subagent_end") {
       this.attachSubagent(card.result);
       this.sink.record(this.sessionRef, [card.result]);
     }
+  }
+
+  private retainProvisionalCard(id: string, card: ShadowCard): void {
+    this.cards.delete(id);
+    this.provisionalCards.set(id, card);
+    if (this.provisionalCards.size > 500) this.provisionalCards.delete(this.provisionalCards.keys().next().value!);
   }
 
   private attachSubagent(row: ClaudeTranscriptItem & { data: HistoryItem }): void {
@@ -211,20 +237,25 @@ export class ClaudeShadowTranscriptEngine implements SessionEngine {
     if (message.role !== "tool") return;
     const part = message.content[0];
     if (!part) return;
-    const card = this.cards.get(part.toolCallId);
+    const card = this.cards.get(part.toolCallId) ?? this.provisionalCards.get(part.toolCallId);
     if (!card) return;
-    if (part.presentation?.subagent || !["Agent", "Task", "SendMessage"].includes(part.toolName)) {
+    if ((part.presentation?.subagent && card.result !== row) || !["Agent", "Task", "SendMessage"].includes(part.toolName)) {
       this.cards.delete(part.toolCallId);
+      this.provisionalCards.delete(part.toolCallId);
       return;
     }
+    card.result = row;
     if (!card.activity.end) {
-      card.result = row;
       part.presentation = { ...part.presentation, subagentOutcomePending: true };
       return;
     }
     const snapshot = finalizeSubagentCard(card.activity, card.activity.end);
-    if (snapshot) part.presentation = { ...part.presentation, subagent: snapshot };
-    this.cards.delete(part.toolCallId);
+    if (snapshot) {
+      const { subagentOutcomePending: _pending, ...presentation } = part.presentation ?? {};
+      part.presentation = { ...presentation, subagent: snapshot, ...(card.provisional ? { subagentOutcomePending: true } : {}) };
+    }
+    if (card.provisional) this.retainProvisionalCard(part.toolCallId, card);
+    else this.cards.delete(part.toolCallId);
   }
 
   /**

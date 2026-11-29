@@ -10207,7 +10207,7 @@ describe("runningBackgroundTasks", () => {
     expect(store.getState().engineBackgroundAgents).toEqual({ count: 1, abandoned: false });
   });
 
-  it("flags the engine abandon when a running task becomes unknown, and clears it when new work starts", () => {
+  it("flags the engine abandon when the connection ends, and clears it when new work starts", () => {
     const store = createDesktopStore();
     store.setState({ engine: { id: "claude" } } as never);
     sendTask(store, { taskId: "a", status: "running" });
@@ -10215,7 +10215,7 @@ describe("runningBackgroundTasks", () => {
     sendTask(store, { taskId: "a", status: "completed" });
     expect(store.getState().engineBackgroundAgents.abandoned).toBe(false);
     sendTask(store, { taskId: "b", toolCallId: "cb", status: "running" });
-    sendTask(store, { taskId: "b", toolCallId: "cb", status: "unknown" });
+    sendTask(store, { taskId: "b", toolCallId: "cb", status: "unknown", abandoned: true });
     expect(store.getState().engineBackgroundAgents).toEqual({ count: 0, abandoned: true });
     expect(store.getState().runningBackgroundTasks).toBe(0);
     sendTask(store, { taskId: "c", toolCallId: "cc", status: "running" });

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { cardShowsRunning } from "./components/ToolCallCard.js";
 import { findLaidOutAnchor, findLaidOutAnchorEntry, isLaidOut, type LaidOutAnchor } from "./block-anchor.js";
 import type { AnchorState, DeckRow } from "./running-deck.js";
@@ -17,63 +17,6 @@ const STACK_ROOT = ".tool-call-stack, .agent-message-stack";
 const isTheCard = (el: HTMLElement, blockId: string): boolean => el.getAttribute("data-block-id") === blockId && !el.matches(STACK_ROOT);
 
 const NO_CARD: AnchorState = { hasCard: false, live: false, above: false, distance: Number.POSITIVE_INFINITY };
-
-export interface BlockIdEntry {
-  /** The ordered tool calls the map was built from, flattened as [blockId, toolCallId, blockId, toolCallId, ...]. */
-  readonly pairs: readonly string[];
-  readonly map: ReadonlyMap<string, string>;
-}
-
-/** toolCallId -> block id (live: same id; hydrated: `item:part`). Pure. */
-export function blockIdByToolCall(blocks: readonly TranscriptBlock[]): ReadonlyMap<string, string> {
-  return blockIdEntry(null, blocks).map;
-}
-
-/**
- * Same as `blockIdByToolCall`, but returns `prev` (same Map identity) while the ordered tool_call ids are unchanged. Every text flush
- * of a streaming turn replaces `blocks`, so the unchanged case is the hot one: one pass, no allocation, nothing built unless a tool
- * call was added, removed or renumbered.
- */
-export function blockIdEntry(prev: BlockIdEntry | null, blocks: readonly TranscriptBlock[]): BlockIdEntry {
-  let count = 0;
-  let same = prev !== null;
-  for (const block of blocks) {
-    if (block.kind !== "tool_call") {
-      continue;
-    }
-    if (same && (prev!.pairs[2 * count] !== block.id || prev!.pairs[2 * count + 1] !== block.toolCallId)) {
-      same = false;
-    }
-    count++;
-  }
-  if (prev !== null && same && prev.pairs.length === 2 * count) {
-    return prev;
-  }
-  const pairs: string[] = [];
-  const map = new Map<string, string>();
-  for (const block of blocks) {
-    if (block.kind === "tool_call") {
-      pairs.push(block.id, block.toolCallId);
-      map.set(block.toolCallId, block.id);
-    }
-  }
-  return { pairs, map };
-}
-
-/** The requested tool_call blocks by toolCallId; no work at all when nothing is requested. */
-export function toolBlocksFor(
-  blocks: readonly TranscriptBlock[],
-  toolCallIds: ReadonlySet<string>,
-): ReadonlyMap<string, ToolCallBlock> {
-  if (toolCallIds.size === 0) {
-    return new Map();
-  }
-  return new Map(
-    blocks
-      .filter((block): block is ToolCallBlock => block.kind === "tool_call" && toolCallIds.has(block.toolCallId))
-      .map(block => [block.toolCallId, block] as const),
-  );
-}
 
 export function resolveAnchorElement(list: HTMLElement, blockId: string): HTMLElement | null {
   return findLaidOutAnchor(list, blockId);
@@ -108,8 +51,7 @@ export interface UseDeckAnchorsArgs {
   readonly columnRef?: RefObject<HTMLElement | null>;
   readonly blocks: readonly TranscriptBlock[];
   readonly rows: readonly DeckRow[];
-  /** toolCallId -> block id, built once per `blocks` by the caller. */
-  readonly idByCall: ReadonlyMap<string, string>;
+  readonly toolCalls: ReadonlyMap<string, ToolCallBlock>;
   /** Bottom edge of the COLLAPSED deck (collapsed height + --deck-top), never the open height. */
   readonly collapsedDeckBottom: () => number;
 }
@@ -127,16 +69,9 @@ export function useDeckAnchors(args: UseDeckAnchorsArgs): DeckAnchors {
   const [anchors, setAnchors] = useState<AnchorMap>(EMPTY_ANCHORS);
   const [ready, setReady] = useState(false);
   const readyRef = useRef(false);
-  // O(blocks) work happens only when `blocks` or the SET of wanted toolCallIds changes
-  // (a key string), never on a rows-only change and never per scroll frame.
   const wantedKey = args.rows.flatMap(r => (r.toolCallId === undefined ? [] : [r.toolCallId])).sort().join("\u0000");
-  const toolBlocks = useMemo(
-    () => toolBlocksFor(args.blocks, new Set(wantedKey === "" ? [] : wantedKey.split("\u0000"))),
-    [args.blocks, wantedKey],
-  );
-  const derived = useMemo(() => ({ idByCall: args.idByCall, toolBlocks }), [args.idByCall, toolBlocks]);
-  const latest = useRef({ args, ctx, anchors, derived });
-  latest.current = { args, ctx, anchors, derived };
+  const latest = useRef({ args, ctx, anchors });
+  latest.current = { args, ctx, anchors };
   const nodes = useRef(new Map<string, LaidOutAnchor>());
   // Block ids whose element was not laid out; not re-queried until `blocks` change or the list's content height does.
   const missing = useRef(new Set<string>());
@@ -145,7 +80,7 @@ export function useDeckAnchors(args: UseDeckAnchorsArgs): DeckAnchors {
   const frame = useRef<number | null>(null);
 
   const read = useRef(() => {
-    const { args: a, ctx: c, anchors: previous, derived: d } = latest.current;
+    const { args: a, ctx: c, anchors: previous } = latest.current;
     const list = a.listRef.current;
     if (list && !readyRef.current) {
       readyRef.current = true;
@@ -157,7 +92,6 @@ export function useDeckAnchors(args: UseDeckAnchorsArgs): DeckAnchors {
       }
       return;
     }
-    const { idByCall, toolBlocks } = d;
     if (list.scrollHeight !== missingHeight.current) {
       missingHeight.current = list.scrollHeight;
       missing.current.clear();
@@ -166,11 +100,11 @@ export function useDeckAnchors(args: UseDeckAnchorsArgs): DeckAnchors {
     const deckBottom = a.collapsedDeckBottom();
     const next = new Map(
       a.rows.map((r): [string, AnchorState] => {
-        const blockId = r.toolCallId === undefined ? undefined : idByCall.get(r.toolCallId);
-        const block = r.toolCallId === undefined ? undefined : toolBlocks.get(r.toolCallId);
-        if (blockId === undefined || block === undefined) {
+        const block = r.toolCallId === undefined ? undefined : a.toolCalls.get(r.toolCallId);
+        if (block === undefined) {
           return [r.key, NO_CARD];
         }
+        const blockId = block.id;
         const cached = nodes.current.get(blockId);
         if (cached === undefined && missing.current.has(blockId)) {
           return [r.key, NO_CARD];
@@ -205,7 +139,7 @@ export function useDeckAnchors(args: UseDeckAnchorsArgs): DeckAnchors {
       }),
     );
     const live = new Set(a.rows.flatMap(r => {
-      const id = r.toolCallId === undefined ? undefined : idByCall.get(r.toolCallId);
+      const id = r.toolCallId === undefined ? undefined : a.toolCalls.get(r.toolCallId)?.id;
       return id === undefined ? [] : [id];
     }));
     [...nodes.current.keys()].filter(id => !live.has(id)).forEach(id => nodes.current.delete(id));

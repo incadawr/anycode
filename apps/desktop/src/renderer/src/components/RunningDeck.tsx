@@ -9,7 +9,7 @@ export interface RunningDeckProps {
   readonly rows: readonly DeckRow[];
   /** Anchor states keyed by row key (useDeckAnchors). */
   readonly anchors: ReadonlyMap<string, AnchorState>;
-  readonly blockIdByToolCall: ReadonlyMap<string, string>;
+  readonly blockIdForToolCall: (toolCallId: string) => string | undefined;
   readonly elapsedNow: number;
   readonly onJumpToBlock: (blockId: string) => void;
   /** Folded into one "N running" chip (owned per tab by the host). */
@@ -24,16 +24,12 @@ export interface RunningDeckProps {
  * (the model in running-deck.ts) onto the kit's items; the host owns the store, the anchors and the placement.
  */
 export function RunningDeck(props: RunningDeckProps) {
-  const { rows, anchors, blockIdByToolCall, elapsedNow, onJumpToBlock, collapsed, onCollapsedChange, chipOnly } = props;
-  const blockIdOf = useCallback(
-    (row: DeckRow): string | undefined => (row.toolCallId === undefined ? undefined : blockIdByToolCall.get(row.toolCallId)),
-    [blockIdByToolCall],
-  );
+  const { rows, anchors, blockIdForToolCall, elapsedNow, onJumpToBlock, collapsed, onCollapsedChange, chipOnly } = props;
   // The kit freezes the list while the pointer is on the stack, so a row can be clicked after its work ended and it left `rows`. Its
   // card is still there: the block id rides on the item (`target`), and the kit hands back the item it shows, so that click still jumps.
   const items = useMemo<readonly RunningStackItem[]>(
     () => visibleDeckRows(rows, anchors).map(row => {
-      const blockId = blockIdOf(row);
+      const blockId = row.toolCallId === undefined ? undefined : blockIdForToolCall(row.toolCallId);
       return {
         key: row.key,
         icon: row.kind === "child" ? <Robot width={14} height={14} /> : <Terminal width={14} height={14} />,
@@ -45,7 +41,7 @@ export function RunningDeck(props: RunningDeckProps) {
         target: blockId,
       };
     }),
-    [rows, anchors, elapsedNow, blockIdOf],
+    [rows, anchors, elapsedNow, blockIdForToolCall],
   );
   const onActivate = useCallback((_key: string, item: RunningStackItem) => {
     if (item.target !== undefined) {

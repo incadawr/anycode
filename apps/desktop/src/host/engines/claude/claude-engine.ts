@@ -1178,10 +1178,6 @@ export class ClaudeEngine implements SessionEngine {
     }
   }
 
-  private trackTranslatedNotification(frame: ClaudeStreamMessage, events: readonly AgentEvent[], knownSubagent: boolean): void {
-    this.trackNotification(frame, knownSubagent || events.some(event => event.type === "claude_background_task" && event.status !== "running"));
-  }
-
   private emitDetached(event: AgentEvent): void {
     try {
       this.onDetachedEvent?.(event);
@@ -2273,9 +2269,8 @@ export class ClaudeEngine implements SessionEngine {
             if (frame.type !== "result") ownerCommittedEarly = true;
             for (const candidate of candidates) {
               if (candidate.type === "assistant" || candidate.type === "stream_event" || (candidate.type === "system" && candidate.subtype === "init")) options.onInputAccepted?.();
-              const knownSubagent = this.subagentTasks.knowsNotification(candidate);
+              this.trackNotification(candidate, this.subagentTasks.knowsNotification(candidate));
               const translated = translator.onMessage(candidate);
-              this.trackTranslatedNotification(candidate, translated, knownSubagent);
               for (const event of translated) {
                 if (event.type === "loop_end") terminal = true;
                 yield event;
@@ -2344,9 +2339,8 @@ export class ClaudeEngine implements SessionEngine {
         if (inputDispatched && ownerSession && frame.parent_tool_use_id == null &&
           (frame.type === "stream_event" || frame.type === "assistant" || (frame.type === "system" && frame.subtype === "init"))) options.onInputAccepted?.();
         reportNotSent();
-        const knownSubagent = this.subagentTasks.knowsNotification(frame);
+        this.trackNotification(frame, this.subagentTasks.knowsNotification(frame));
         const translated = translator.onMessage(raced.value.value);
-        this.trackTranslatedNotification(frame, translated, knownSubagent);
         for (const event of translated) {
           if (event.type === "loop_end") terminal = true;
           yield event;
@@ -2414,6 +2408,9 @@ export class ClaudeEngine implements SessionEngine {
       // An agent still running now (run_in_background) belongs to no later
       // turn: whatever it reports from here on rides the detached channel.
       this.subagentTasks.detachLive();
+      for (const task of this.nativeBackgroundTasks.retireOwnerForeground(taskId => this.subagentTasks.hasLiveBackgroundLineage(taskId))) {
+        this.emitDetached(task);
+      }
       if (!inputDispatched) reportNotSent();
       cancelSettle();
       abort.dispose();
@@ -3213,12 +3210,11 @@ export class ClaudeEngine implements SessionEngine {
         // agent keeps working after its parent turn's result. They must never
         // open a foreign turn — the next owner send would then wait for a
         // result the agent never produces.
-        const knownSubagent = this.subagentTasks.knowsNotification(frame);
+        this.trackNotification(frame, this.subagentTasks.knowsNotification(frame));
         for (const event of this.subagentTasks.onFrame(frame)) this.emitDetached(event);
         const task = this.nativeBackgroundTasks.onFrame(frame);
         if (task) this.emitDetached(task);
         for (const settled of this.nativeBackgroundTasks.settleOmitted(frame)) this.emitDetached(settled);
-        this.trackNotification(frame, knownSubagent || (task !== undefined && task.status !== "running"));
         return;
       }
       if (frame.type === "result") {

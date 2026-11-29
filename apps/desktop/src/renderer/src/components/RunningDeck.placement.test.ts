@@ -21,7 +21,7 @@ const rect = (left: number, top: number, width: number, height: number) =>
   ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
 const task = (id: string) => ({ type: "claude_background_task" as const, taskId: id, toolCallId: id, kind: "bash" as const, description: `job ${id}`, startedAt: 1000, status: "running" as const });
 
-function setup(ids: string[], cardLeft: number) {
+function setup(ids: string[], cardLeft: number, extraCardBottom?: number) {
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(250);
   let list!: HTMLElement;
   const anchor = document.createElement("div");
@@ -29,6 +29,10 @@ function setup(ids: string[], cardLeft: number) {
   anchor.getClientRects = () => [{}] as unknown as DOMRectList;
   const st = { bottom: 300 };
   anchor.getBoundingClientRect = () => rect(0, st.bottom - 10, 10, 10);
+  const extraAnchor = document.createElement("div");
+  extraAnchor.setAttribute("data-block-id", "y");
+  extraAnchor.getClientRects = anchor.getClientRects;
+  extraAnchor.getBoundingClientRect = () => rect(0, extraCardBottom! - 10, 10, 10);
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     if (this === list) return rect(0, 0, 340, 250);
     if (this.classList.contains("todo-panel-card")) return rect(cardLeft, 12, 200, 88);
@@ -37,11 +41,12 @@ function setup(ids: string[], cardLeft: number) {
     return rect(0, 0, 0, 0);
   });
   const store = createDesktopStore();
-  store.setState({ engine: { id: "claude" }, claudeBackgroundTasks: ids.map(task), claudeTaskByToolCall: { x: task("x") } } as never);
-  const blocks = [{ kind: "tool_call", id: "x", toolCallId: "x", toolName: "Bash", input: { command: "ls" }, status: "success", modelText: null, snapshots: { before: null, after: null }, subagent: null }] as unknown as TranscriptBlock[];
+  const calls = extraCardBottom === undefined ? ["x"] : ["x", "y"];
+  store.setState({ engine: { id: "claude" }, claudeBackgroundTasks: ids.map(task), claudeTaskByToolCall: Object.fromEntries(calls.map(id => [id, task(id)])) } as never);
+  const blocks = calls.map(id => ({ kind: "tool_call", id, toolCallId: id, toolName: "Bash", input: { command: "ls" }, status: "success", modelText: null, snapshots: { before: null, after: null }, subagent: null })) as unknown as TranscriptBlock[];
   const listRef = { current: null as HTMLElement | null };
   const el: ReactElement = createElement(TabContext.Provider, { value: { tabId: "A", store } },
-    createElement("div", { ref: (n: HTMLElement | null) => { listRef.current = n; if (n) { list = n; n.append(anchor); } } },
+    createElement("div", { ref: (n: HTMLElement | null) => { listRef.current = n; if (n) { list = n; n.append(anchor); if (extraCardBottom !== undefined) n.append(extraAnchor); } } },
       createElement("div", { className: "todo-panel" }, createElement("div", { className: "todo-panel-card" })),
       createElement(RunningDeckHost, { listRef, blocks, onJumpToBlock: () => undefined })));
   const c = document.createElement("div"); document.body.append(c);
@@ -52,6 +57,22 @@ function setup(ids: string[], cardLeft: number) {
 const mk = () => { const s = createDesktopStore(); s.setState({ engine: { id: "claude" }, claudeBackgroundTasks: [task("a")] } as never); return s; };
 
 describe("RunningDeckHost chip placement", () => {
+  it("updates the chip count when its own move puts another card above it, without a second scroll", () => {
+    const h = setup([...Array.from({ length: 9 }, (_, i) => `a${i}`), "x", "y"], 106, 100);
+    const chip = () => document.querySelector(".ak-runningstack__chip-only")?.textContent;
+    flush(); flush();
+    expect(chip()).toBe("9 running");
+    h.st.bottom = 40;
+    act(() => { h.list().dispatchEvent(new Event("scroll")); });
+    // The first frame lowers the chip. The second must read anchors against its new bottom.
+    flush();
+    expect(chip()).toBe("10 running");
+    expect(frames).toHaveLength(1);
+    flush();
+    expect(chip()).toBe("11 running");
+    expect(frames).toHaveLength(0);
+  });
+
   it("re-places the chip when its count grows without the row count changing (a card scrolls out of view)", () => {
     const ids = ["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "x"];
     const h = setup(ids, 106);
@@ -108,7 +129,7 @@ describe("RunningDeckHost folded flag", () => {
     expect(document.querySelector(".ak-runningstack__chip")).toBeNull();
   });
 
-  it("starts open when the batch changed while the tab was away, but stays folded for the same rows", () => {
+  it("starts open for a new run reusing a task ID while the tab was away, and stays folded for the same run", () => {
     const list = document.createElement("div"); document.body.append(list);
     const store = mk();
     const host = () => createElement(TabContext.Provider, { value: { tabId: "T", store } },
@@ -125,7 +146,7 @@ describe("RunningDeckHost folded flag", () => {
     root = mountHost();
     expect(document.querySelector(".ak-runningstack__chip")).not.toBeNull();
     act(() => root.unmount()); roots = [];
-    act(() => store.setState({ claudeBackgroundTasks: [{ ...task("b"), description: "job b" }] } as never));
+    act(() => store.setState({ claudeBackgroundTasks: store.getState().claudeBackgroundTasks.map(item => ({ ...item, toolCallId: "new-call", description: "new run" })) }));
     mountHost();
     expect(document.querySelector(".ak-runningstack__chip")).toBeNull();
     expect(document.querySelectorAll(".ak-runningstack__row")).toHaveLength(1);

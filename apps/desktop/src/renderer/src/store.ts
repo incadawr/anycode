@@ -148,6 +148,7 @@ import { saveConnectionSwitch, type ConnectionSwitchRecord } from "./provider-sw
 import { decodeSubagentCardSnapshot, isSubagentHandoff, projectSubagentCard } from "./subagent-card.js";
 import { countRunningBackgroundChildren } from "./background-children.js";
 import { badgeTaskCount } from "./claude-background-tasks.js";
+import { appendTranscriptBlock, reuseTranscriptToolCalls } from "./transcript-tool-calls.js";
 import { dismissFailedChild, recordFailedChild } from "./failed-background-children.js";
 import { decodeWorkflowCardSnapshot, projectWorkflowCard } from "./workflow-card.js";
 // the global settings-store (NOT part of DesktopState) — the
@@ -248,6 +249,7 @@ function decodeReplSnapshot(toolName: string, value: ReplSnapshot | undefined): 
 export interface SubagentSubStatus {
   agentType: string;
   description: string;
+  claudeBackgroundStartedAt?: number;
   /** Resolved child model id; null when the child inherited the parent's model. */
   model: string | null;
   /**
@@ -284,6 +286,7 @@ export interface SubagentSubStatus {
   responseModel?: string;
   final: {
     status: "completed" | "max_turns" | "cancelled" | "error";
+    claudeProvisional?: Extract<WireAgentEvent, { type: "subagent_end" }>["claudeProvisional"];
     durationMs: number;
     failureReason?: string;
     /**
@@ -1462,6 +1465,8 @@ export interface DesktopState {
   waitingSubagents: ReadonlySet<string>;
   /** Only starts observed on this host connection count. History alone never proves liveness. */
   liveSubagents: ReadonlySet<string>;
+  /** Native Claude runs can have no top-level transcript card (nested agents). */
+  liveClaudeAgents: ReadonlyMap<string, { agentType: string; description: string; startedAt: number }>;
   /** Transient toast-channel notice; null when nothing is pending. Fed by the reducer, rendered by MVP.5. */
   notice: Notice | null;
   /**
@@ -1921,6 +1926,8 @@ interface SessionSlice {
   waitingSubagents: ReadonlySet<string>;
   /** Only starts observed on this host connection count. History alone never proves liveness. */
   liveSubagents: ReadonlySet<string>;
+  /** Native Claude runs can have no top-level transcript card (nested agents). */
+  liveClaudeAgents: ReadonlyMap<string, { agentType: string; description: string; startedAt: number }>;
   notice: Notice | null;
   /** see DesktopState.waitingForNetwork. */
   waitingForNetwork: boolean;
@@ -2018,6 +2025,7 @@ function initialSessionSlice(): SessionSlice {
     unattended: false,
     waitingSubagents: new Set<string>(),
     liveSubagents: new Set<string>(),
+    liveClaudeAgents: new Map(),
     notice: null,
     waitingForNetwork: false,
     // GitHub #6: cleared by every respawn/reset — a folder that came back and
@@ -2909,7 +2917,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
       pendingText.clear();
       pendingReasoning.clear();
       set((state) => ({
-        transcript: state.transcript.map((block) => {
+        transcript: reuseTranscriptToolCalls(state.transcript, state.transcript.map((block) => {
           if (block.kind === "assistant_text") {
             const delta = textUpdates.get(block.id);
             return delta ? { ...block, text: block.text + delta } : block;
@@ -2919,7 +2927,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             return delta ? { ...block, text: block.text + delta } : block;
           }
           return block;
-        }),
+        })),
       }));
     }
 
@@ -3144,7 +3152,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
     /** Appends a new transcript block; flushes any pending deltas first so ordering stays intuitive. */
     function appendBlock(block: TranscriptBlock): void {
       flushDeltas();
-      set((state) => ({ transcript: [...state.transcript, block] }));
+      set((state) => ({ transcript: appendTranscriptBlock(state.transcript, block) }));
     }
 
     function settledSubagent(state: DesktopState, toolCallId: string) {
@@ -3159,18 +3167,21 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
     /** Patches the tool_call block matching `toolCallId` in place (no-op if it isn't in the transcript yet). */
     function patchToolCall(toolCallId: string, patch: Partial<ToolCallBlock>, failedSpawn: boolean): void {
       flushDeltas();
-      set((state) => ({
-        ...(patch.subagent?.final || failedSpawn ? settledSubagent(state, toolCallId) : {}),
-        transcript: state.transcript.map(block => {
+      set((state) => {
+        let failed = failedSpawn;
+        const transcript = state.transcript.map(block => {
           if (block.kind !== "tool_call" || block.toolCallId !== toolCallId) return block;
+          // Claude can close the owner's tool call while its confirmed background agent stays live.
+          if (block.subagent?.claudeBackgroundStartedAt !== undefined) failed = false;
           const updated = { ...block, ...patch };
-          if (failedSpawn && updated.subagent?.waiting) {
+          if (failed && updated.subagent?.waiting) {
             updated.subagent = { ...updated.subagent };
             delete updated.subagent.waiting;
           }
           return updated;
-        }),
-      }));
+        });
+        return { transcript, ...(patch.subagent?.final || failed ? settledSubagent(state, toolCallId) : {}) };
+      });
     }
 
     function patchReplChild(toolCallId: string, child: ReplChildCall): void {
@@ -3218,10 +3229,8 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
      *
      * Terminal guard (slice S1, CUT-S1 §3 W5 point 3): a duplicate
      * `subagent_start` arriving AFTER the block's sub-status already settled
-     * (`final !== null` — either from a live `subagent_end` or from the
-     * persisted canon a `tool_result`/hydration already applied) is a no-op.
-     * Without this a stale replay could stomp the honest terminal record
-     * with a fresh "running" spinner.
+     * (`final !== null`) is a no-op. A confirmed Claude revival can reopen a
+     * card that was provisionally cancelled when its owner turn ended.
      */
     function patchSubagentStart(
       toolCallId: string,
@@ -3230,23 +3239,31 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
       model: string | null,
       engine: "codex" | "claude" | null,
       parentModel?: string,
+      claudeBackground?: Extract<WireAgentEvent, { type: "subagent_start" }>["claudeBackground"],
     ): void {
       flushDeltas();
       set(state => {
         const index = state.transcript.findIndex(block => block.kind === "tool_call" && block.toolCallId === toolCallId);
         const block = state.transcript[index];
-        if (block?.kind !== "tool_call" || block.subagent?.final || state.liveSubagents.has(toolCallId)) return state;
-        if (block.status === "error" || block.status === "cancelled") return state;
+        const final = block?.kind === "tool_call" ? block.subagent?.final : undefined;
+        if (final && !(claudeBackground?.revived && final.claudeProvisional === "owner-ended")) return state;
+        const background = claudeBackground && !state.liveClaudeAgents.has(toolCallId)
+          ? { liveClaudeAgents: new Map(state.liveClaudeAgents).set(toolCallId, { agentType, description, startedAt: claudeBackground.startedAt }) }
+          : {};
+        if (block?.kind !== "tool_call") return background;
+        if (!claudeBackground && (block.status === "error" || block.status === "cancelled")) return state;
+        if (state.liveSubagents.has(toolCallId) && (claudeBackground === undefined || block.subagent?.claudeBackgroundStartedAt === claudeBackground.startedAt)) return background;
         const transcript = state.transcript.slice();
+        const subagent = block.subagent ?? {
+          agentType, description, model, engine,
+          ...(parentModel === undefined ? {} : { parentModel }),
+          turns: 0, toolCalls: 0, lastTool: null, activity: [], activityDropped: 0, final: null,
+        };
         transcript[index] = {
           ...block,
-          subagent: block.subagent ?? {
-            agentType, description, model, engine,
-            ...(parentModel === undefined ? {} : { parentModel }),
-            turns: 0, toolCalls: 0, lastTool: null, activity: [], activityDropped: 0, final: null,
-          },
+          subagent: { ...subagent, final: null, ...(claudeBackground ? { claudeBackgroundStartedAt: claudeBackground.startedAt } : {}) },
         };
-        return { transcript, liveSubagents: new Set(state.liveSubagents).add(toolCallId) };
+        return { transcript, liveSubagents: new Set(state.liveSubagents).add(toolCallId), ...background };
       });
     }
 
@@ -3458,11 +3475,13 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
         grantedTurns: number;
         lastRefusal?: string;
       },
+      claudeProvisional?: NonNullable<SubagentSubStatus["final"]>["claudeProvisional"],
     ): void {
       flushDeltas();
       set((state) => {
         const transcript = state.transcript.map((block) => {
-          if (block.kind !== "tool_call" || block.toolCallId !== toolCallId || !block.subagent || block.subagent.final !== null) {
+          if (block.kind !== "tool_call" || block.toolCallId !== toolCallId || !block.subagent ||
+            (block.subagent.final !== null && !(block.subagent.final.claudeProvisional === "snapshot-omitted" && !claudeProvisional))) {
             return block;
           }
           const settled: SubagentSubStatus = {
@@ -3475,6 +3494,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             final: {
               status,
               durationMs,
+              ...(claudeProvisional ? { claudeProvisional } : {}),
               ...(responseModel !== undefined ? { responseModel } : {}),
               ...(finalTurnFinishReason !== undefined ? { finalTurnFinishReason } : {}),
               ...(ceiling !== undefined ? { ceiling } : {}),
@@ -3489,7 +3509,9 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
           delete settled.stalled;
           return { ...block, subagent: settled };
         });
-        return { transcript, ...settledSubagent(state, toolCallId) };
+        const liveClaudeAgents = state.liveClaudeAgents.has(toolCallId) ? new Map(state.liveClaudeAgents) : undefined;
+        liveClaudeAgents?.delete(toolCallId);
+        return { transcript, ...settledSubagent(state, toolCallId), ...(liveClaudeAgents ? { liveClaudeAgents } : {}) };
       });
     }
 
@@ -4004,7 +4026,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
 
       if (message.conversationRestored) {
         drainPendingDeltas();
-        set({ transcript: [], waitingSubagents: new Set(), liveSubagents: new Set(), contextUsage: null });
+        set({ transcript: [], waitingSubagents: new Set(), liveSubagents: new Set(), liveClaudeAgents: new Map(), contextUsage: null });
       }
       const shortId = message.safetyCheckpointId?.slice(0, 8);
       set({
@@ -4898,6 +4920,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             event.engine ?? null,
             // An empty id is no id: the card must read "unknown", not blank.
             event.parentModel !== undefined && event.parentModel.length > 0 ? event.parentModel : undefined,
+            event.claudeBackground,
           );
           return;
         case "subagent_progress":
@@ -4916,6 +4939,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             event.model,
             event.engine,
             event.ceiling,
+            event.claudeProvisional,
           );
           return;
         // Per-child-tool activity (slice P7.18/F16b, design §4 W2): additive
@@ -5033,12 +5057,10 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             const keys = Object.keys(byCall);
             for (const key of keys.slice(0, Math.max(0, keys.length - 100))) delete byCall[key];
             const claudeBackgroundTasks = [...tasks.filter(task => task.status === "running"), ...tasks.filter(task => task.status !== "running").slice(-5)];
-            // The CLI going away settles its running commands as "unknown" (abandonAll) without an engine_background_agents abandon when only commands ran:
-            // flag it here, in the same snapshot as the LAST of them, so the sidebar mirror raises no completion dot. One command settling as
-            // "unknown" while others still run (a snapshot stopped listing it) is not the CLI going away: a flag set then would swallow the
-            // genuine completion of the others. New running work makes that abandon history.
+            // When the connection ends, flag abandonment as the last running command drops out. A snapshot omission also has
+            // an unknown outcome, but it establishes that the command ended and can raise the normal completion dot.
             const runningBackgroundTasks = badgeTaskCount(state.engine?.id, claudeBackgroundTasks, state.backgroundTasks);
-            const abandoned = previous?.status === "running" && event.status === "unknown"
+            const abandoned = previous?.status === "running" && event.abandoned === true
               ? runningBackgroundTasks === 0 || state.engineBackgroundAgents.abandoned
               : previous?.status !== "running" && event.status === "running" ? false : state.engineBackgroundAgents.abandoned;
             return {
@@ -5387,7 +5409,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             return;
           case "claude_restart_state":
             // The CLI process has stopped. Its native agents cannot send a final event.
-            set({ claudeRestartAvailable: message.available, ...(message.available ? { liveSubagents: new Set<string>(), waitingSubagents: new Set<string>() } : {}) });
+            set({ claudeRestartAvailable: message.available, ...(message.available ? { liveSubagents: new Set<string>(), waitingSubagents: new Set<string>(), liveClaudeAgents: new Map() } : {}) });
             return;
           case "host_ready":
             // A `host_ready` on a store that already has session state only
@@ -6284,7 +6306,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
                   return { ...started, ...(started.parentRequestId ? { status: "finished" as const } : {}), terminalReason: terminal.reason as NonNullable<OrchestrationDelivery["terminalReason"]> };
                 });
               }
-              return { transcript, modelTurns: projection.getState().modelTurns, continueOffer: projection.getState().continueOffer, ...(!isCore ? { sessionTokens: projection.getState().sessionTokens } : {}), ...reconcileQueuedRetries(state.promptQueue, deliveries) };
+              return { transcript, liveClaudeAgents: projection.getState().liveClaudeAgents, modelTurns: projection.getState().modelTurns, continueOffer: projection.getState().continueOffer, ...(!isCore ? { sessionTokens: projection.getState().sessionTokens } : {}), ...reconcileQueuedRetries(state.promptQueue, deliveries) };
             });
             // A refused steer that became a later turn has already been sent.
             // Its original request id survives queue draining in the journal.
@@ -6755,6 +6777,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             // not forwarded to a non-owning engine, so they would stay "running" (pill, composer list, cards) forever. Settle them here,
             // flagged as an abandon so the sidebar mirror raises no completion dot.
             if (message.engine !== "claude") {
+              if (get().liveClaudeAgents.size > 0) set({ liveClaudeAgents: new Map() });
               set((current) => {
                 if (!current.claudeBackgroundTasks.some((task) => task.status === "running")) return current;
                 const orphan = <T extends { status: string }>(task: T): T => (task.status === "running" ? { ...task, status: "unknown" } : task);

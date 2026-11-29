@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
-import { act, createElement, useMemo, type RefObject } from "react";
+import { act, createElement, type RefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createStore } from "zustand/vanilla";
 import { TabContext } from "./tab-context.js";
 import type { AnchorState, DeckRow } from "./running-deck.js";
 import type { TranscriptBlock } from "./store.js";
-import { blockIdByToolCall, useDeckAnchors } from "./use-deck-anchors.js";
+import { transcriptToolCalls } from "./transcript-tool-calls.js";
+import { useDeckAnchors } from "./use-deck-anchors.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -48,8 +49,7 @@ function mount(opts: { list: HTMLElement; blocks: TranscriptBlock[]; rows: DeckR
   const listRef = { current: opts.list } as RefObject<HTMLElement | null>;
   const columnRef = opts.column === undefined ? undefined : { current: opts.column } as RefObject<HTMLElement | null>;
   function Probe(p: { blocks: TranscriptBlock[]; rows: DeckRow[] }) {
-    const idByCall = useMemo(() => blockIdByToolCall(p.blocks), [p.blocks]);
-    const result = useDeckAnchors({ listRef, columnRef, blocks: p.blocks, rows: p.rows, collapsedDeckBottom: () => opts.deckBottom ?? 100, idByCall });
+    const result = useDeckAnchors({ listRef, columnRef, blocks: p.blocks, rows: p.rows, collapsedDeckBottom: () => opts.deckBottom ?? 100, toolCalls: transcriptToolCalls(p.blocks) });
     schedule.current = result.schedule;
     seen.push(result.anchors);
     return null;

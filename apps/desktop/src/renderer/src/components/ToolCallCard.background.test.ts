@@ -26,6 +26,14 @@ describe("Bash card linked to its background task", () => {
     expect(badge()).toBe("Failed (exit 3)");
   });
 
+  it.each(["error", "cancelled"] as const)("shows a stopped %s owner's Bash as running after promotion", status => {
+    const store = createDesktopStore();
+    const view = mount(h(TabContext.Provider, { value: { tabId: "tab", store } }, h(ToolCallCard, { block: { ...block, status } })));
+    act(() => store.getState().applyHostMessage({ type: "agent_event", turnId: "detached-subagent", event: task }));
+    expect(view.container.querySelector(".tool-call-status-badge")?.textContent).toBe("Running in background");
+    expect(view.container.querySelector(".tool-call-card")?.className).toContain("tool-call-status-running");
+  });
+
   it("leaves a card whose task is foreground-tracked or absent untouched", () => {
     const store = createDesktopStore();
     const view = mount(h(TabContext.Provider, { value: { tabId: "tab", store } }, h(ToolCallCard, { block })));

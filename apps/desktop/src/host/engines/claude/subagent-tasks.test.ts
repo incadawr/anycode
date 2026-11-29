@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent } from "@anycode/core";
+import { createDesktopStore } from "../../../renderer/src/store.js";
 import type { ClaudeStreamMessage } from "./protocol.js";
 import { BACKGROUND_AGENTS_ZERO_HOLD_MS, ClaudeSubagentTasks, isClaudeSubagentFrame } from "./subagent-tasks.js";
 
@@ -31,6 +32,24 @@ function system(subtype: string, fields: Record<string, unknown>): ClaudeStreamM
 
 const BACKGROUND_TOOL = "toolu_01AJKBpVVvTVqpg8nKBashrq";
 const FOREGROUND_TOOL = "toolu_01RDu83vHyAmThJmAAheTCUb";
+
+it("keeps the two nested w0-22 runs live after the parent card ends", () => {
+  const store = createDesktopStore();
+  const deliver = (event: AgentEvent) => {
+    if (event.type === "subagent_start" || event.type === "subagent_end") {
+      store.getState().applyHostMessage({ type: "agent_event", turnId: "detached-subagent", event });
+    }
+  };
+  const tasks = new ClaudeSubagentTasks(deliver);
+  try {
+    for (const frame of frames("w0-22-nested-background-agents.jsonl")) {
+      const events = tasks.onFrame(frame);
+      events.forEach(deliver);
+      if (events.some(event => event.type === "subagent_end")) break;
+    }
+    expect([...store.getState().liveClaudeAgents.values()].map(agent => agent.description)).toEqual(["Run sleep 12 echo A", "Run sleep 18 echo B"]);
+  } finally { tasks.dispose(); }
+});
 
 describe("ClaudeSubagentTasks — a real background agent (w0-19)", () => {
   const events = replay("w0-19-background-agent.jsonl");
@@ -65,6 +84,7 @@ describe("ClaudeSubagentTasks — a real background agent (w0-19)", () => {
       toolCallId: BACKGROUND_TOOL,
       agentType: "general-purpose",
       description: "Summarize anycode docs",
+      claudeBackground: { startedAt: expect.any(Number) },
     });
   });
 
@@ -173,7 +193,7 @@ describe("ClaudeSubagentTasks — edge cases", () => {
   it("falls back to a generic agent type when the CLI names none", () => {
     const tasks = new ClaudeSubagentTasks();
     expect(tasks.onFrame(system("task_started", { task_id: "a1", tool_use_id: "toolu_a" }))).toEqual([
-      { type: "subagent_start", toolCallId: "toolu_a", agentType: "agent", description: "" },
+      { type: "subagent_start", toolCallId: "toolu_a", agentType: "agent", description: "", claudeBackground: { startedAt: expect.any(Number) } },
     ]);
   });
 
@@ -217,7 +237,7 @@ describe("ClaudeSubagentTasks — edge cases", () => {
     tasks.onFrame(system("task_started", { task_id: "bg", tool_use_id: "toolu_bg", is_backgrounded: true }));
     tasks.detachLive();
     expect(detached).toEqual([
-      { type: "subagent_end", toolCallId: "toolu_fg", status: "cancelled", turns: 1, toolCalls: 2, durationMs: -1 },
+      { type: "subagent_end", toolCallId: "toolu_fg", status: "cancelled", turns: 1, toolCalls: 2, durationMs: -1, claudeProvisional: "owner-ended" },
     ]);
     // The interrupted agent's late notification is not reported again.
     expect(tasks.onFrame(system("task_notification", { task_id: "fg", status: "stopped" }))).toEqual([]);
@@ -231,11 +251,120 @@ describe("ClaudeSubagentTasks — edge cases", () => {
     const tasks = new ClaudeSubagentTasks((event) => detached.push(event));
     tasks.onFrame(system("task_started", { task_id: "t", run_id: "r", tool_use_id: "toolu_fg", is_backgrounded: false }));
     // Wire shape: task_updated names the task and run, never the tool call.
-    expect(tasks.onFrame(system("task_updated", { task_id: "t", run_id: "r", patch: { is_backgrounded: true } }))).toEqual([]);
+    expect(tasks.onFrame(system("task_updated", { task_id: "t", run_id: "r", patch: { is_backgrounded: true } })))
+      .toMatchObject([{ type: "subagent_start", toolCallId: "toolu_fg", claudeBackground: { startedAt: expect.any(Number) } }]);
     tasks.detachLive();
     expect(detached).toEqual([]);
     tasks.onFrame(system("task_notification", { task_id: "t", run_id: "r", status: "completed" }));
     expect(detached).toMatchObject([{ type: "subagent_end", toolCallId: "toolu_fg", status: "completed" }]);
+  });
+
+  it("bounds the census after repeated owner interruptions without terminal frames", () => {
+    const tasks = new ClaudeSubagentTasks();
+    for (let i = 0; i < 700; i += 1) {
+      tasks.onFrame(system("task_started", { task_id: `fg-${i}`, tool_use_id: `call-${i}`, is_backgrounded: false }));
+      tasks.detachLive();
+    }
+    expect(tasks["census"].size).toBeLessThanOrEqual(500);
+    expect([...tasks["census"].values()].every(entry => !entry.running)).toBe(true);
+  });
+
+  it("retires a foreground child with a missing parent and preserves one with a live background ancestor", () => {
+    const detached: AgentEvent[] = [];
+    const tasks = new ClaudeSubagentTasks(event => detached.push(event));
+    const start = (id: string, parent?: string) => tasks.onFrame(system("task_started", {
+      task_id: id, tool_use_id: `call-${id}`, parent_task_id: parent, is_backgrounded: parent === undefined ? true : false,
+    }));
+    start("orphan", "missed");
+    start("background");
+    start("child", "background");
+    start("grandchild", "child");
+    tasks.detachLive();
+    expect(detached).toMatchObject([{ type: "subagent_end", toolCallId: "call-orphan", status: "cancelled" }]);
+    expect(tasks["census"].get("orphan")?.running).toBe(false);
+    expect([...tasks["tasks"].keys()]).toEqual(["background", "child", "grandchild"]);
+  });
+
+  it.each(["before", "after"])("counts a foreground agent moved to the background %s owner teardown", (timing) => {
+    const updates: { count: number; abandoned: boolean }[] = [];
+    const tasks = new ClaudeSubagentTasks(undefined, update => updates.push(update));
+    const move = system("task_updated", { task_id: "a", run_id: "r", patch: { is_backgrounded: true } });
+    tasks.onFrame(system("task_started", { task_id: "a", run_id: "r", tool_use_id: "call-a", is_backgrounded: false }));
+    if (timing === "before") tasks.onFrame(move);
+    tasks.detachLive();
+    if (timing === "after") tasks.onFrame(move);
+    expect(updates).toEqual([{ count: 1, abandoned: false }]);
+    tasks.abandonAll();
+  });
+
+  it("restores an owner-retired agent that a later snapshot lists as running", () => {
+    const updates: { count: number; abandoned: boolean }[] = [];
+    const tasks = new ClaudeSubagentTasks(undefined, update => updates.push(update));
+    tasks.onFrame(system("task_started", { task_id: "a", run_id: "r", tool_use_id: "call-a", is_backgrounded: false }));
+    tasks.detachLive();
+    tasks.onFrame(system("background_tasks_changed", { tasks: [{ task_id: "a", run_id: "r", task_type: "local_agent" }] }));
+    expect(updates).toEqual([{ count: 1, abandoned: false }]);
+  });
+
+  it.each(["before", "after", "snapshot"] as const)("counts the parent's live foreground children when the parent backgrounds %s teardown", (timing) => {
+    const updates: { count: number }[] = [];
+    const tasks = new ClaudeSubagentTasks(undefined, update => updates.push(update));
+    const start = (id: string, parent?: string) => tasks.onFrame(system("task_started", {
+      task_id: id, run_id: `run-${id}`, tool_use_id: `call-${id}`, parent_task_id: parent, is_backgrounded: false,
+    }));
+    start("parent");
+    start("left", "parent");
+    start("right", "parent");
+    start("ended", "parent");
+    if (timing !== "before") tasks.detachLive();
+    tasks.onFrame(system("task_updated", { task_id: "ended", run_id: "run-ended", patch: { status: "completed" } }));
+    tasks.onFrame(timing === "snapshot"
+      ? system("background_tasks_changed", { tasks: [{ task_id: "parent", run_id: "run-parent", task_type: "local_agent" }] })
+      : system("task_updated", { task_id: "parent", run_id: "run-parent", patch: { is_backgrounded: true } }));
+    if (timing === "before") tasks.detachLive();
+    expect(updates.at(-1)).toMatchObject({ count: 2 });
+    expect(["left", "right", "ended"].map(id => tasks["census"].get(id)?.running)).toEqual([true, true, false]);
+  });
+
+  it("does not revive an old foreground child under a new run of its parent", () => {
+    const tasks = new ClaudeSubagentTasks();
+    tasks.onFrame(system("task_started", { task_id: "p", run_id: "old", tool_use_id: "first", is_backgrounded: false }));
+    tasks.onFrame(system("task_started", { task_id: "child", parent_task_id: "p", tool_use_id: "child-call", is_backgrounded: false }));
+    tasks.detachLive();
+    tasks.onFrame(system("task_started", { task_id: "p", run_id: "new", tool_use_id: "second", is_backgrounded: false }));
+    tasks.onFrame(system("task_updated", { task_id: "p", run_id: "new", patch: { is_backgrounded: true } }));
+    expect(tasks["census"].get("child")?.running).toBe(false);
+    expect(tasks["tasks"].has("child")).toBe(false);
+  });
+
+  it("resumes an older agent with its original activity parent and cumulative tool baseline", () => {
+    const tasks = new ClaudeSubagentTasks();
+    for (let i = 0; i <= 500; i += 1) {
+      tasks.onFrame(system("task_started", { task_id: `agent-${i}`, tool_use_id: `call-${i}` }));
+      tasks.onFrame(system("task_notification", { task_id: `agent-${i}`, status: "completed", usage: { tool_uses: 3 } }));
+    }
+    tasks.onFrame(system("task_started", { task_id: "agent-0", tool_use_id: "resume-call" }));
+    expect(tasks.onFrame({
+      type: "assistant", parent_tool_use_id: "call-0",
+      message: { id: "response", content: [{ type: "tool_use", id: "read", name: "Read", input: { file_path: "README.md" } }] },
+    } as unknown as ClaudeStreamMessage)).toMatchObject([{ type: "subagent_activity", toolCallId: "resume-call", toolName: "Read" }]);
+    expect(tasks.onFrame(system("task_notification", { task_id: "agent-0", status: "completed", usage: { tool_uses: 4 } })))
+      .toMatchObject([{ type: "subagent_end", toolCallId: "resume-call", toolCalls: 1 }]);
+  });
+
+  it("does not revive an owner-retired agent after an explicit terminal frame", () => {
+    const updates: { count: number }[] = [];
+    const tasks = new ClaudeSubagentTasks(undefined, update => updates.push(update));
+    for (const terminal of [
+      system("task_updated", { task_id: "a", patch: { status: "stopped" } }),
+      system("task_notification", { task_id: "a", status: "stopped" }),
+    ]) {
+      tasks.onFrame(system("task_started", { task_id: "a", tool_use_id: "call-a", is_backgrounded: false }));
+      tasks.detachLive();
+      tasks.onFrame(terminal);
+      tasks.onFrame(system("task_updated", { task_id: "a", patch: { is_backgrounded: true } }));
+    }
+    expect(updates).toEqual([]);
   });
 
   it("a task_updated of an earlier run does not background the current one", () => {
@@ -298,7 +427,7 @@ describe("ClaudeSubagentTasks — an agent resumed by SendMessage", () => {
     events.push(...tasks.onFrame(system("task_notification", { task_id: "t1", tool_use_id: SEND_CALL, status: "completed", usage: { tool_uses: 2, duration_ms: 10_700 } })));
 
     expect(events).toEqual([
-      { type: "subagent_start", toolCallId: SEND_CALL, agentType: "general-purpose", description: "Read README" },
+      { type: "subagent_start", toolCallId: SEND_CALL, agentType: "general-purpose", description: "Read README", claudeBackground: { startedAt: 20_000 } },
       { type: "subagent_activity", toolCallId: SEND_CALL, toolName: "Read", summary: "/w/AGENTS.md" },
       { type: "subagent_progress", toolCallId: SEND_CALL, turns: 1, toolCalls: 1, lastTool: "Read" },
       { type: "subagent_end", toolCallId: SEND_CALL, status: "completed", turns: 2, toolCalls: 1, durationMs: 800 },
@@ -332,7 +461,7 @@ describe("ClaudeSubagentTasks — an agent resumed by SendMessage", () => {
     tasks.onFrame(system("task_started", { task_id: "t1", tool_use_id: AGENT_CALL }));
     expect(tasks.onFrame(system("task_started", { task_id: "t1", tool_use_id: SEND_CALL }))).toEqual([
       { type: "subagent_end", toolCallId: AGENT_CALL, status: "completed", turns: 0, toolCalls: 0, durationMs: -1 },
-      { type: "subagent_start", toolCallId: SEND_CALL, agentType: "agent", description: "" },
+      { type: "subagent_start", toolCallId: SEND_CALL, agentType: "agent", description: "", claudeBackground: { startedAt: expect.any(Number) } },
     ]);
     expect(tasks.onFrame(child("msg_5", [{ type: "tool_use", id: "toolu_r3", name: "Read", input: {} }]))).toEqual([
       { type: "subagent_activity", toolCallId: SEND_CALL, toolName: "Read", summary: "" },

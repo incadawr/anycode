@@ -3352,7 +3352,8 @@ describe("cardShowsRunning", () => {
     ["Bash + completed task", { ...base, toolName: "Bash" }, task("completed"), false],
     ["Bash without link", { ...base, toolName: "Bash" }, undefined, false],
     ["Monitor + running task", { ...base, toolName: "Monitor" }, task("running"), true],
-    ["Bash still running, not success", { ...base, toolName: "Bash", status: "running" }, task("running"), false],
+    ["Bash with a running linked task while the call is running", { ...base, toolName: "Bash", status: "running" }, task("running"), true],
+    ["Bash with a running linked task after the call errors", { ...base, toolName: "Bash", status: "error" }, task("running"), true],
     ["spawn card status running", { ...base, status: "running", input: { detach: true } }, undefined, true],
     ["spawn card settled, no telemetry", { ...base, input: { detach: true } }, undefined, false],
     ["Read card", { ...base, toolName: "Read" }, undefined, false],
@@ -3372,7 +3373,7 @@ describe("cardShowsRunning", () => {
   it("agrees with backgroundCardStatus tone for Bash/Monitor cards", () => {
     for (const [, block, linked] of cases) {
       if (block.toolName !== "Bash" && block.toolName !== "Monitor") continue;
-      const tone = block.status === "success" && linked !== undefined ? backgroundCardStatus(linked).tone : undefined;
+      const tone = linked !== undefined ? backgroundCardStatus(linked).tone : undefined;
       expect(cardShowsRunning(block, linked)).toBe(tone === "running");
     }
   });
