@@ -640,6 +640,7 @@ describe("tab-status-store — one command settled as unknown among others", () 
     if (turn === "running") desktop.setState({ turn: { status: "running", turnId: "owner", requestId: null } });
     send("a", "running"); apply();
     send("a", "unknown"); apply();
+    expect(mirror.getState().statuses.get("t1")).toMatchObject({ backgroundTasks: 0, attention: turn === "idle" });
     send("a", "completed"); apply();
     if (turn === "running") {
       expect(mirror.getState().statuses.get("t1")?.attention).toBe(false);

@@ -67,6 +67,7 @@ export interface AgentCensusAgent {
   /** The CLI's `is_backgrounded`; absent counts as backgrounded. */
   readonly backgrounded: boolean;
   readonly running: boolean;
+  readonly retiredByOwner?: true;
 }
 
 /** A `local_bash` of a known agent; deleted when it ends, so always running while present. */
@@ -90,7 +91,7 @@ export const EMPTY_AGENT_CENSUS: AgentCensus = new Map();
 
 const TERMINAL_STATUS: ReadonlySet<string> = new Set(["completed", "failed", "stopped", "killed"]);
 /** Settled agent entries kept so a late frame still finds its task; the oldest go first. Commands never count here. */
-const MAX_SETTLED = 500;
+export const MAX_SETTLED = 500;
 /** Longest parent chain followed; a malformed cycle ends here. */
 const MAX_DEPTH = 32;
 
@@ -185,11 +186,13 @@ function retireOrphanedForeground(census: AgentCensus): AgentCensus {
 export function retireOwnerForeground(census: AgentCensus): AgentCensus {
   let next: Map<string, AgentCensusEntry> | undefined;
   for (const [id, entry] of census) {
-    if (entry.kind !== "agent" || !entry.running || entry.backgrounded || entry.parentTaskId !== undefined) continue;
+    if (!entry.running || entry.backgrounded) continue;
+    if (entry.kind === "agent" ? lineageBackgrounded(census, entry) : hasLiveBackgroundLineage(census, entry.parentTaskId)) continue;
     next ??= new Map(census);
-    next.set(id, { ...entry, running: false });
+    if (entry.kind === "agent") next.set(id, { ...entry, running: false, retiredByOwner: true });
+    else next.delete(id);
   }
-  return next === undefined ? census : retireOrphanedForeground(evictSettled(next));
+  return next === undefined ? census : evictSettled(next);
 }
 
 function reduceCommand(census: AgentCensus, taskId: string, entry: AgentCensusCommand, fields: Record<string, unknown>): AgentCensus {
@@ -241,18 +244,21 @@ export function reduceAgentCensus(census: AgentCensus, frame: ClaudeStreamMessag
       if (!sameRun(entry, fields)) return census;
       const patch = record(fields.patch);
       const status = text(patch?.status);
-      const settles = entry.running && status !== undefined && TERMINAL_STATUS.has(status);
+      const settles = status !== undefined && TERMINAL_STATUS.has(status);
       const moves = !entry.backgrounded && patch?.is_backgrounded === true;
-      if (!settles && !moves) return census;
-      const next = withEntry(census, taskId, { ...entry, backgrounded: entry.backgrounded || moves, running: entry.running && !settles });
-      return settles ? retireOrphanedForeground(next) : next;
+      if (!moves && !(settles && (entry.running || entry.retiredByOwner))) return census;
+      const { retiredByOwner, ...agent } = entry;
+      const running = !settles && (entry.running || (moves && retiredByOwner === true));
+      const next = withEntry(census, taskId, { ...agent, backgrounded: entry.backgrounded || moves, running });
+      return settles && entry.running ? retireOrphanedForeground(next) : next;
     }
     case "task_notification": {
       const entry = taskId === undefined ? undefined : census.get(taskId);
       if (taskId === undefined || entry === undefined) return census;
       if (entry.kind === "command") return reduceCommand(census, taskId, entry, fields);
-      if (!entry.running || !sameRun(entry, fields)) return census;
-      return retireOrphanedForeground(withEntry(census, taskId, { ...entry, running: false }));
+      if ((!entry.running && !entry.retiredByOwner) || !sameRun(entry, fields)) return census;
+      const { retiredByOwner: _retiredByOwner, ...agent } = entry;
+      return retireOrphanedForeground(withEntry(census, taskId, { ...agent, running: false }));
     }
     case "background_tasks_changed": {
       const listed = new Map<string, Record<string, unknown>>();
@@ -269,6 +275,10 @@ export function reduceAgentCensus(census: AgentCensus, frame: ClaudeStreamMessag
           next ??= new Map(census);
           if (entry.kind === "command") next.delete(id);
           else next.set(id, { ...entry, running: false });
+        } else if (entry.kind === "agent" && entry.retiredByOwner && sameRun(entry, item)) {
+          const { retiredByOwner: _retiredByOwner, ...agent } = entry;
+          next ??= new Map(census);
+          next.set(id, { ...agent, running: true, backgrounded: true });
         } else if (entry.running && !entry.backgrounded && sameRun(entry, item)) {
           // Listed means backgrounded: a foreground entry that now appears has moved to the background.
           next ??= new Map(census);
@@ -314,6 +324,11 @@ function lineageBackgrounded(census: AgentCensus, entry: AgentCensusAgent): bool
     current = parent;
   }
   return false;
+}
+
+export function hasLiveBackgroundLineage(census: AgentCensus, taskId: string): boolean {
+  const entry = census.get(taskId);
+  return entry?.kind === "agent" && entry.running && lineageBackgrounded(census, entry);
 }
 
 export function countWorkingBackgroundAgents(census: AgentCensus): number {

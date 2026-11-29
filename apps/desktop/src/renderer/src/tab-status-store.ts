@@ -235,9 +235,9 @@ export function createTabStatusStore() {
       const hadWork = prev !== undefined && prev.backgroundAgents + prev.backgroundTasks > 0;
       const hasWork = backgroundAgents + backgroundTasks > 0;
       const workEdge = hadWork && !hasWork && next.live && next.turn !== "running";
-      // The abandon: the engine flags it in the very update in which the tab's work goes to 0. What it ended is not a completion, and
-      // neither is the turn edge it may cause a frame later (the work's cards leave, the tab stops looking busy).
-      const abandonNow = next.live && next.backgroundAgentsAbandoned && hadWork && !hasWork;
+      // Agent cards can take the tab from busy to idle before the commands are abandoned.
+      const agentsAbandonedWhileBusy = running && backgroundAgents === 0 && (prev?.backgroundAgents ?? 0) > 0 && backgroundTasks > 0;
+      const abandonNow = next.live && next.backgroundAgentsAbandoned && ((hadWork && !hasWork) || agentsAbandonedWhileBusy);
       // A turn that starts or new work makes an earlier mark history.
       const startedWork = (running && prev?.running !== true) || (!hadWork && hasWork);
       const marked = abandonNow || (abandonMark.get(tabId) === true && !startedWork);

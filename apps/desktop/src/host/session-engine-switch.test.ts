@@ -14,7 +14,7 @@ import { bindRuntimeOrchestration } from "./runtime-orchestration.js";
  * recording). No live CLIs anywhere.
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AgentLoop, type AgentEvent, type HistoryItem, type PermissionMode } from "@anycode/core";
 import type { HostToUiMessage, UiToHostMessage } from "../shared/protocol.js";
 import type { EngineCapabilities, RunTurnOptions, SessionEngine } from "./engines/session-engine.js";
@@ -940,6 +940,44 @@ function fakeTasks(taskId: string) {
 }
 
 describe("Session — engine switch rebinds the background task manager", () => {
+  it("refreshes the task list when committed switch cleanup throws after the rebind", async () => {
+    const switched = { ...fakeTasks("switched-task"), onTaskStarted: () => { throw new Error("listener setup failed"); } };
+    const h = createHarness({ steps: [], engine: new NextFakeEngine(),
+      switchEngineFactory: async () => ({ engine: new TaskCoreFakeEngine([]), tasks: switched as never }) });
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      h.send({ type: "ui_ready" });
+      await h.waitFor(isHostReady);
+      h.send({ type: "engine_switch_request", requestId: "switch", engine: "core", model: "test-model" });
+      await h.waitUntil(() => report.mock.calls.some(args => String(args[0]).includes("committed engine switch cleanup failed")));
+      const replacementList = (m: HostToUiMessage) => m.type === "task_list" && m.tasks.some(t => t.taskId === "switched-task");
+      await h.waitUntil(() => h.received.some(replacementList));
+      expect(h.received.filter(m => isEngineSwitched(m) || replacementList(m)).map(m => m.type)).toEqual(["engine_switched", "task_list"]);
+    } finally { report.mockRestore(); h.close(); }
+  });
+
+  it("answers a task list request deferred during retirement after announcing the new engine", async () => {
+    let finishRetirement!: () => void;
+    const retired = new Promise<void>(resolve => { finishRetirement = resolve; });
+    let retiring = false;
+    const factory = async () => ({ engine: new TaskCoreFakeEngine([]), tasks: fakeTasks("switched-task") as never });
+    const h = createHarness({ steps: [], engine: new NextFakeEngine(), switchEngineFactory: factory,
+      engineSwitchCoordinator: { generation: 1, prepare: async () => factory, commit: async () => {},
+        retire: () => { retiring = true; return retired; }, abort: async () => {} } });
+    try {
+      // An explicit request still needs a response before ui_ready, when no automatic snapshot is due.
+      h.send({ type: "engine_switch_request", requestId: "switch", engine: "core", model: "test-model", generation: 1 });
+      await h.waitUntil(() => retiring);
+      h.send({ type: "task_list_request" });
+      await h.flush();
+      expect(h.received.filter(m => m.type === "task_list" || m.type === "engine_switched")).toEqual([]);
+      finishRetirement();
+      await h.waitUntil(() => h.received.some(m => m.type === "task_list" && m.tasks.some(t => t.taskId === "switched-task")));
+      expect(h.received.filter(m => m.type === "engine_switched" || m.type === "task_list").map(m => m.type))
+        .toEqual(["engine_switched", "task_list"]);
+    } finally { finishRetirement(); h.close(); }
+  });
+
   it("announces the new engine before clearing the old core task list", async () => {
     const factory = async () => new NextFakeEngine();
     const h = createHarness({ steps: [], engine: new TaskCoreFakeEngine([]), tasks: fakeTasks("boot-task") as never,

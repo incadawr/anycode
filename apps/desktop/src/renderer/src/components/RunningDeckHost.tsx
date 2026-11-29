@@ -94,6 +94,7 @@ const EMPTY_STORE: StoreApi<DeckSources> = createStore<DeckSources>(() => ({ cla
  * the tab has no rows, and a deck that mounts with none of those rows (the batch changed while the tab was away) starts open.
  */
 let foldedTabs = new WeakMap<object, ReadonlySet<string>>();
+const rowFoldKey = (row: DeckRow): string => JSON.stringify([row.key, row.toolCallId]);
 
 /** Test hook: forget every tab's folded flag. */
 export function resetFoldedDecks(): void {
@@ -332,7 +333,7 @@ export function RunningDeckHost(props: RunningDeckHostProps) {
   if (!foldChecked.current) {
     foldChecked.current = true;
     const saved = foldedTabs.get(foldKey);
-    if (saved !== undefined && hasRows && !rows.some(row => saved.has(row.key))) {
+    if (saved !== undefined && hasRows && !rows.some(row => saved.has(rowFoldKey(row)))) {
       foldedTabs.delete(foldKey);
     }
   }
@@ -342,14 +343,14 @@ export function RunningDeckHost(props: RunningDeckHostProps) {
     if (!hasRows) {
       foldedTabs.delete(foldKey);
     } else if (collapsed) {
-      foldedTabs.set(foldKey, new Set(rows.map(row => row.key)));
+      foldedTabs.set(foldKey, new Set(rows.map(rowFoldKey)));
     }
   }, [rows, hasRows, collapsed, foldKey]);
 
   const [, setVersion] = useState(0);
   const onCollapsedChange = useCallback((collapsed: boolean) => {
     if (collapsed) {
-      foldedTabs.set(foldKey, new Set(rowsRef.current.map(row => row.key)));
+      foldedTabs.set(foldKey, new Set(rowsRef.current.map(rowFoldKey)));
     } else {
       foldedTabs.delete(foldKey);
     }

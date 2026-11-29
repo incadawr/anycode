@@ -26,7 +26,7 @@
  */
 
 import { summarizeChildToolCall, type AgentEvent } from "@anycode/core";
-import { countWorkingBackgroundAgents, EMPTY_AGENT_CENSUS, reduceAgentCensus, retireOwnerForeground, type AgentCensus } from "./agent-census.js";
+import { countWorkingBackgroundAgents, EMPTY_AGENT_CENSUS, hasLiveBackgroundLineage, MAX_SETTLED, reduceAgentCensus, retireOwnerForeground, type AgentCensus } from "./agent-census.js";
 import type { ClaudeStreamMessage } from "./protocol.js";
 
 /** How long a drop of the background agent count to 0 waits before it is reported; a rise meanwhile cancels it. */
@@ -203,10 +203,16 @@ export class ClaudeSubagentTasks {
     }
   }
 
+  hasLiveBackgroundLineage(taskId: string): boolean {
+    return hasLiveBackgroundLineage(this.census, taskId);
+  }
+
   /** Forgets a live task, keeping what a SendMessage resume of it needs. */
   private settle(taskId: string, task: TrackedTask): void {
     this.tasks.delete(taskId);
+    this.history.delete(taskId);
     this.history.set(taskId, { agentCall: task.agentCall, toolUses: task.baseToolUses + task.toolCalls });
+    if (this.history.size > MAX_SETTLED) this.history.delete(this.history.keys().next().value!);
   }
 
   private translate(frame: ClaudeStreamMessage): { task?: TrackedTask; events: AgentEvent[] } {
@@ -280,7 +286,7 @@ export class ClaudeSubagentTasks {
     const runId = text(fields.run_id);
     const agentCall = seen?.agentCall ?? toolCallId;
     const baseToolUses = seen?.toolUses ?? 0;
-    this.history.set(taskId, { agentCall, toolUses: baseToolUses });
+    this.history.delete(taskId);
     const task: TrackedTask = {
       toolCallId,
       ...(runId === undefined ? {} : { runId }),

@@ -8,6 +8,7 @@ import { tabRegistry } from "../tab-registry.js";
 import type { AnchorState, DeckRow } from "../running-deck.js";
 import { createDesktopStore, type TranscriptBlock } from "../store.js";
 import { replayStore } from "../replay.js";
+import { ClaudeBackgroundTasks } from "./ClaudeBackgroundTasks.js";
 import { RunningDeck } from "./RunningDeck.js";
 import { RunningDeckHost, deckPlacement, resetFoldedDecks } from "./RunningDeckHost.js";
 import { MessageList } from "./MessageList.js";
@@ -723,11 +724,14 @@ describe("RunningDeckHost", () => {
     const listRef = { current: list };
     function Host() {
       const blocks = useStore(store, state => state.transcript);
-      return createElement(RunningDeckHost, { listRef, blocks, onJumpToBlock: () => undefined });
+      return createElement(Fragment, null,
+        createElement(RunningDeckHost, { listRef, blocks, onJumpToBlock: () => undefined }),
+        createElement(ClaudeBackgroundTasks));
     }
     store.setState({ engine: { id: "claude" }, transcript: history, turn: { status: "running", turnId: "turn", requestId: null },
       claudeBackgroundTasks: Array.from({ length: 10 }, (_, i) => ({ ...task(`missing-${i}`), description: "" })) } as never);
     mountInto(createElement(TabContext.Provider, { value: { tabId: "t", store } }, createElement(Host)), list);
+    expect(list.querySelector('button[aria-label="Background tasks: 10 running"]')).not.toBeNull();
     historyReads = 0;
     act(() => store.getState().applyHostMessage({ type: "agent_event", turnId: "turn", event: { type: "text_start", id: "new-text" } }));
     expect(store.getState().transcript).toHaveLength(10_001);

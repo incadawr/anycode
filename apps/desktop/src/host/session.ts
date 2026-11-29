@@ -1861,6 +1861,7 @@ export class Session {
    */
   private tasksSettledUnsubscribe: (() => void) | undefined;
   private taskListDeferred = false;
+  private taskListRequested = false;
 
   // ── child-mode state (CUT-S2 §2.6.3); every field below is inert
   // (never read or mutated) whenever `this.child === undefined`. ──
@@ -3878,7 +3879,8 @@ export class Session {
         void this.onEngineSwitch(message);
         break;
       case "task_list_request":
-        if (this.engine.capabilities.supportsTasks) this.pushTaskList();
+        if (this.taskListDeferred) this.taskListRequested = true;
+        else if (this.engine.capabilities.supportsTasks) this.pushTaskList();
         break;
       case "task_output_request":
         if (this.engine.capabilities.supportsTasks) this.pushTaskOutput(message.taskId);
@@ -4865,6 +4867,7 @@ export class Session {
     let candidateSettingsUnsubscribe: (() => void) | undefined;
     let candidateChildrenUnsubscribe: (() => void) | undefined;
     let committed = false;
+    let announceSwitch: (() => void) | undefined;
     let prepared = false;
     let nextRuntime: SwitchRuntime | undefined;
     const unsubscribe = (callback: (() => void) | undefined) => {
@@ -5016,6 +5019,10 @@ export class Session {
       committed = true;
       candidate = undefined;
       this.engine = next;
+      announceSwitch = () => this.outbound.sendDirect({ type: "engine_switched", requestId: message.requestId, engine: next.id, previousEngine: previousEngine.id,
+        ...(this.engineSwitchCoordinator ? { generation: this.engineSwitchCoordinator.generation } : {}),
+        projection,
+      });
       this.claudeRestartAvailable = false;
       this.pushClaudeRestartState();
       this.preOrchestrateMode = this.orchestrate ? targetBase : null;
@@ -5122,14 +5129,6 @@ export class Session {
       catch (error) { console.error(`[host] previous engine dispose threw: ${describeError(error)}`); }
       try { await this.engineSwitchCoordinator?.retire(message.requestId); }
       catch (error) { console.error(`[host] engine retirement acknowledgement failed: ${describeError(error)}`); }
-      this.outbound.sendDirect({ type: "engine_switched", requestId: message.requestId, engine: next.id, previousEngine: previousEngine.id,
-        ...(this.engineSwitchCoordinator ? { generation: this.engineSwitchCoordinator.generation } : {}),
-        projection,
-      });
-      if (this.taskListDeferred) {
-        this.taskListDeferred = false;
-        if (this.uiReady) this.pushTaskList();
-      }
     } catch (error) {
       unsubscribe(candidateSettingsUnsubscribe);
       unsubscribe(candidateChildrenUnsubscribe);
@@ -5141,7 +5140,18 @@ export class Session {
       if (!committed) fail(`engine switch failed: ${describeError(error)}`);
       else console.error(`[host] committed engine switch cleanup failed: ${describeError(error)}`);
     } finally {
-      this.taskListDeferred = false;
+      // Once committed, publish the engine before its task list even if cleanup failed.
+      try { announceSwitch?.(); }
+      catch (error) { console.error(`[host] engine switch announcement failed: ${describeError(error)}`); }
+      if (this.taskListDeferred) {
+        this.taskListDeferred = false;
+        const requested = this.taskListRequested;
+        this.taskListRequested = false;
+        if (committed && (this.uiReady || requested)) {
+          try { this.pushTaskList(); }
+          catch (error) { console.error(`[host] switched task list push failed: ${describeError(error)}`); }
+        }
+      }
       if (prepared && !committed) await this.engineSwitchCoordinator?.abort(message.requestId).catch(() => {});
       if (committed && this.shuttingDown) await this.engine.dispose("host-shutdown").catch(() => {});
       release();

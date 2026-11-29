@@ -130,7 +130,7 @@ describe("native background tasks whose notification is lost", () => {
   const start = (tasks: ClaudeNativeBackgroundTasks, id = "a", extra: Record<string, unknown> = {}) =>
     tasks.onFrame(frame("task_started", { task_id: id, run_id: `run-${id}`, tool_use_id: `tool-${id}`, task_type: "local_bash", description: `job ${id}`, ...extra }));
 
-  it("forgets old settlements, keeping live tasks and recent notification enrichment", () => {
+  it("retains old identities while bounding notification enrichment", () => {
     const tasks = new ClaudeNativeBackgroundTasks();
     for (let i = 0; i < 700; i += 1) {
       const id = `done-${i}`;
@@ -139,10 +139,14 @@ describe("native background tasks whose notification is lost", () => {
       start(tasks, `early-${i}`);
       tasks.onFrame(frame("task_updated", { task_id: `early-${i}`, patch: { status: "completed" } }));
     }
-    expect(tasks.knowsNotification(frame("task_notification", { task_id: "done-0", status: "completed" }))).toBe(false);
-    expect(tasks.onFrame(frame("task_notification", { task_id: "early-0", status: "completed" }))).toBeUndefined();
+    const late = frame("task_notification", { task_id: "early-0", run_id: "run-early-0", tool_use_id: "tool-early-0", status: "completed" });
+    expect(tasks.knowsNotification(late)).toBe(true);
+    expect(tasks.onFrame(late)).toBeUndefined();
+    start(tasks, "early-0", { run_id: "reused", tool_use_id: "new-call" });
+    expect(tasks.knowsNotification(late)).toBe(false);
+    expect(tasks.onFrame(late)).toBeUndefined();
     start(tasks, "live");
-    expect(tasks.settleOmitted(frame("background_tasks_changed", { tasks: [] }))).toMatchObject([{ taskId: "live", status: "unknown" }]);
+    expect(tasks.settleOmitted(frame("background_tasks_changed", { tasks: [{ task_id: "early-0" }] }))).toMatchObject([{ taskId: "live", status: "unknown" }]);
     expect(tasks.onFrame(frame("task_notification", { task_id: "early-699", status: "completed", summary: "done" }))).toMatchObject({ summary: "done" });
   });
 
