@@ -9,13 +9,17 @@ type Task = ClaudeBackgroundTask;
 const POLL_MS = 2000;
 const TAIL_LINES = 200;
 
-export function taskDescription(task: Task, transcript: readonly TranscriptBlock[]): string {
-  if (task.description.trim()) return task.description;
-  const call = transcript.find(block => block.kind === "tool_call" && block.toolCallId === task.toolCallId);
+/** A task's title from the tool call that launched it: its command or description, else a generic label. */
+export function taskDescriptionFromCall(task: Task, call: TranscriptBlock | undefined): string {
   if (!call || call.kind !== "tool_call" || !call.input || typeof call.input !== "object") return "Background task";
   const input = call.input as Record<string, unknown>;
   const value = task.kind === "bash" ? input.command : input.description ?? input.command;
   return typeof value === "string" && value.trim() ? value.slice(0, 500) : "Background task";
+}
+
+export function taskDescription(task: Task, transcript: readonly TranscriptBlock[]): string {
+  if (task.description.trim()) return task.description;
+  return taskDescriptionFromCall(task, transcript.find(block => block.kind === "tool_call" && block.toolCallId === task.toolCallId));
 }
 
 /** The path the launch result named, else the notification's own `output_file`. Main re-validates either. */

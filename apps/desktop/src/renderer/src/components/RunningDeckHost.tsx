@@ -5,8 +5,9 @@ import { useShallow } from "zustand/react/shallow";
 import { deckRowsFrom, tasksForEngine, type DeckRow } from "../running-deck.js";
 import type { DesktopState, TranscriptBlock } from "../store.js";
 import { TabContext } from "../tab-context.js";
+import { visibleBackgroundTasks } from "../claude-background-tasks.js";
 import { blockIdEntry, useDeckAnchors, type BlockIdEntry } from "../use-deck-anchors.js";
-import { taskDescription } from "./ClaudeBackgroundTasks.js";
+import { taskDescriptionFromCall } from "./ClaudeBackgroundTasks.js";
 import { RunningDeck } from "./RunningDeck.js";
 
 export interface DeckSpacing {
@@ -66,21 +67,29 @@ export function deckPlacement(
 /** Nothing to show until the first anchor read: a row for a card that is on screen would otherwise flash on a remount of the list. */
 const NO_ROWS: readonly DeckRow[] = [];
 
+/** The tool call block for an id, searched from the end: a running task's call is among the recent blocks. */
+function findLastToolCall(blocks: readonly TranscriptBlock[], toolCallId: string): TranscriptBlock | undefined {
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    const block = blocks[i]!;
+    if (block.kind === "tool_call" && block.toolCallId === toolCallId) return block;
+  }
+  return undefined;
+}
+
 type DeckSources = Pick<DesktopState, "claudeBackgroundTasks" | "backgroundTasks" | "backgroundChildren" | "engine">;
 
 /** Stand-in when no tab provides a store (render tests): no rows, no deck. */
 const EMPTY_STORE: StoreApi<DeckSources> = createStore<DeckSources>(() => ({ claudeBackgroundTasks: [], backgroundTasks: [], backgroundChildren: [], engine: null }));
 
 /**
- * Per-tab "folded" flag. MessageList is remounted per tab (key={tabId}), so the
- * flag lives at module level like MessageList's savedScroll. A tab's entry is dropped once it has no rows, so the set holds only tabs
- * that are folding work right now.
+ * Per-tab "folded" flag, keyed by the tab's store. MessageList is remounted per tab (key={tabId}), so the flag lives at module
+ * level; a WeakSet lets a closed tab's entry go with its store. An entry is also dropped once the tab has no rows.
  */
-const foldedTabs = new Set<string>();
+let foldedTabs = new WeakSet<object>();
 
 /** Test hook: forget every tab's folded flag. */
 export function resetFoldedDecks(): void {
-  foldedTabs.clear();
+  foldedTabs = new WeakSet();
 }
 
 const TICK_MS = 1000;
@@ -249,12 +258,13 @@ function DeckMachinery({ listRef, columnRef, blocks, onJumpToBlock, rows, collap
   }, [listRef, place]);
 
   // The chip's size is known only after it renders, and it changes with the count ("5 running" -> "10 running") and with the fold:
-  // place again then.
+  // place again then. The count shown also follows the anchors (a card scrolling out of view lists its row), not only `rows`, so this
+  // runs after every commit while a chip shows; `place` writes only what changed.
   useLayoutEffect(() => {
     if (chipOnly || collapsed) {
       place();
     }
-  }, [chipOnly, collapsed, rows.length, place]);
+  });
 
   const [now, setNow] = useState(() => Date.now());
   // Elapsed text exists only on rows; the folded chip and the chip-only mode show none.
@@ -293,7 +303,8 @@ function DeckMachinery({ listRef, columnRef, blocks, onJumpToBlock, rows, collap
 export function RunningDeckHost(props: RunningDeckHostProps) {
   const { blocks } = props;
   const ctx = useContext(TabContext);
-  const tabId = ctx?.tabId ?? "";
+  // The folded flag is keyed by the tab's store: it lives and dies with the tab, so a closed tab leaves nothing behind.
+  const foldKey: object = ctx?.store ?? EMPTY_STORE;
   const { tasks, coreTasks, children } = useStore(
     (ctx?.store ?? EMPTY_STORE) as StoreApi<DeckSources>,
     useShallow((state: DeckSources) => {
@@ -301,40 +312,59 @@ export function RunningDeckHost(props: RunningDeckHostProps) {
       return { tasks: lists.claude, coreTasks: lists.core, children: state.backgroundChildren };
     }),
   );
-  // A task with no description of its own is titled from its tool call's input, found in the transcript. Doing that per `blocks` would
-  // scan the transcript on every text flush of a streaming turn and give `rows` a new identity each time. The lookup instead reruns
-  // when the tool calls change (the index keeps its identity otherwise), and only while such a task exists.
+  // A task with no description of its own is titled from its tool call's input, found in the transcript. The title never changes, so
+  // it is looked up once per task, searching from the end where the call is, and only for tasks the deck lists (running ones): an idle
+  // deck, or a text-only flush, reads no block. A call not in the transcript yet is retried when a block is added.
   const blocksRef = useRef(blocks);
   blocksRef.current = blocks;
-  const toolIndex = useRef<BlockIdEntry | null>(null);
-  const needsTranscript = tasks.some(task => !task.description.trim());
-  const toolCalls = needsTranscript ? (toolIndex.current = blockIdEntry(toolIndex.current, blocks)) : null;
+  const titles = useRef(new Map<string, string>());
+  const untitled = visibleBackgroundTasks(tasks).filter(task => task.status === "running" && !task.description.trim());
+  let unresolved = 0;
+  for (const task of untitled) {
+    if (titles.current.has(task.taskId)) {
+      continue;
+    }
+    const call = findLastToolCall(blocks, task.toolCallId);
+    if (call === undefined) {
+      unresolved += 1;
+    } else {
+      titles.current.set(task.taskId, taskDescriptionFromCall(task, call));
+    }
+  }
+  if (titles.current.size > untitled.length) {
+    const live = new Set(untitled.map(task => task.taskId));
+    for (const id of titles.current.keys()) {
+      if (!live.has(id)) titles.current.delete(id);
+    }
+  }
+  const resolved = untitled.map(task => titles.current.get(task.taskId) ?? "").join("\u0000");
+  const retryAt = unresolved > 0 ? blocks.length : -1;
   const rows = useMemo(
-    () => deckRowsFrom(tasks, children, task => taskDescription(task, blocksRef.current), coreTasks),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `toolCalls` stands for the part of `blocks` the titles read.
-    [tasks, coreTasks, children, toolCalls],
+    () => deckRowsFrom(tasks, children, task => titles.current.get(task.taskId), coreTasks),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `resolved` and `retryAt` stand for the transcript reads the titles make.
+    [tasks, coreTasks, children, resolved, retryAt],
   );
   const hasRows = rows.length > 0;
-  // Nothing left to fold: forget the flag, so the next batch of work starts open. A tab that is closed, or whose deck unmounts, while
-  // folded keeps its one entry, like MessageList's savedScroll does: the set is bounded by the number of tabs.
+  // Nothing left to fold: forget the flag, so the next batch of work starts open. The set is keyed by the tab's store, so a tab closed
+  // while folded is collected with its store.
   useEffect(() => {
     if (!hasRows) {
-      foldedTabs.delete(tabId);
+      foldedTabs.delete(foldKey);
     }
-  }, [hasRows, tabId]);
+  }, [hasRows, foldKey]);
 
   const [, setVersion] = useState(0);
   const onCollapsedChange = useCallback((collapsed: boolean) => {
     if (collapsed) {
-      foldedTabs.add(tabId);
+      foldedTabs.add(foldKey);
     } else {
-      foldedTabs.delete(tabId);
+      foldedTabs.delete(foldKey);
     }
     setVersion(v => v + 1);
-  }, [tabId]);
+  }, [foldKey]);
 
   if (!hasRows) {
     return null;
   }
-  return <DeckMachinery {...props} rows={rows} collapsed={foldedTabs.has(tabId)} onCollapsedChange={onCollapsedChange} />;
+  return <DeckMachinery {...props} rows={rows} collapsed={foldedTabs.has(foldKey)} onCollapsedChange={onCollapsedChange} />;
 }

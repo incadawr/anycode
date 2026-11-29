@@ -572,7 +572,7 @@ describe("RunningDeckHost", () => {
     expect(rowButtons()).toHaveLength(1);
   });
 
-  it("does not look the transcript up again on every text flush while a task has no description", () => {
+  it("does not look the transcript up again on a text flush or a new block while a task has no description", () => {
     const list = document.createElement("div");
     document.body.append(list);
     const store = createDesktopStore();
@@ -593,9 +593,46 @@ describe("RunningDeckHost", () => {
     }
     expect(inputReads).toBe(reads);
     expect(labels()).toEqual(["Bash: npm test, running, jump to its card"]);
-    // A new tool call changes the index, so the titles are read again.
+    // The title is looked up once per task: a new block does not read it again.
     rerender(host([call as unknown as TranscriptBlock, text(5), { ...(call as object), id: "y", toolCallId: "y" } as unknown as TranscriptBlock]));
-    expect(inputReads).toBeGreaterThan(reads);
+    expect(inputReads).toBe(reads);
+  });
+
+  it("reads no transcript block on a text flush when the only untitled task has finished", () => {
+    const list = document.createElement("div");
+    document.body.append(list);
+    const store = createDesktopStore();
+    store.setState({ engine: { id: "claude" }, claudeBackgroundTasks: [{ ...task("x"), description: "", status: "completed" }] } as never);
+    let kindReads = 0;
+    const text = (n: number) => {
+      const block = { id: `t${n}`, text: "x" } as Record<string, unknown>;
+      Object.defineProperty(block, "kind", { get: () => { kindReads += 1; return "assistant_text"; } });
+      return block as unknown as TranscriptBlock;
+    };
+    const history = Array.from({ length: 2_000 }, (_, i) => text(i));
+    const host = (blocks: TranscriptBlock[]) => createElement(TabContext.Provider, { value: { tabId: "t", store } },
+      createElement(RunningDeckHost, { listRef: { current: list }, blocks, onJumpToBlock: () => undefined }));
+    const { rerender } = mountInto(host(history), list);
+    kindReads = 0;
+    for (let n = 0; n < 5; n += 1) {
+      rerender(host([...history, text(2_000 + n)]));
+    }
+    expect(kindReads).toBe(0);
+    expect(region()).toBeNull();
+  });
+
+  it("titles a running task whose tool call arrives after the task, once the call is in the transcript", () => {
+    const list = document.createElement("div");
+    document.body.append(list);
+    const store = createDesktopStore();
+    store.setState({ engine: { id: "claude" }, claudeBackgroundTasks: [{ ...task("x"), description: "" }] } as never);
+    const host = (blocks: TranscriptBlock[]) => createElement(TabContext.Provider, { value: { tabId: "t", store } },
+      createElement(RunningDeckHost, { listRef: { current: list }, blocks, onJumpToBlock: () => undefined }));
+    const { rerender } = mountInto(host([]), list);
+    expect(labels()).toEqual(["Bash: Background task, running"]);
+    const call = { kind: "tool_call", id: "x", toolCallId: "x", toolName: "Bash", input: { command: "npm test" }, status: "success", modelText: null, snapshots: { before: null, after: null }, subagent: null } as unknown as TranscriptBlock;
+    rerender(host([call]));
+    expect(labels()).toEqual(["Bash: npm test, running, jump to its card"]);
   });
 
   it("stops the elapsed tick in chip-only mode (no room for rows)", () => {
