@@ -7,6 +7,21 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.112] - 2026-11-29
+
+### Added
+
+- The sidebar shows a badge with the number of agents and commands still working in the background, including after the parent turn finishes.
+- Running background work whose card has scrolled out of view stays visible in a compact stack pinned in the transcript. Each row jumps to its card, and the stack can be folded to a chip.
+
+### Fixed
+
+- After switching a session's engine, the background task list follows the new engine, and the sidebar no longer shows a false running dot.
+- Stopping a turn while a Claude agent or command runs in the foreground no longer grows memory over a long session.
+- A Claude agent moved to the background after its turn stopped keeps its card, count and final outcome, including after a reconnect or an app restart.
+- A late background notification is still recognised after many other tasks finish, so its follow-up turn is shown.
+- Background task titles and output hints no longer rescan the whole transcript on every new message.
+
 ## [0.0.111] - 2026-11-24
 
 ### Added
