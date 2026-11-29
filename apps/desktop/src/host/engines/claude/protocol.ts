@@ -44,6 +44,12 @@ export function isSupportedClaudeVersion(version: ClaudeVersion): boolean {
   return compareVersion(version, CLAUDE_MIN_VERSION) >= 0;
 }
 
+/** w0-29 records manual compaction results with `local_command` on CLI 2.1.332. */
+export function hasCompactResultMarker(version: unknown): boolean {
+  const parsed = typeof version === "string" ? parseClaudeVersion(version) : null;
+  return parsed !== null && compareVersion(parsed, { major: 2, minor: 1, patch: 332 }) >= 0;
+}
+
 /**
  * Live v2.1.212 `system/init.capabilities` (open set — SDK instructs consumers
  * to ignore unknown values and gate only on the specific capability they use).

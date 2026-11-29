@@ -62,6 +62,7 @@ import { ClaudeModelCatalog, isClaudeEffortLevel } from "./models.js";
 import {
   EngineVersionError,
   buildFlagSettings,
+  hasCompactResultMarker,
   permissionModeToFlag,
   type ClaudeResultMessage,
   type ClaudeStreamMessage,
@@ -978,6 +979,7 @@ export class ClaudeEngine implements SessionEngine {
   /** Live engine state from the most recent `system/init` (re-emitted every turn). */
   private sessionId: string | null = null;
   private liveModel: string | null = null;
+  private expectsCompactResultMarker = false;
   /** The wire-level permission mode the CLI is ACTUALLY running (CC-D resume settle, cut §1.5 hazard (b)) — distinct from `activePresetId`, which is our own requested posture. */
   private livePermissionMode: ClaudeWirePermissionMode | null = null;
   /** True while `settings.preset` is a persisted guess no `system/init` has confirmed (resume). */
@@ -1133,9 +1135,10 @@ export class ClaudeEngine implements SessionEngine {
   }
 
   /** Oldest entry, for a consumption that names no run. */
-  private consumeNotification(): void {
+  private consumeNotification(): string | undefined {
     const removed = this.pendingNotifications.shift();
     if (removed === this.armedNotification) this.armedNotification = null;
+    return removed?.runId;
   }
 
   private removeNotification(entry: { taskId: string; runId?: string }): void {
@@ -1149,12 +1152,17 @@ export class ClaudeEngine implements SessionEngine {
    * Only when no entry carries that run (an older CLI without `run_id`) does it
    * fall back to the armed, else the oldest, entry without a run id.
    */
-  private consumeNotificationRun(runId: unknown): void {
-    if (typeof runId !== "string" || !runId) return;
+  private consumeNotificationRun(runId: unknown): boolean {
+    if (typeof runId !== "string" || !runId) return false;
     const named = this.pendingNotifications.find(entry => entry.runId === runId);
-    if (named) { this.removeNotification(named); return; }
+    if (named) {
+      this.removeNotification(named);
+      return true;
+    }
     const fallback = this.armedNotification?.runId === undefined && this.armedNotification ? this.armedNotification : this.pendingNotifications.find(entry => entry.runId === undefined);
-    if (fallback) this.removeNotification(fallback);
+    if (!fallback) return false;
+    this.removeNotification(fallback);
+    return true;
   }
 
   /** A turn the idle classifier saw end settles its own notification. */
@@ -1165,14 +1173,17 @@ export class ClaudeEngine implements SessionEngine {
     this.armedNotification = null;
   }
 
-  /** A notification the CLI fed into a turn as a replayed user frame has been consumed by that turn. */
-  private observeNotificationReplay(frame: ClaudeStreamMessage): void {
+  /** Consumes a replayed notification and returns the run id it settled, when known. */
+  private observeNotificationReplay(frame: ClaudeStreamMessage): string | undefined {
     if (frame.type !== "user" || frame.isReplay !== true) return;
     const origin = (frame as Record<string, unknown>).origin;
     const fields = origin && typeof origin === "object" ? origin as Record<string, unknown> : undefined;
     if (fields?.kind !== "task-notification") return;
-    if (typeof fields.runId === "string" && fields.runId) this.consumeNotificationRun(fields.runId);
-    else this.consumeNotification();
+    if (typeof fields.runId === "string" && fields.runId) {
+      return this.consumeNotificationRun(fields.runId) ? fields.runId : undefined;
+    }
+    // A replay and queue entry that both omit the run id cannot be matched to a later tag.
+    return this.consumeNotification();
   }
 
   /** Nothing in flight can start a turn any more: the CLI that would run it is gone. */
@@ -1193,9 +1204,11 @@ export class ClaudeEngine implements SessionEngine {
     if (this.nativeBackgroundTasks.isDuplicateNotification(frame) ||
         this.nativeBackgroundTasks.isAmbiguousNotification(frame) ||
         this.subagentTasks.isRecoveredDuplicate(frame)) return false;
-    // A foreground task (a long Bash command, a foreground Agent) completes
-    // inside the owner's own tool call: no autonomous turn follows it.
-    if (this.nativeBackgroundTasks.takeForegroundCompletion(frame)) return true;
+    // No autonomous turn follows a foreground task (a long Bash command, a
+    // foreground Agent: it completes inside the owner's own tool call), a task
+    // a subagent owns, or work that was stopped or killed (w0-23, w0-24, w0-25,
+    // w0-28). Asked first: a stopped agent is a known task too.
+    if (this.nativeBackgroundTasks.takeTurnlessCompletion(frame)) return true;
     if (this.nativeBackgroundTasks.knowsNotification(frame) || this.subagentTasks.knowsNotification(frame)) this.noteNotification(frame);
     else {
       this.unmatchedNotification = true;
@@ -1207,7 +1220,7 @@ export class ClaudeEngine implements SessionEngine {
   private absorbDetachedTaskFrame(frame: ClaudeStreamMessage): void {
     if (!this.trackNotification(frame)) return;
     if (!this.nativeBackgroundTasks.isSupersededNotification(frame)) {
-      for (const event of this.subagentTasks.onFrame(frame)) this.emitDetached(event);
+      for (const event of this.subagentTasks.onFrame(frame, { detached: true })) this.emitDetached(event);
     }
     const task = this.nativeBackgroundTasks.onFrame(frame);
     if (task) this.emitDetached(task);
@@ -1471,6 +1484,7 @@ export class ClaudeEngine implements SessionEngine {
         if (!current()) { await next.close(); throw transportAbortError(abort.signal); }
         this.idleFailure = null;
         this.client = next.client;
+        this.expectsCompactResultMarker = false;
         this.approvals = next.approvals;
         this.closeTransport = next.close;
       } catch (error) {
@@ -2525,6 +2539,17 @@ export class ClaudeEngine implements SessionEngine {
     let abortObserved = false;
     let cancelledBeforeSend = false;
     let notificationFrames: ClaudeStreamMessage[] | null = this.nativeArmed ? [] : null;
+    // The manual boundary is the fallback for older or unknown CLI versions.
+    let compactionBegan = false;
+    const replayedRuns = new Set<string>();
+    const observeCompactionReplay = (frame: ClaudeStreamMessage): void => {
+      const runId = this.observeNotificationReplay(frame);
+      if (runId !== undefined) replayedRuns.add(runId);
+    };
+    const discardNotificationFrames = (): void => {
+      for (const candidate of notificationFrames ?? []) observeCompactionReplay(candidate);
+      notificationFrames = null;
+    };
     let settle: SettleDeadline | null = null;
     const cancelSettle = (): void => settle?.cancel();
 
@@ -2636,13 +2661,21 @@ export class ClaudeEngine implements SessionEngine {
         }
         this.frameConsumed();
         const frame = raced.value.value;
+        // An auto-compaction inside a report turn emits the same frames with another trigger, and does not begin this one.
+        if (frame.type === "system" && frame.subtype === "compact_boundary" && (frame.compact_metadata as { trigger?: unknown } | undefined)?.trigger === "manual") compactionBegan = true;
         if (isClaudeSubagentFrame(frame)) {
           // An agent the CLI keeps running (run_in_background) reports during
           // the summarization turn too; no turn carries its card here.
           this.absorbDetachedTaskFrame(frame);
           continue;
         }
-        if (taskNotificationRunId(frame) !== undefined) {
+        const taggedRun = taskNotificationRunId(frame);
+        // w0-29's ordinary result omits local_command. On a CLI that emits
+        // the marker, a tagged report result never ends the compaction; an
+        // untagged one still does, so a failed /compact without the marker
+        // cannot leave the compaction waiting.
+        if (frame.type === "result" && frame.local_command !== "compact" &&
+          ((this.expectsCompactResultMarker && taggedRun !== undefined) || "local_command" in frame || (taggedRun !== undefined && !compactionBegan))) {
           for (const candidate of notificationFrames ?? []) this.absorbIdleFrame(candidate);
           notificationFrames = null;
           this.absorbIdleFrame(frame);
@@ -2651,15 +2684,27 @@ export class ClaudeEngine implements SessionEngine {
         // An init can belong to either turn. Keep its payload until the
         // tagged result identifies an autonomous answer.
         if (frame.type === "system" && frame.subtype === "init") {
+          this.expectsCompactResultMarker ||= hasCompactResultMarker(frame.claude_code_version);
+          discardNotificationFrames();
           notificationFrames = this.pendingNotifications.length > 0 ? [frame] : null;
         } else if (frame.type !== "result" && notificationFrames) {
           if (notificationFrames.length < 20_000) notificationFrames.push(frame);
-          else notificationFrames = null;
+          else discardNotificationFrames();
         }
+        // A replayed notification the idle path would count is counted here too, unless a held turn replays it later.
+        if (notificationFrames === null) observeCompactionReplay(frame);
         if (frame.type === "system") {
           continue; // init re-emit or status ping — state, not compaction outcome
         }
         if (frame.type === "result") {
+          discardNotificationFrames();
+          if (taggedRun !== undefined) {
+            // A replay for this run already settled it. A second lookup could
+            // consume an unrelated older-CLI notification without a run id.
+            if (!replayedRuns.has(taggedRun)) this.consumeNotificationRun(taggedRun);
+            this.armedNotification = null;
+            this.nativeArmed = false;
+          }
           terminal = true;
           // cross-review F7: cost IS session state — a manual compaction runs
           // a REAL summarization model call, and its `total_cost_usd`/`usage`
@@ -2842,6 +2887,7 @@ export class ClaudeEngine implements SessionEngine {
   private onSystemInit(init: ClaudeSystemInitMessage): void {
     this.sessionId = init.session_id;
     this.liveModel = init.model;
+    this.expectsCompactResultMarker ||= hasCompactResultMarker(init.claude_code_version);
     this.livePermissionMode = init.permissionMode;
     this.liveMcpServerNames = parseClaudeInitMcpServerNames(init.mcp_servers);
     // a failed/needs-auth MCP server must be VISIBLE, not just
