@@ -6,6 +6,8 @@ type TaskIdentity = { toolCallId?: string; runId?: string };
 type TerminalReport = { status: string; summary?: string };
 type Run = TaskIdentity & {
   foreground?: true;
+  /** A subagent started this task (`owned_by_subagent` on `task_started`), so the subagent's own report covers it. */
+  subagentOwned?: true;
   parentTaskId?: string;
   terminal?: true;
   notified?: TerminalReport;
@@ -139,22 +141,36 @@ export class ClaudeNativeBackgroundTasks {
     return this.classifiedReports.get(id)?.has(JSON.stringify([callId, fields.status, summary])) === true;
   }
 
-  /** A foreground task's notification settles its tool call without starting an autonomous turn. */
-  takeForegroundCompletion(frame: ClaudeStreamMessage): boolean {
+  /**
+   * True for a terminal notification after which the CLI starts NO turn of its own, so nothing may wait for one. Three kinds
+   * (CLI 2.1.330 captures):
+   * - a foreground task: it settles the running tool call itself (w0-20, w0-21);
+   * - a task a subagent owns: the subagent's own report covers it, the main session gets no turn (w0-23, w0-24). The ownership
+   *   stays with the run through a backgrounding patch;
+   * - work that was stopped or killed, whether a command after an interrupt (w0-24) or the agent itself (w0-25). Asked even for a
+   *   run this tracker does not know: a stopped agent is a known task to the subagent census, not to this tracker.
+   */
+  takeTurnlessCompletion(frame: ClaudeStreamMessage): boolean {
     if (frame.type !== "system" || frame.subtype !== "task_notification") return false;
-    const run = this.notificationRun(frame as Record<string, unknown>);
-    if (!run?.foreground) return false;
-    if (terminalStatus((frame as Record<string, unknown>).status)) {
+    const fields = frame as Record<string, unknown>;
+    const stopped = terminalStatus(fields.status) === "stopped";
+    const run = this.notificationRun(fields);
+    if (!run) return stopped;
+    const turnless = run.foreground === true || run.subagentOwned === true;
+    if (turnless && terminalStatus(fields.status)) {
       if (typeof frame.task_id === "string" && this.current.get(frame.task_id) === run) this.foreground.delete(frame.task_id);
       delete run.foreground;
+      delete run.subagentOwned;
     }
-    return true;
+    return turnless || stopped;
   }
 
   /** Transport loss does not establish whether the native command stopped. */
   abandonAll(): Task[] {
     for (const id of this.foreground) delete this.current.get(id)!.foreground;
     this.foreground.clear();
+    for (const run of this.current.values()) delete run.subagentOwned;
+    for (const runs of this.outstanding.values()) for (const run of runs) delete run.subagentOwned;
     this.outstanding.clear();
     const changed: Task[] = [];
     for (const [id, task] of this.running) {
@@ -239,8 +255,9 @@ export class ClaudeNativeBackgroundTasks {
       const foreground = f.is_backgrounded === false;
       if (foreground) this.foreground.add(id);
       const agent = f.task_type === "local_agent" || f.task_type === undefined;
-      if (foreground || (kind && toolCallId) || (agent && (runId || toolCallId))) {
-        this.current.set(id, { runId, toolCallId, ...(foreground ? { foreground: true, parentTaskId } : {}) });
+      const subagentOwned = f.owned_by_subagent === true;
+      if (foreground || subagentOwned || (kind && toolCallId) || (agent && (runId || toolCallId))) {
+        this.current.set(id, { runId, toolCallId, ...(foreground ? { foreground: true, parentTaskId } : {}), ...(subagentOwned ? { subagentOwned: true as const } : {}) });
       }
       if (!kind || !toolCallId) return undefined;
       // The task ID and start time also identify the command's persisted launch.

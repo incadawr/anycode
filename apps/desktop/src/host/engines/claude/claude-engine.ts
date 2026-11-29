@@ -1193,9 +1193,10 @@ export class ClaudeEngine implements SessionEngine {
     if (this.nativeBackgroundTasks.isDuplicateNotification(frame) ||
         this.nativeBackgroundTasks.isAmbiguousNotification(frame) ||
         this.subagentTasks.isRecoveredDuplicate(frame)) return false;
-    // A foreground task (a long Bash command, a foreground Agent) completes
-    // inside the owner's own tool call: no autonomous turn follows it.
-    if (this.nativeBackgroundTasks.takeForegroundCompletion(frame)) return true;
+    // No autonomous turn follows a foreground task (a long Bash command, a
+    // foreground Agent: it completes inside the owner's own tool call), a task
+    // a subagent owns, or work that was stopped or killed (w0-23, w0-24, w0-25). Asked first: a stopped agent is a known task too.
+    if (this.nativeBackgroundTasks.takeTurnlessCompletion(frame)) return true;
     if (this.nativeBackgroundTasks.knowsNotification(frame) || this.subagentTasks.knowsNotification(frame)) this.noteNotification(frame);
     else {
       this.unmatchedNotification = true;
