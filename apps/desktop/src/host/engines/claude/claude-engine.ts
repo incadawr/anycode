@@ -2526,6 +2526,8 @@ export class ClaudeEngine implements SessionEngine {
     let abortObserved = false;
     let cancelledBeforeSend = false;
     let notificationFrames: ClaudeStreamMessage[] | null = this.nativeArmed ? [] : null;
+    // The manual compaction began (its `compact_boundary`, w0-29): from here a tagged result is the compaction's own.
+    let compactionBegan = false;
     let settle: SettleDeadline | null = null;
     const cancelSettle = (): void => settle?.cancel();
 
@@ -2637,17 +2639,26 @@ export class ClaudeEngine implements SessionEngine {
         }
         this.frameConsumed();
         const frame = raced.value.value;
+        // An auto-compaction inside a report turn emits the same frames with another trigger, and does not begin this one.
+        if (frame.type === "system" && frame.subtype === "compact_boundary" && (frame.compact_metadata as { trigger?: unknown } | undefined)?.trigger === "manual") compactionBegan = true;
         if (isClaudeSubagentFrame(frame)) {
           // An agent the CLI keeps running (run_in_background) reports during
           // the summarization turn too; no turn carries its card here.
           this.absorbDetachedTaskFrame(frame);
           continue;
         }
-        if (taskNotificationRunId(frame) !== undefined) {
+        const taggedRun = taskNotificationRunId(frame);
+        if (taggedRun !== undefined && !(frame.type === "result" && compactionBegan)) {
           for (const candidate of notificationFrames ?? []) this.absorbIdleFrame(candidate);
           notificationFrames = null;
           this.absorbIdleFrame(frame);
           continue;
+        }
+        // After the compaction began, a tagged result is the compaction's own: defensive, no capture shows the CLI folding the
+        // compaction into a notification turn. It consumes its run, if a notification noted it, and ends the compaction below.
+        if (taggedRun !== undefined) {
+          if (this.pendingNotifications.some(entry => entry.runId === taggedRun || entry.runId === undefined)) this.settleNotificationResult(frame);
+          this.nativeArmed = false;
         }
         // An init can belong to either turn. Keep its payload until the
         // tagged result identifies an autonomous answer.
@@ -2657,6 +2668,8 @@ export class ClaudeEngine implements SessionEngine {
           if (notificationFrames.length < 20_000) notificationFrames.push(frame);
           else notificationFrames = null;
         }
+        // A replayed notification the idle path would count is counted here too, unless a held turn replays it later.
+        if (notificationFrames === null) this.observeNotificationReplay(frame);
         if (frame.type === "system") {
           continue; // init re-emit or status ping — state, not compaction outcome
         }

@@ -274,6 +274,12 @@ function pendingNotifications(engine: ClaudeEngine): unknown[] {
   return (engine as unknown as { pendingNotifications: unknown[] }).pendingNotifications;
 }
 
+/** The frame that opens a compaction, as the CLI emits it (w0-29); `trigger` is "manual" for /compact and "auto" for the CLI's own. */
+function compactBoundary(trigger: "manual" | "auto"): ClaudeStreamMessage {
+  const real = remapSession(bareFrames("w0-29-manual-compact.jsonl")).find((frame) => frame.type === "system" && (frame as { subtype?: string }).subtype === "compact_boundary")!;
+  return { ...real, compact_metadata: { ...(real.compact_metadata as object), trigger } } as unknown as ClaudeStreamMessage;
+}
+
 function engineFlag(engine: ClaudeEngine, name: "nativeArmed" | "unmatchedNotification"): boolean {
   return (engine as unknown as Record<string, boolean>)[name]!;
 }
@@ -4125,6 +4131,194 @@ describe("ClaudeEngine — the CLI's own background agents", () => {
     expect(types(cardEvents(detached))).toContain("subagent_progress");
     expect(types(cardEvents(detached))).toContain("subagent_activity");
     expect(cardEvents(detached).at(-1)).toMatchObject({ type: "subagent_end", toolCallId: "toolu_01AJKBpVVvTVqpg8nKBashrq", status: "completed" });
+    await engine.dispose("session-close");
+  });
+
+  it("an agent notification during /compact arms the report turn after it", async () => {
+    const transport = new FakeTransport({ frames: parentTurn, contextUsage: { totalTokens: 1, maxTokens: 2 } });
+    const engine = engineWith(transport);
+    const native: Promise<AgentEvent[]>[] = [];
+    engine.onNativeTurn = (turn) => native.push(collect(turn));
+    engine.onDetachedEvent = () => {};
+    await collect(engine.runTurn("launch it", { signal: new AbortController().signal }));
+
+    for (const frame of [...idleAgentFrames, resultFrame157("completed")]) transport.enqueue(frame);
+    const events = await collect(engine.compactNow({ signal: new AbortController().signal }));
+    expect(events.find((event) => event.type === "compaction_end")).toMatchObject({ ok: true });
+    expect(pendingNotifications(engine)).toEqual([expect.objectContaining({ runId: "0mwkq1xid-ee3842c6" })]);
+
+    for (const frame of remapSession(reportTurn)) transport.push(frame);
+    await vi.waitFor(() => expect(native).toHaveLength(1));
+    expect(await native[0]!).toContainEqual(expect.objectContaining({ type: "loop_end", reason: "completed" }));
+    expect(pendingNotifications(engine)).toEqual([]);
+    await engine.dispose("session-close");
+  });
+
+  it("a notification replayed during /compact is consumed", async () => {
+    // Defensive, synthetic: no capture shows the CLI replaying a notification
+    // inside a compaction. Were it to, that turn has consumed the run.
+    const transport = new FakeTransport({ frames: parentTurn, contextUsage: { totalTokens: 1, maxTokens: 2 } });
+    const engine = engineWith(transport);
+    const native: Promise<AgentEvent[]>[] = [];
+    engine.onNativeTurn = (turn) => native.push(collect(turn));
+    engine.onDetachedEvent = () => {};
+    await collect(engine.runTurn("launch it", { signal: new AbortController().signal }));
+    for (const frame of idleAgentFrames) transport.push(frame);
+    await vi.waitFor(() => expect(pendingNotifications(engine)).toHaveLength(1));
+
+    const replay = { type: "user", isReplay: true, message: { role: "user", content: "<task-notification>done</task-notification>" }, origin: { kind: "task-notification", producer: "session-task", runId: "0mwkq1xid-ee3842c6" } } as unknown as ClaudeStreamMessage;
+    for (const frame of [replay, resultFrame157("completed")]) transport.enqueue(frame);
+    await collect(engine.compactNow({ signal: new AbortController().signal }));
+    expect(pendingNotifications(engine)).toEqual([]);
+
+    // A later turn the engine did not ask for is foreign, not adopted.
+    const init = reportTurn.find((frame) => frame.type === "system" && (frame as { subtype?: string }).subtype === "init")!;
+    for (const frame of [init, foreignAssistantFrame("later", "LATER"), foreignResultFrame("later")]) transport.push(frame);
+    for (const frame of ownerFrames("two")) transport.enqueue(frame);
+    const events = await collect(engine.runTurn("second", { signal: new AbortController().signal }));
+    expect(native).toHaveLength(0);
+    expect(events.filter(isForeignNotice)).toHaveLength(1);
+    await engine.dispose("session-close");
+  });
+
+  it("a report turn that finishes inside /compact settles its run and is not the compaction's outcome", async () => {
+    // Defensive, synthetic (no capture): were the CLI to run the report turn
+    // before the compaction's own result, the tagged result settles the run and
+    // the loop keeps waiting for the compaction's.
+    const transport = new FakeTransport({ frames: parentTurn, contextUsage: { totalTokens: 1, maxTokens: 2 } });
+    const engine = engineWith(transport);
+    const native: Promise<AgentEvent[]>[] = [];
+    engine.onNativeTurn = (turn) => native.push(collect(turn));
+    engine.onDetachedEvent = () => {};
+    await collect(engine.runTurn("launch it", { signal: new AbortController().signal }));
+
+    const tagged = { ...resultFrame157("completed"), is_error: true, subtype: "error_during_execution", origin: { kind: "task-notification", producer: "session-task", runId: "0mwkq1xid-ee3842c6" } } as unknown as ClaudeStreamMessage;
+    for (const frame of [...idleAgentFrames, foreignAssistantFrame("report", "REPORT"), tagged, resultFrame157("completed")]) transport.enqueue(frame);
+    const observed = vi.fn();
+    engine.onCostResult(observed);
+    const events = await collect(engine.compactNow({ signal: new AbortController().signal }));
+    expect(events.find((event) => event.type === "compaction_end")).toMatchObject({ ok: true });
+    // Both results were model calls: the report turn's reaches the cost observer too.
+    expect(observed.mock.calls.map(([result]) => result.subtype)).toEqual(["error_during_execution", "success"]);
+    expect(pendingNotifications(engine)).toEqual([]);
+
+    // A later turn the engine did not ask for is foreign, not adopted.
+    const init = reportTurn.find((frame) => frame.type === "system" && (frame as { subtype?: string }).subtype === "init")!;
+    for (const frame of [init, foreignAssistantFrame("later", "LATER"), foreignResultFrame("later")]) transport.push(frame);
+    for (const frame of ownerFrames("two")) transport.enqueue(frame);
+    const after = await collect(engine.runTurn("second", { signal: new AbortController().signal }));
+    expect(native).toHaveLength(0);
+    expect(after.filter(isForeignNotice)).toHaveLength(1);
+    await engine.dispose("session-close");
+  });
+
+  it("a tagged result after the compaction began is the compaction's own result", async () => {
+    // Defensive, synthetic (no capture of a notification turn folding the compaction): the
+    // frame that opens a manual compaction is real (w0-29, CLI 2.1.332: `compact_boundary`
+    // with `trigger: "manual"`). Were the CLI to fold the compaction into a notification
+    // turn, its result would carry the tag. It must end the compaction and consume the
+    // run, not wait for a second result.
+    const transport = new FakeTransport({ frames: parentTurn, contextUsage: { totalTokens: 1, maxTokens: 2 } });
+    const engine = engineWith(transport);
+    engine.onNativeTurn = (turn) => void collect(turn);
+    engine.onDetachedEvent = () => {};
+    await collect(engine.runTurn("launch it", { signal: new AbortController().signal }));
+
+    const tagged = { ...resultFrame157("completed"), origin: { kind: "task-notification", producer: "session-task", runId: "0mwkq1xid-ee3842c6" } } as unknown as ClaudeStreamMessage;
+    for (const frame of [...idleAgentFrames, compactBoundary("manual"), tagged]) transport.enqueue(frame);
+    const observed = vi.fn();
+    engine.onCostResult(observed);
+    const events = await collect(engine.compactNow({ signal: new AbortController().signal }));
+    expect(events.find((event) => event.type === "compaction_end")).toMatchObject({ ok: true });
+    // The run is consumed by the turn the CLI folded the compaction into, so nothing is left to arm a later turn.
+    expect(pendingNotifications(engine)).toEqual([]);
+    expect(engineFlag(engine, "nativeArmed")).toBe(false);
+    expect(observed).toHaveBeenCalledTimes(1);
+    await engine.dispose("session-close");
+  }, 3000);
+
+  it("an auto-compaction inside a report turn does not begin the manual compaction", async () => {
+    // Defensive, synthetic: a report turn near the context limit compacts itself
+    // (`compact_boundary` with `trigger: "auto"`) before its tagged result. That
+    // result is still the report turn's: the manual compaction's own result follows.
+    const transport = new FakeTransport({ frames: parentTurn, contextUsage: { totalTokens: 1, maxTokens: 2 } });
+    const engine = engineWith(transport);
+    engine.onNativeTurn = (turn) => void collect(turn);
+    engine.onDetachedEvent = () => {};
+    await collect(engine.runTurn("launch it", { signal: new AbortController().signal }));
+
+    const tagged = { ...resultFrame157("completed"), origin: { kind: "task-notification", producer: "session-task", runId: "0mwkq1xid-ee3842c6" } } as unknown as ClaudeStreamMessage;
+    for (const frame of [...idleAgentFrames, compactBoundary("auto"), tagged, compactBoundary("manual"), resultFrame157("completed")]) transport.enqueue(frame);
+    const observed = vi.fn();
+    engine.onCostResult(observed);
+    const events = await collect(engine.compactNow({ signal: new AbortController().signal }));
+    expect(events.find((event) => event.type === "compaction_end")).toMatchObject({ ok: true });
+    // Both results were model calls, the report turn's first.
+    expect(observed.mock.calls.map(([result]) => result.subtype)).toEqual(["success", "success"]);
+    expect((observed.mock.calls[0]![0] as { origin?: unknown }).origin).toBeDefined();
+    expect(pendingNotifications(engine)).toEqual([]);
+    await engine.dispose("session-close");
+  }, 3000);
+
+  it("a tagged result for a run nobody noted before the compaction began is not its outcome", async () => {
+    // Defensive, synthetic: a turn tagged with a run this engine never noted finishes before the
+    // compaction began. It is absorbed like any foreign turn's result and leaves the noted run
+    // pending; the compaction's own result, after its boundary, ends the loop.
+    const transport = new FakeTransport({ frames: parentTurn, contextUsage: { totalTokens: 1, maxTokens: 2 } });
+    const engine = engineWith(transport);
+    engine.onNativeTurn = (turn) => void collect(turn);
+    engine.onDetachedEvent = () => {};
+    await collect(engine.runTurn("launch it", { signal: new AbortController().signal }));
+
+    const stranger = { ...resultFrame157("completed"), origin: { kind: "task-notification", producer: "session-task", runId: "run-nobody-noted" } } as unknown as ClaudeStreamMessage;
+    for (const frame of [...idleAgentFrames, stranger, compactBoundary("manual"), resultFrame157("completed")]) transport.enqueue(frame);
+    const events = await collect(engine.compactNow({ signal: new AbortController().signal }));
+    expect(events.find((event) => event.type === "compaction_end")).toMatchObject({ ok: true });
+    expect(pendingNotifications(engine)).toEqual([expect.objectContaining({ runId: "0mwkq1xid-ee3842c6" })]);
+    await engine.dispose("session-close");
+  }, 3000);
+
+  it("a pending entry without a run id (an older CLI) lets any tagged result settle it, as in the idle path", async () => {
+    const transport = new FakeTransport({ frames: parentTurn, contextUsage: { totalTokens: 1, maxTokens: 2 } });
+    const engine = engineWith(transport);
+    engine.onNativeTurn = (turn) => void collect(turn);
+    engine.onDetachedEvent = () => {};
+    await collect(engine.runTurn("launch it", { signal: new AbortController().signal }));
+
+    const runless = idleAgentFrames.map((frame) => frame.type === "system" && (frame as { subtype?: string }).subtype === "task_notification"
+      ? { ...frame, run_id: undefined } as unknown as ClaudeStreamMessage : frame);
+    for (const frame of runless) transport.push(frame);
+    await vi.waitFor(() => expect(pendingNotifications(engine)).toHaveLength(1));
+    expect((pendingNotifications(engine)[0] as { runId?: string }).runId).toBeUndefined();
+
+    const tagged = { ...resultFrame157("completed"), origin: { kind: "task-notification", producer: "session-task", runId: "any-run" } } as unknown as ClaudeStreamMessage;
+    for (const frame of [tagged, resultFrame157("completed")]) transport.enqueue(frame);
+    const events = await collect(engine.compactNow({ signal: new AbortController().signal }));
+    expect(events.find((event) => event.type === "compaction_end")).toMatchObject({ ok: true });
+    expect(pendingNotifications(engine)).toEqual([]);
+    await engine.dispose("session-close");
+  }, 3000);
+
+  it("a report turn that began before /compact and finishes inside it leaves nothing armed", async () => {
+    // Defensive, synthetic (no capture). The report turn's init arms the engine
+    // for the next turn it did not start; settling the run inside /compact
+    // must disarm it, or the next unrelated turn is adopted as an error turn.
+    const transport = new FakeTransport({ frames: parentTurn, contextUsage: { totalTokens: 1, maxTokens: 2 } });
+    const engine = engineWith(transport);
+    const native: Promise<AgentEvent[]>[] = [];
+    engine.onNativeTurn = (turn) => native.push(collect(turn));
+    engine.onDetachedEvent = () => {};
+    await collect(engine.runTurn("launch it", { signal: new AbortController().signal }));
+
+    const init = reportTurn.find((frame) => frame.type === "system" && (frame as { subtype?: string }).subtype === "init")!;
+    for (const frame of [...idleAgentFrames, init]) transport.push(frame);
+    await vi.waitFor(() => expect(engineFlag(engine, "nativeArmed")).toBe(true));
+
+    const tagged = { ...resultFrame157("completed"), origin: { kind: "task-notification", producer: "session-task", runId: "0mwkq1xid-ee3842c6" } } as unknown as ClaudeStreamMessage;
+    for (const frame of [foreignAssistantFrame("report", "REPORT"), tagged, resultFrame157("completed")]) transport.enqueue(frame);
+    await collect(engine.compactNow({ signal: new AbortController().signal }));
+    expect(engineFlag(engine, "nativeArmed")).toBe(false);
+    expect(pendingNotifications(engine)).toEqual([]);
     await engine.dispose("session-close");
   });
 
