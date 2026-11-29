@@ -430,10 +430,16 @@ export class Outbound {
     this.write(message);
   }
 
-  /** Re-posts the whole ring buffer to the current port (on ui_ready). */
+  /**
+   * Re-posts the whole ring buffer to the current port (on ui_ready), except the Claude background commands: ui_ready re-sends the
+   * latest state of each remembered command right after, and a ring copy would replay its history first (running, then completed),
+   * which a renderer that just reloaded reads as a command that finished while nobody looked. That holds for a command started
+   * inside a turn as much as for a detached one.
+   */
   replay(): void {
     for (const message of this.buffer) {
       if (message.type === "steer_requeued" && this.settledRequests.has(message.requestId)) continue;
+      if (message.type === "agent_event" && message.event.type === "claude_background_task") continue;
       this.write(message);
     }
   }
@@ -1328,6 +1334,8 @@ export class Session {
   private readonly presentationJournal: PresentationJournal;
   private readonly detachedCardStates = new Map<string, { start?: WireAgentEvent; latest?: WireAgentEvent; finished: boolean }>();
   private readonly claudeBackgroundTasks = new Map<string, Extract<WireAgentEvent, { type: "claude_background_task" }>>();
+  /** Latest background-agent count of the engine (Claude CLI today); replayed as a single event, never as history. */
+  private engineBackgroundAgentCount = 0;
   private claudeTurnPreview: { turnId: string; event: Extract<WireAgentEvent, { type: "claude_turn_preview" }> } | null = null;
   private readonly outbound: Outbound;
   /**
@@ -3175,6 +3183,7 @@ export class Session {
     this.presentationJournal.clear();
     this.detachedCardStates.clear();
     this.claudeBackgroundTasks.clear();
+    this.engineBackgroundAgentCount = 0;
   }
 
   private route(raw: unknown, canonicalHydrated = false): void {
@@ -3449,6 +3458,7 @@ export class Session {
           }
         }
         for (const event of this.claudeBackgroundTasks.values()) this.outbound.sendDirect({ type: "agent_event", turnId: "detached-subagent", event });
+        if (this.engineBackgroundAgentCount > 0) this.outbound.sendDirect({ type: "agent_event", turnId: "detached-subagent", event: { type: "engine_background_agents", count: this.engineBackgroundAgentCount, abandoned: false } });
         this.outbound.sendDirect(this.broker.approvalState());
         this.outbound.sendDirect({ type: "context_usage_checkpoint", contextUsage: this.checkpointContextUsage });
         // GitHub #19: re-assert the authoritative title on every ui_ready, as
@@ -5199,7 +5209,19 @@ export class Session {
   /** Detached events intentionally bypass presentationJournal and durable history; they have no turn, step, or attempt. */
   emitDetachedSubagentEvent(event: AgentEvent): void {
     const wire = sanitizeAgentEvent(event, this.engine.id);
-    if (wire.type === "claude_background_task") this.rememberClaudeBackgroundTask(wire);
+    if (wire.type === "engine_background_agents") {
+      this.engineBackgroundAgentCount = wire.count;
+      this.outbound.sendDirect({ type: "agent_event", turnId: "detached-subagent", event: wire });
+      return;
+    }
+    if (wire.type === "claude_background_task") {
+      this.rememberClaudeBackgroundTask(wire);
+      // Live only, like the count: ui_ready re-sends the latest state of every remembered task, so a ring copy would replay the
+      // whole history (running, then completed) into a renderer that just reloaded, and the sidebar would read it as a command that
+      // finished while nobody looked.
+      this.outbound.sendDirect({ type: "agent_event", turnId: "detached-subagent", event: wire });
+      return;
+    }
     if (wire.type === "subagent_start" || wire.type === "subagent_progress" || wire.type === "subagent_end") {
       const state = this.detachedCardStates.get(wire.toolCallId) ?? { finished: false };
       if (wire.type === "subagent_start") state.start = wire;

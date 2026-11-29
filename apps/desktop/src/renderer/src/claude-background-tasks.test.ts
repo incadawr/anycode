@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { backgroundCardStatus, backgroundExitCode, formatTaskElapsed, outputFileFromResult, visibleBackgroundTasks, type ClaudeBackgroundTask } from "./claude-background-tasks.js";
+import { backgroundCardStatus, backgroundExitCode, badgeTaskCount, runningBackgroundTaskCount, formatTaskElapsed, outputFileFromResult, visibleBackgroundTasks, type ClaudeBackgroundTask } from "./claude-background-tasks.js";
 
 const task = (extra: Partial<ClaudeBackgroundTask> = {}): ClaudeBackgroundTask => ({ type: "claude_background_task", taskId: "t", toolCallId: "call", kind: "bash", description: "", startedAt: 0, status: "running", ...extra });
 
@@ -29,5 +29,28 @@ describe("Claude background task linking", () => {
   it("formats elapsed time", () => {
     expect(formatTaskElapsed(0, 5000)).toBe("5s");
     expect(formatTaskElapsed(0, 125000)).toBe("2m 5s");
+  });
+});
+
+describe("badgeTaskCount", () => {
+  const claude = [task({ taskId: "a" }), task({ taskId: "b", status: "completed" }), task({ taskId: "fg", foreground: true })];
+  const core = [{ status: "running" }, { status: "running" }, { status: "completed" }];
+
+  it("counts the running, listed Claude commands on a Claude tab and nothing of core's list", () => {
+    expect(runningBackgroundTaskCount(claude)).toBe(1);
+    expect(badgeTaskCount("claude", claude, core)).toBe(1);
+  });
+
+  it("counts core's running tasks on a core tab and nothing of the Claude list", () => {
+    expect(badgeTaskCount("core", claude, core)).toBe(2);
+  });
+
+  it("reads a store with no engine as core, so a Claude command left in its list never counts", () => {
+    expect(badgeTaskCount(undefined, claude, core)).toBe(2);
+    expect(badgeTaskCount(undefined, claude, [])).toBe(0);
+  });
+
+  it("counts nothing on an engine that has neither list", () => {
+    expect(badgeTaskCount("codex", claude, core)).toBe(0);
   });
 });

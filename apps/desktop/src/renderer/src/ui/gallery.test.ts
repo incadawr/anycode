@@ -52,3 +52,8 @@ it("gallery shows the RunningStack states",()=>{
   click(fold);
   expect(container.querySelector(".ak-runningstack__chip")).not.toBeNull();
 });
+it("gallery shows the CountPill states",()=>{
+  const {container}=mount(h(Gallery));
+  expect(container.querySelectorAll(".ak-countpill").length).toBeGreaterThanOrEqual(4);
+  expect(container.querySelector(".ak-countpill__ring")).not.toBeNull();
+});

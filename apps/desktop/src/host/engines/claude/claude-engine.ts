@@ -1074,7 +1074,10 @@ export class ClaudeEngine implements SessionEngine {
    * turn-scoped: a background agent starts inside one turn and reports the
    * rest of its life while the engine is idle.
    */
-  private readonly subagentTasks = new ClaudeSubagentTasks((event) => this.emitDetached(event));
+  private readonly subagentTasks = new ClaudeSubagentTasks(
+    (event) => this.emitDetached(event),
+    (update) => this.emitDetached({ type: "engine_background_agents", ...update }),
+  );
   private readonly nativeBackgroundTasks = new ClaudeNativeBackgroundTasks();
   /**
    * Receives the subagent_* events of the CLI's own agents that arrive with
@@ -2600,6 +2603,7 @@ export class ClaudeEngine implements SessionEngine {
           for (const event of this.subagentTasks.onFrame(frame)) this.emitDetached(event);
           const task = this.nativeBackgroundTasks.onFrame(frame);
           if (task) this.emitDetached(task);
+          for (const settled of this.nativeBackgroundTasks.settleOmitted(frame)) this.emitDetached(settled);
           continue;
         }
         if (frame.type === "system") {
@@ -2664,6 +2668,7 @@ export class ClaudeEngine implements SessionEngine {
     this.replacementAbort?.abort(new ClaudeTransportAbortError("claude_transport_retired"));
     this.approvals?.denyAll("Claude engine is shutting down", "shutdown");
     this.settleOrphanedTasks();
+    this.subagentTasks.dispose();
     // epoch bump + wake stops the idle reader; the disposal wait
     // settles a waiting owner turn, which terminalizes cancelled.
     this.stopIdleReader();
@@ -3212,6 +3217,7 @@ export class ClaudeEngine implements SessionEngine {
         for (const event of this.subagentTasks.onFrame(frame)) this.emitDetached(event);
         const task = this.nativeBackgroundTasks.onFrame(frame);
         if (task) this.emitDetached(task);
+        for (const settled of this.nativeBackgroundTasks.settleOmitted(frame)) this.emitDetached(settled);
         this.trackNotification(frame, knownSubagent || (task !== undefined && task.status !== "running"));
         return;
       }

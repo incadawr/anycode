@@ -257,7 +257,8 @@ export class ClaudeTurnTranslator {
     // on that parent card, never as cards of their own.
     if (isClaudeSubagentFrame(message)) {
       const task = this.options.nativeBackgroundTasks?.onFrame(message);
-      return [...(this.options.subagents?.onFrame(message) ?? []), ...(task ? [task] : [])];
+      const omitted = this.options.nativeBackgroundTasks?.settleOmitted(message) ?? [];
+      return [...(this.options.subagents?.onFrame(message) ?? []), ...(task ? [task] : []), ...omitted];
     }
     switch (message.type) {
       case "system":
