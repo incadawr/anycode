@@ -85,7 +85,12 @@ import type { SubagentSubStatus, ToolCallBlock, ToolCallCardStatus, TranscriptBl
  * output limit failed, as `childBadgeKind` has it; a call cut off with its
  * agent by a Stop was cancelled.
  */
-export function settledStatus(block: Pick<ToolCallBlock, "status"> & Partial<Pick<ToolCallBlock, "subagent">>): ToolCallCardStatus {
+export function settledStatus(block: Pick<ToolCallBlock, "status"> & Partial<Pick<ToolCallBlock, "subagent" | "claudeBashOutcome">>): ToolCallCardStatus {
+  switch (block.claudeBashOutcome?.status) {
+    case "completed": return "success";
+    case "failed": return "error";
+    case "stopped": return "cancelled";
+  }
   const final = block.subagent?.final;
   const claudeBackground = block.subagent?.claudeBackgroundStartedAt !== undefined;
   if (claudeBackground && final == null) return "running";
@@ -105,8 +110,13 @@ export function settledStatus(block: Pick<ToolCallBlock, "status"> & Partial<Pic
  * CLI's task_started always precedes the launch acknowledgement, so a
  * settled launch with no telemetry is never a live one.)
  */
-export function isOutcomeLost(block: Pick<ToolCallBlock, "toolName" | "status" | "input"> & Partial<Pick<ToolCallBlock, "subagent" | "subagentOutcomeUnknown">>): boolean {
-  if (block.subagent?.final?.claudeProvisional === "snapshot-omitted") return true;
+export function isSubagentOutcomeLost(subagent: (Pick<SubagentSubStatus, "final"> & Partial<Pick<SubagentSubStatus, "claudeBackgroundStartedAt">>) | null | undefined): boolean {
+  const provisional = subagent?.final?.claudeProvisional;
+  return provisional === "snapshot-omitted" || (provisional === "owner-ended" && subagent?.claudeBackgroundStartedAt !== undefined);
+}
+
+export function isOutcomeLost(block: Pick<ToolCallBlock, "toolName" | "status" | "input"> & Partial<Pick<ToolCallBlock, "subagent" | "subagentOutcomeUnknown" | "claudeBashOutcome">>): boolean {
+  if (isSubagentOutcomeLost(block.subagent) || block.claudeBashOutcome?.status === "unknown") return true;
   if (block.status !== "success" || block.subagent != null) return false;
   if (block.subagentOutcomeUnknown) return true;
   return block.toolName === "Agent" &&
@@ -279,7 +289,7 @@ export function expandRow(view: ChildLayoutView, spawnToolCallId: string): Child
 // ── badge priority ──
 
 /** The one badge kind an Agent tool_call card shows for its child, collapsed from `waiting`/`final` by `childBadgeKind`'s frozen priority. */
-export type ChildBadgeKind = "waiting_permission" | "running" | "error" | "done" | "cancelled";
+export type ChildBadgeKind = "waiting_permission" | "running" | "error" | "done" | "cancelled" | "unknown";
 
 /**
  * Collapses a subagent card's live `waiting`/`final` fields into the single
@@ -288,7 +298,8 @@ export type ChildBadgeKind = "waiting_permission" | "running" | "error" | "done"
  * needs off `SubagentSubStatus` (`Pick`, not the whole type) so a test fixture
  * never has to fabricate turns/toolCalls/activity/etc. it doesn't care about.
  */
-export function childBadgeKind(subagent: Pick<SubagentSubStatus, "waiting" | "final">): ChildBadgeKind {
+export function childBadgeKind(subagent: Pick<SubagentSubStatus, "waiting" | "final"> & Partial<Pick<SubagentSubStatus, "claudeBackgroundStartedAt">>): ChildBadgeKind {
+  if (isSubagentOutcomeLost(subagent)) return "unknown";
   if (subagent.waiting === true) {
     return "waiting_permission";
   }

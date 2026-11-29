@@ -3,6 +3,23 @@ import { PresentationJournal } from "./presentation-journal.js";
 import { createDesktopStore } from "../renderer/src/store.js";
 
 describe("presentation journal retention", () => {
+  it("replays Bash exit details at the later turn that first recorded completion", () => {
+    const journal = new PresentationJournal();
+    const toolCallId = "bash";
+    const terminal = { type: "claude_background_task", taskId: "task", toolCallId, kind: "bash",
+      description: "work", startedAt: 1, status: "completed" } as const;
+    journal.start("first", "r1", 1);
+    journal.record("first", { type: "tool_call", toolCall: { id: toolCallId, name: "Bash", input: {} } });
+    journal.start("second", "r2", 2);
+    journal.record("second", terminal);
+    journal.recordDetachedClaudeBash({ ...terminal, summary: "done (exit code 0)" });
+    const store = createDesktopStore();
+    store.getState().applyHostMessage({ type: "presentation_snapshot", ...journal.snapshot(), items: [], truncated: false, historyTracksTurns: false });
+    expect(store.getState().transcript.find(block => block.kind === "tool_call")).toMatchObject({
+      claudeBashOutcome: { status: "completed", summary: "done (exit code 0)" },
+    });
+  });
+
   it("bounds long sessions and restores their visible tail for all engine modes", () => {
     for (const historyTracksTurns of [true, false]) {
       const journal = new PresentationJournal(5, 10);

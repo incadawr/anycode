@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ClaudeNativeBackgroundTasks } from "./native-background-tasks.js";
 import type { ClaudeStreamMessage } from "./protocol.js";
 import { readFileSync } from "node:fs";
@@ -62,7 +62,7 @@ describe("native background task correlation", () => {
     expect(tasks.onFrame(frame("task_progress", { task_id: "b", description: "waiting" }))).toMatchObject({ taskId: "b", description: "waiting" });
     expect(tasks.onFrame(frame("task_notification", { task_id: "a", status: "completed", summary: "done", output_file: "/tmp/a.output" }))).toMatchObject({ taskId: "a", status: "completed", summary: "done" });
     expect(tasks.onFrame(frame("task_notification", { task_id: "a", status: "failed" }))).toBeUndefined();
-    expect(tasks.knowsNotification(frame("task_notification", { task_id: "a", tool_use_id: "ta", status: "completed" }))).toBe(true);
+    expect(tasks.knowsNotification(frame("task_notification", { task_id: "a", tool_use_id: "ta", status: "completed" }))).toBe(false);
     expect(tasks.knowsNotification(frame("task_notification", { task_id: "a", tool_use_id: "tb", status: "completed" }))).toBe(false);
     expect(tasks.onFrame(frame("task_notification", { task_id: "b", status: "failed" }))).toMatchObject({ taskId: "b", status: "failed" });
   });
@@ -110,12 +110,12 @@ describe("native background task correlation", () => {
     tasks.onFrame(frame("task_started", { task_id: "fg2", tool_use_id: "t2", task_type: "local_bash", is_backgrounded: false }));
     expect(tasks.onFrame(frame("task_notification", { task_id: "fg2", status: "completed" }))).toMatchObject({ status: "completed", foreground: true });
   });
-  it("keys foreground state by run, so a stale update for an earlier run of the same task id is ignored", () => {
+  it("keeps foreground ownership for both runs of a reused task ID", () => {
     const tasks = new ClaudeNativeBackgroundTasks();
     tasks.onFrame(frame("task_started", { task_id: "x", run_id: "r1", tool_use_id: "t1", task_type: "local_bash", is_backgrounded: false }));
     tasks.onFrame(frame("task_started", { task_id: "x", run_id: "r2", tool_use_id: "t2", task_type: "local_bash", is_backgrounded: false }));
     tasks.onFrame(frame("task_updated", { task_id: "x", run_id: "r1", patch: { is_backgrounded: true } }));
-    expect(tasks.takeForegroundCompletion(frame("task_notification", { task_id: "x", run_id: "r1", tool_use_id: "t1", status: "completed" }))).toBe(false);
+    expect(tasks.takeForegroundCompletion(frame("task_notification", { task_id: "x", run_id: "r1", tool_use_id: "t1", status: "completed" }))).toBe(true);
     expect(tasks.takeForegroundCompletion(frame("task_notification", { task_id: "x", run_id: "r2", tool_use_id: "t2", status: "completed" }))).toBe(true);
   });
   it("does not infer tasks from unrelated or incomplete frames", () => {
@@ -157,7 +157,7 @@ describe("native background tasks whose notification is lost", () => {
       .toMatchObject({ toolCallId: "tool-a", status: "running", startedAt: original.startedAt, kind: "bash" });
   });
 
-  it("forgets a superseded run once its notification arrives", () => {
+  it("rejects a repeated notification for a superseded run", () => {
     const tasks = new ClaudeNativeBackgroundTasks();
     start(tasks, "same", { run_id: "a", tool_use_id: "tool-a" });
     tasks.onFrame(frame("task_updated", { task_id: "same", run_id: "a", patch: { status: "completed" } }));
@@ -166,26 +166,146 @@ describe("native background tasks whose notification is lost", () => {
     expect(tasks.knowsNotification(older)).toBe(true);
     expect(tasks.onFrame(older)).toBeUndefined();
     expect(tasks.knowsNotification(older)).toBe(false);
+    expect(tasks.isDuplicateNotification(older)).toBe(true);
   });
 
-  it("retains old identities while bounding notification enrichment", () => {
+  it("keeps outstanding notifications and classified identities across more than 100 reuses", () => {
     const tasks = new ClaudeNativeBackgroundTasks();
-    for (let i = 0; i < 700; i += 1) {
-      const id = `done-${i}`;
-      start(tasks, id);
-      tasks.onFrame(frame("task_notification", { task_id: id, status: "completed" }));
+    const notify = (i: number) => frame("task_notification", { task_id: "same", run_id: `run-${i}`, tool_use_id: `tool-${i}`, status: "completed" });
+    for (let i = 0; i <= 102; i += 1) {
+      start(tasks, "same", { run_id: `run-${i}`, tool_use_id: `tool-${i}` });
+      tasks.onFrame(frame("task_updated", { task_id: "same", run_id: `run-${i}`, patch: { status: "completed" } }));
+    }
+    expect(tasks.knowsNotification(notify(0))).toBe(true);
+    for (let i = 1; i <= 101; i += 1) tasks.onFrame(notify(i));
+    start(tasks, "same", { run_id: undefined, tool_use_id: "tool-1" });
+    expect(tasks.isDuplicateNotification(notify(1))).toBe(true);
+    expect(tasks.onFrame(notify(1))).toBeUndefined();
+    expect(tasks.onFrame(frame("task_notification", { task_id: "same", run_id: "fresh", tool_use_id: "tool-1", status: "failed" })))
+      .toMatchObject({ status: "failed" });
+    expect(tasks.isDuplicateNotification(notify(2))).toBe(true);
+    expect(tasks.knowsNotification(notify(102))).toBe(true);
+    expect(tasks.knowsNotification(notify(0))).toBe(true);
+    tasks.onFrame(notify(0));
+    expect(tasks.isDuplicateNotification(notify(0))).toBe(true);
+  });
+
+  it.each(["old", undefined])("learns the old run ID from its terminal when the start names %s", startedRunId => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    start(tasks, "same", { run_id: startedRunId, tool_use_id: "shared" });
+    const old = frame("task_notification", { task_id: "same", run_id: "old", tool_use_id: "shared", status: "completed" });
+    tasks.onFrame(old);
+    start(tasks, "same", { run_id: undefined, tool_use_id: "shared" });
+    expect(tasks.isDuplicateNotification(old)).toBe(true);
+    expect(tasks.onFrame(old)).toBeUndefined();
+    const current = frame("task_notification", { task_id: "same", run_id: "new", tool_use_id: "shared", status: "failed" });
+    expect(tasks.knowsNotification(current)).toBe(true);
+    expect(tasks.onFrame(current)).toMatchObject({ status: "failed" });
+  });
+
+  it("rejects matching idless replays and accepts different outcomes after call ID reuse", () => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    const ambiguous = frame("task_notification", { task_id: "same", tool_use_id: "shared", status: "completed" });
+    start(tasks, "same", { run_id: undefined, tool_use_id: "shared" });
+    expect(tasks.onFrame(ambiguous)).toMatchObject({ status: "completed" });
+    start(tasks, "same", { run_id: undefined, tool_use_id: "shared" });
+    expect(tasks.isDuplicateNotification(ambiguous)).toBe(true);
+    expect(tasks.onFrame(ambiguous)).toBeUndefined();
+    expect(tasks.onFrame(frame("task_notification", { ...ambiguous, status: "failed" })))
+      .toMatchObject({ status: "failed" });
+  });
+
+  it("gives reused Bash launches distinct starts even in the same millisecond", () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+    try {
+      const tasks = new ClaudeNativeBackgroundTasks();
+      const a = start(tasks, "same", { run_id: "a", tool_use_id: "shared" });
+      const b = start(tasks, "same", { run_id: "b", tool_use_id: "shared" });
+      expect(a).toMatchObject({ startedAt: 100 });
+      expect(b).toMatchObject({ startedAt: 101 });
+    } finally { clock.mockRestore(); }
+  });
+
+  it("learns a run ID from its terminal patch before the task and call are reused", () => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    start(tasks, "same", { run_id: undefined, tool_use_id: "shared" });
+    tasks.onFrame(frame("task_updated", { task_id: "same", run_id: "old", patch: { status: "completed" } }));
+    start(tasks, "same", { run_id: undefined, tool_use_id: "shared" });
+    const old = frame("task_notification", { task_id: "same", run_id: "old", tool_use_id: "shared", status: "completed" });
+    expect(tasks.isSupersededNotification(old)).toBe(true);
+    expect(tasks.onFrame(old)).toBeUndefined();
+    expect(tasks.onFrame(frame("task_notification", {
+      task_id: "same", run_id: "new", tool_use_id: "shared", status: "failed",
+    }))).toMatchObject({ status: "failed" });
+  });
+
+  it.each([undefined, "old-call"])("keeps a classified terminal's call (%s) distinct from a new call", oldCall => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    const agent = frame("task_started", { task_id: "same", task_type: "local_agent", run_id: "old" });
+    tasks.onFrame(agent);
+    const old = frame("task_notification", { task_id: "same", run_id: "old", tool_use_id: oldCall, status: "completed" });
+    tasks.onFrame(old);
+    start(tasks, "same", { run_id: undefined, tool_use_id: "new-call" });
+    if (oldCall) expect(tasks.isDuplicateNotification(frame("task_notification", { ...old, run_id: undefined }))).toBe(true);
+    expect(tasks.onFrame(frame("task_notification", {
+      task_id: "same", tool_use_id: "new-call", status: "completed",
+    }))).toMatchObject({ toolCallId: "new-call", status: "completed" });
+  });
+
+  it("rejects Monitor events after a terminal patch and accepts the terminal notification", () => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    start(tasks, "monitor", { task_type: "monitor" });
+    tasks.onFrame(frame("task_updated", { task_id: "monitor", patch: { status: "completed" } }));
+    const signal = frame("task_notification", { task_id: "monitor", status: "event" });
+    expect(tasks.isDuplicateNotification(signal)).toBe(true);
+    expect(tasks.knowsNotification(signal)).toBe(false);
+    expect(tasks.onFrame(frame("task_notification", { task_id: "monitor", status: "completed" }))).toMatchObject({ status: "completed" });
+  });
+
+  it("leaves a Monitor run open after a per-event notification and accepts its terminal", () => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    start(tasks, "monitor", { task_type: "monitor" });
+    const signal = frame("task_notification", { task_id: "monitor", run_id: "run-monitor", status: "event" });
+    expect(tasks.knowsNotification(signal)).toBe(true);
+    expect(tasks.onFrame(signal)).toBeUndefined();
+    expect(tasks.onFrame(frame("task_progress", { task_id: "monitor", description: "still watching" }))).toMatchObject({ status: "running" });
+    const terminal = frame("task_notification", { task_id: "monitor", run_id: "run-monitor", status: "completed" });
+    expect(tasks.isDuplicateNotification(terminal)).toBe(false);
+    expect(tasks.knowsNotification(terminal)).toBe(true);
+    expect(tasks.onFrame(terminal)).toMatchObject({ status: "completed" });
+    expect(tasks.isDuplicateNotification(terminal)).toBe(true);
+    expect(tasks.isDuplicateNotification(signal)).toBe(true);
+    expect(tasks.knowsNotification(signal)).toBe(false);
+  });
+
+  it("still publishes late Bash outcomes after more than 100 other settlements", () => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    start(tasks, "early-0", { is_backgrounded: false });
+    tasks.retireOwnerForeground(() => false);
+    tasks.onFrame(frame("task_updated", { task_id: "early-0", patch: { is_backgrounded: true } }));
+    expect(tasks.settleOmitted(frame("background_tasks_changed", { tasks: [] }))).toMatchObject([{ status: "unknown" }]);
+    for (let i = 1; i <= 101; i += 1) {
       start(tasks, `early-${i}`);
-      tasks.onFrame(frame("task_updated", { task_id: `early-${i}`, patch: { status: "completed" } }));
+      start(tasks, `monitor-${i}`, { task_type: "monitor" });
+      tasks.onFrame(frame("task_updated", { task_id: `monitor-${i}`, patch: { status: "completed" } }));
     }
     const late = frame("task_notification", { task_id: "early-0", run_id: "run-early-0", tool_use_id: "tool-early-0", status: "completed" });
     expect(tasks.knowsNotification(late)).toBe(true);
-    expect(tasks.onFrame(late)).toBeUndefined();
+    expect(tasks.onFrame(late)).toMatchObject({ status: "completed", toolCallId: "tool-early-0", kind: "bash" });
     start(tasks, "early-0", { run_id: "reused", tool_use_id: "new-call" });
     expect(tasks.knowsNotification(late)).toBe(false);
     expect(tasks.onFrame(late)).toBeUndefined();
-    start(tasks, "live");
-    expect(tasks.settleOmitted(frame("background_tasks_changed", { tasks: [{ task_id: "early-0" }] }))).toMatchObject([{ taskId: "live", status: "unknown" }]);
-    expect(tasks.onFrame(frame("task_notification", { task_id: "early-699", status: "completed", summary: "done" }))).toMatchObject({ summary: "done" });
+    expect(tasks.onFrame(frame("task_notification", { task_id: "early-101", status: "completed", summary: "done" }))).toMatchObject({ summary: "done" });
+  });
+
+  it("drops outstanding superseded runs when the connection is abandoned", () => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    start(tasks, "same", { run_id: "old" });
+    start(tasks, "same", { run_id: "new" });
+    const old = frame("task_notification", { task_id: "same", run_id: "old", status: "completed" });
+    expect(tasks.knowsNotification(old)).toBe(true);
+    tasks.abandonAll();
+    expect(tasks.knowsNotification(old)).toBe(false);
   });
 
   it.each([{}, { run_id: "new-run" }])("ignores an old call's terminal patch after the task id is reused (%j)", (run) => {
@@ -240,6 +360,13 @@ describe("native background tasks whose notification is lost", () => {
     expect(settled).toMatchObject([{ taskId: "a", status: "unknown" }]);
     expect(tasks.settleOmitted(frame("background_tasks_changed", { tasks: [{ task_id: "b" }] }))).toEqual([]);
     expect(tasks.onFrame(frame("task_notification", { task_id: "a", run_id: "run-a", tool_use_id: "tool-a", status: "completed", summary: "done" }))).toMatchObject({ taskId: "a", status: "completed", summary: "done" });
+  });
+
+  it("ignores a snapshot without a tasks array", () => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    start(tasks);
+    expect(tasks.settleOmitted(frame("background_tasks_changed", {}))).toEqual([]);
+    expect(tasks.settleOmitted(frame("background_tasks_changed", { tasks: [] }))).toMatchObject([{ taskId: "a", status: "unknown" }]);
   });
 
   it("a snapshot does not settle a monitor: nothing shows that it lists monitors", () => {

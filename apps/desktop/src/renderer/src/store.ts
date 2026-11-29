@@ -122,6 +122,7 @@ import type {
   TokenUsage,
   ToolCallStatus,
   ToolResultPart,
+  ToolResultPresentation,
 } from "@anycode/core";
 import type {
   GitCommand,
@@ -148,6 +149,7 @@ import { saveConnectionSwitch, type ConnectionSwitchRecord } from "./provider-sw
 import { decodeSubagentCardSnapshot, isSubagentHandoff, projectSubagentCard } from "./subagent-card.js";
 import { countRunningBackgroundChildren } from "./background-children.js";
 import { badgeTaskCount } from "./claude-background-tasks.js";
+import { isOutcomeLost } from "./child-layout.js";
 import { appendTranscriptBlock, reuseTranscriptToolCalls } from "./transcript-tool-calls.js";
 import { dismissFailedChild, recordFailedChild } from "./failed-background-children.js";
 import { decodeWorkflowCardSnapshot, projectWorkflowCard } from "./workflow-card.js";
@@ -215,6 +217,12 @@ export interface ToolCallSnapshot {
 }
 
 type ReplChildCall = Pick<ReplCallSnapshot, "callId" | "toolName" | "input"> | ReplCallSnapshot;
+type ClaudeBashOutcome = NonNullable<ToolResultPresentation["claudeBashOutcome"]>;
+
+function decodeClaudeBashOutcome(toolName: string, value: { status?: unknown; summary?: unknown } | undefined): ClaudeBashOutcome | undefined {
+  if (toolName !== "Bash" || (value?.status !== "completed" && value?.status !== "failed" && value?.status !== "stopped" && value?.status !== "unknown")) return undefined;
+  return { status: value.status, ...(typeof value.summary === "string" ? { summary: value.summary } : {}) };
+}
 
 const REPL_CHILD_TOOLS = new Set(["Read", "Write", "Edit", "Glob", "Grep", "Bash"]);
 const REPL_CHILD_STATUSES = new Set(["success", "error", "invalid_input", "denied", "timed_out", "cancelled", "max_turns"]);
@@ -532,6 +540,7 @@ export type TranscriptBlock =
       /** Reconstructed from the durable background admission presentation. */
       subagentDispatched?: true;
       subagentOutcomeUnknown?: true;
+      claudeBashOutcome?: ClaudeBashOutcome;
       /** Null until a `workflow_start` for this toolCallId arrives (only ever set for the Workflow tool). */
       workflow: WorkflowSubStatus | null;
       /** Children are presentation of this REPL, outside the transcript and model history. */
@@ -2269,10 +2278,16 @@ export function projectHistoryToBlocks(items: readonly WireHistoryItem[]): Trans
       const snap = result?.presentation?.subagent !== undefined
         ? decodeSubagentCardSnapshot(result.presentation.subagent, { toolCallId: part.toolCallId, toolName: part.toolName })
         : null;
+      if (snap?.target.kind === "inline" && snap.identity.engine === "claude" &&
+        snap.final.status === "cancelled" && snap.final.claudeProvisional === undefined &&
+        result?.presentation?.subagentOutcomePending === true) {
+        snap.final.claudeProvisional = "owner-ended";
+      }
       const workflowSnap = result?.presentation?.workflow !== undefined
         ? decodeWorkflowCardSnapshot(result.presentation.workflow, { toolCallId: part.toolCallId, toolName: part.toolName })
         : null;
       const repl = decodeReplSnapshot(part.toolName, result?.presentation?.repl);
+      const claudeBashOutcome = decodeClaudeBashOutcome(part.toolName, result?.presentation?.claudeBashOutcome);
       blocks.push({
         kind: "tool_call",
         id,
@@ -2290,6 +2305,7 @@ export function projectHistoryToBlocks(items: readonly WireHistoryItem[]): Trans
           ? { subagentDispatched: true as const } : {}),
         workflow: workflowSnap !== null ? projectWorkflowCard(workflowSnap) : null,
         ...(repl === undefined ? {} : { repl }),
+        ...(claudeBashOutcome === undefined ? {} : { claudeBashOutcome }),
       });
     });
   }
@@ -3246,15 +3262,17 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
         const index = state.transcript.findIndex(block => block.kind === "tool_call" && block.toolCallId === toolCallId);
         const block = state.transcript[index];
         const final = block?.kind === "tool_call" ? block.subagent?.final : undefined;
-        if (final && !(claudeBackground?.revived && final.claudeProvisional === "owner-ended")) return state;
-        const background = claudeBackground && !state.liveClaudeAgents.has(toolCallId)
+        const priorStart = block?.kind === "tool_call" ? block.subagent?.claudeBackgroundStartedAt : undefined;
+        const newRun = claudeBackground !== undefined && priorStart !== undefined && claudeBackground.startedAt > priorStart;
+        if (final && !newRun && !(claudeBackground?.revived && final.claudeProvisional === "owner-ended")) return state;
+        const background = claudeBackground && state.liveClaudeAgents.get(toolCallId)?.startedAt !== claudeBackground.startedAt
           ? { liveClaudeAgents: new Map(state.liveClaudeAgents).set(toolCallId, { agentType, description, startedAt: claudeBackground.startedAt }) }
           : {};
         if (block?.kind !== "tool_call") return background;
         if (!claudeBackground && (block.status === "error" || block.status === "cancelled")) return state;
         if (state.liveSubagents.has(toolCallId) && (claudeBackground === undefined || block.subagent?.claudeBackgroundStartedAt === claudeBackground.startedAt)) return background;
         const transcript = state.transcript.slice();
-        const subagent = block.subagent ?? {
+        const subagent = (!newRun && block.subagent) || {
           agentType, description, model, engine,
           ...(parentModel === undefined ? {} : { parentModel }),
           turns: 0, toolCalls: 0, lastTool: null, activity: [], activityDropped: 0, final: null,
@@ -3481,7 +3499,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
       set((state) => {
         const transcript = state.transcript.map((block) => {
           if (block.kind !== "tool_call" || block.toolCallId !== toolCallId || !block.subagent ||
-            (block.subagent.final !== null && !(block.subagent.final.claudeProvisional === "snapshot-omitted" && !claudeProvisional))) {
+            (block.subagent.final !== null && !(isOutcomeLost(block) && claudeProvisional !== "owner-ended"))) {
             return block;
           }
           const settled: SubagentSubStatus = {
@@ -4377,6 +4395,8 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             (block) => block.kind === "tool_call" && block.toolCallId === event.toolCall.id,
           );
           if (!alreadyOnScreen) {
+            const task = get().claudeTaskByToolCall[event.toolCall.id];
+            const claudeBashOutcome = task?.kind === "bash" ? decodeClaudeBashOutcome(event.toolCall.name, task) : undefined;
             appendBlock({
               kind: "tool_call",
               id: event.toolCall.id,
@@ -4388,6 +4408,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
               snapshots: { before: null, after: null },
               subagent: null,
               workflow: null,
+              ...(claudeBashOutcome === undefined ? {} : { claudeBashOutcome }),
             });
           }
           return;
@@ -4442,6 +4463,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             ? decodeWorkflowCardSnapshot(presentedWorkflow, { toolCallId: event.outcome.toolCallId, toolName: event.outcome.toolName })
             : null;
           const repl = decodeReplSnapshot(event.outcome.toolName, event.outcome.result?.presentation?.repl);
+          const claudeBashOutcome = decodeClaudeBashOutcome(event.outcome.toolName, event.outcome.result?.presentation?.claudeBashOutcome);
           // A successful spawn can return while its child continues in the background.
           const failedSpawn = event.outcome.toolName === "Agent" && !event.outcome.result?.presentation?.subagentOutcomePending
             && (event.outcome.status === "error" || event.outcome.status === "cancelled");
@@ -4453,6 +4475,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             ...(decodedSubagent !== null ? { subagent: projectSubagentCard(decodedSubagent) } : {}),
             ...(decodedWorkflow !== null ? { workflow: projectWorkflowCard(decodedWorkflow) } : {}),
             ...(repl === undefined ? {} : { repl }),
+            ...(claudeBashOutcome === undefined ? {} : { claudeBashOutcome }),
           }, failedSpawn);
           return;
         }
@@ -5052,7 +5075,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             }
             const previous = state.claudeBackgroundTasks.find(task => task.taskId === event.taskId);
             const tasks = [...state.claudeBackgroundTasks.filter(task => task.taskId !== event.taskId), event];
-            const { [event.toolCallId]: _previous, ...rest } = state.claudeTaskByToolCall;
+            const { [event.toolCallId]: previousForCall, ...rest } = state.claudeTaskByToolCall;
             const byCall = { ...rest, [event.toolCallId]: event };
             const keys = Object.keys(byCall);
             for (const key of keys.slice(0, Math.max(0, keys.length - 100))) delete byCall[key];
@@ -5063,7 +5086,18 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             const abandoned = previous?.status === "running" && event.abandoned === true
               ? runningBackgroundTasks === 0 || state.engineBackgroundAgents.abandoned
               : previous?.status !== "running" && event.status === "running" ? false : state.engineBackgroundAgents.abandoned;
+            const outcome = event.kind === "bash" ? decodeClaudeBashOutcome("Bash", event) : undefined;
+            const matches = (block: TranscriptBlock): block is ToolCallBlock =>
+              block.kind === "tool_call" && block.toolName === "Bash" && block.toolCallId === event.toolCallId;
+            const clearOutcome = event.kind === "bash" && event.status === "running" &&
+              (previousForCall === undefined || previousForCall.taskId !== event.taskId || previousForCall.startedAt !== event.startedAt);
             return {
+              ...((outcome === undefined && !clearOutcome) || !state.transcript.some(block =>
+                matches(block) && (outcome !== undefined || block.claudeBashOutcome !== undefined)) ? {} : {
+                transcript: state.transcript.map(block =>
+                  matches(block) ? { ...block, claudeBashOutcome: outcome } : block,
+                ),
+              }),
               claudeTaskByToolCall: byCall,
               claudeBackgroundTasks,
               runningBackgroundTasks,
@@ -6272,20 +6306,25 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
               (block) => snapshotBlockAnchor(block, itemTimes, turnStarts),
             );
             const seenNotices = new Set(savedNotices.map((block) => block.kind === "usage_limit" ? JSON.stringify(block.notice) : ""));
-            const durableRepls = new Map<string, ToolResultPart>();
+            const durableToolPresentation = new Map<string, ToolResultPart>();
             for (const item of message.items) {
               if (item.message.role !== "tool" || item.turnId === undefined || !known.has(item.turnId)) continue;
               for (const result of item.message.content) {
-                if (result.toolName === "REPL") durableRepls.set(result.toolCallId, result);
+                if (result.toolName === "REPL" || result.presentation?.claudeBashOutcome) durableToolPresentation.set(result.toolCallId, result);
               }
             }
             const transcript = snapshotBlocks.filter((block) => {
               if (block.kind !== "usage_limit" || savedNotices.includes(block)) return true;
               return !seenNotices.has(JSON.stringify(block.notice));
             }).map((block) => {
-              if (block.kind !== "tool_call" || block.toolName !== "REPL") return block;
-              const result = durableRepls.get(block.toolCallId);
+              if (block.kind !== "tool_call") return block;
+              const result = durableToolPresentation.get(block.toolCallId);
               if (!result) return block;
+              if (block.toolName === "Bash") {
+                const outcome = decodeClaudeBashOutcome(block.toolName, result.presentation?.claudeBashOutcome);
+                return outcome === undefined ? block : { ...block, claudeBashOutcome: outcome };
+              }
+              if (block.toolName !== "REPL") return block;
               const repl = decodeReplSnapshot(block.toolName, result.presentation?.repl);
               return { ...block, status: result.status, modelText: stripReminderBlocks(result.text), ...(repl === undefined ? {} : { repl }) };
             });

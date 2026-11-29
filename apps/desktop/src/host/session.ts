@@ -418,11 +418,31 @@ export class Outbound {
   emit(message: HostToUiMessage): void {
     if (message.type === "turn_started") this.settleRequest(message.requestId);
     this.observer?.(message);
+    this.recordForReplay(message);
+    this.write(message);
+  }
+
+  private recordForReplay(message: HostToUiMessage): void {
     this.buffer.push(message);
     if (this.buffer.length > this.cap) {
       this.buffer.shift();
     }
-    this.write(message);
+  }
+
+  /** Move an idle card's buffered events to the journal when its turn settles. */
+  takeDetachedClaudeCardEvents(toolCallId: string): WireAgentEvent[] {
+    const events: WireAgentEvent[] = [];
+    for (let i = this.buffer.length - 1; i >= 0; i--) {
+      const message = this.buffer[i]!;
+      if (message.type !== "agent_event" || message.turnId !== "detached-subagent") continue;
+      const event = message.event;
+      if ((event.type === "subagent_start" || event.type === "subagent_progress" ||
+        event.type === "subagent_activity" || event.type === "subagent_end") && event.toolCallId === toolCallId) {
+        events.push(event);
+        this.buffer.splice(i, 1);
+      }
+    }
+    return events.reverse();
   }
 
   /** Un-buffered send, for handshake meta regenerated per connect (host_ready). */
@@ -1335,7 +1355,7 @@ const answerApprovalSchema = z.object({
 
 export class Session {
   private readonly presentationJournal: PresentationJournal;
-  private readonly detachedCardStates = new Map<string, { start?: WireAgentEvent; latest?: WireAgentEvent; finished: boolean }>();
+  private readonly detachedCardStates = new Map<string, { start?: WireAgentEvent; startInRing?: boolean; latest?: WireAgentEvent; finished: boolean }>();
   private readonly claudeBackgroundTasks = new Map<string, Extract<WireAgentEvent, { type: "claude_background_task" }>>();
   /** Latest background-agent count of the engine (Claude CLI today); replayed as a single event, never as history. */
   private engineBackgroundAgentCount = 0;
@@ -4861,8 +4881,9 @@ export class Session {
       this.busy = false;
       this.abort = null;
       if (this.currentTurn === op) this.currentTurn = null;
-      this.drainAgentInbox();
       release();
+      this.drainClaudeNativeTurns();
+      this.drainAgentInbox();
     }
   }
 
@@ -5283,6 +5304,7 @@ export class Session {
     }
     if (wire.type === "claude_background_task") {
       this.rememberClaudeBackgroundTask(wire);
+      this.presentationJournal.recordDetachedClaudeBash(wire);
       // Live only, like the count: ui_ready re-sends the latest state of every remembered task, so a ring copy would replay the
       // whole history (running, then completed) into a renderer that just reloaded, and the sidebar would read it as a command that
       // finished while nobody looked.
@@ -5297,12 +5319,10 @@ export class Session {
       const state = this.detachedCardStates.get(wire.toolCallId) ?? { finished: false };
       if (wire.type === "subagent_start") {
         state.start = wire;
-        if (wire.claudeBackground?.revived) {
-          state.finished = false;
-          delete state.latest;
-        }
-      }
-      else if (wire.type === "subagent_end") {
+        if (this.engine.id === "claude") state.startInRing = state.startInRing || !journaled;
+        state.finished = false;
+        delete state.latest;
+      } else if (wire.type === "subagent_end") {
         state.latest = wire;
         state.finished = true;
         if (this.engine.id !== "claude") this.presentationJournal.recordDetachedTerminal(wire);
@@ -6598,8 +6618,23 @@ export class Session {
         const wireEvent = this.recordCompactionOutcome(sanitizeAgentEvent(event, this.engine.id));
         if (wireEvent.type === "claude_background_task") this.rememberClaudeBackgroundTask(wireEvent);
         if (wireEvent.type === "subagent_start" && wireEvent.claudeBackground) {
-          this.detachedCardStates.set(wireEvent.toolCallId, { start: wireEvent, finished: false });
+          const previous = this.detachedCardStates.get(wireEvent.toolCallId);
+          if (previous?.finished && previous.startInRing) {
+            for (const earlier of this.outbound.takeDetachedClaudeCardEvents(wireEvent.toolCallId)) {
+              this.presentationJournal.record(turnId, earlier, this.currentStep, this.currentAttempt);
+            }
+          }
+          this.detachedCardStates.set(wireEvent.toolCallId, {
+            start: wireEvent, startInRing: previous?.startInRing && !previous.finished, finished: false,
+          });
         } else if (wireEvent.type === "subagent_end") {
+          if (this.engine.id === "claude" && this.detachedCardStates.get(wireEvent.toolCallId)?.startInRing) {
+            // Replay the idle start and activity with this terminal, before
+            // any subsequent journaled run can reuse the tool call ID.
+            for (const earlier of this.outbound.takeDetachedClaudeCardEvents(wireEvent.toolCallId)) {
+              this.presentationJournal.record(turnId, earlier, this.currentStep, this.currentAttempt);
+            }
+          }
           this.detachedCardStates.delete(wireEvent.toolCallId);
         }
         // track the inner request ordinal (core's turn_start.turn,

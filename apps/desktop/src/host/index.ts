@@ -1502,7 +1502,7 @@ function hostSwitchFactory(
         runtime.engine = shadow;
         bindClaudeUsage(raw, runtime.callbacks!.usageAudit!.sink, () => session?.ownsRuntime(runtime.engine) ? session : null, runtime.identity!.model);
         raw.onDetachedEvent = event => {
-          shadow.observeSubagent(event);
+          shadow.observeEvent(event);
           forwardClaudeDetachedEvent(shadow, event);
         };
         raw.onNativeTurn = turn => { if (session) session.acceptClaudeNativeTurn(shadow, turn); else turn.cancel(); };
@@ -2563,6 +2563,7 @@ async function bootClaudeSession(
         const resumed = await (fresh ? buildClaudeRuntime : resumeClaudeEngine)({
           ...options,
           externalSessionRef: existing.externalSessionRef,
+          deferIdleReader: !fresh,
           // Posture survives the resume through the PERSISTED preset id (same
           // no-server-echo-to-trust discipline codex uses, cut §2(k).4): an
           // unrecognized id (era "build" mode row) silently
@@ -2772,7 +2773,7 @@ async function bootClaudeSession(
 
   const booted = await plugin.boot({ claudeEngine: shadowEngine });
   claudeEngine.onDetachedEvent = event => {
-    shadowEngine.observeSubagent(event);
+    shadowEngine.observeEvent(event);
     forwardClaudeDetachedEvent(booted.engine, event);
   };
   claudeEngine.onNativeTurn = turn => { if (session) session.acceptClaudeNativeTurn(booted.engine, turn); else turn.cancel(); };
@@ -2987,6 +2988,7 @@ async function bootClaudeSession(
   // email, token, subscription type or cost figure is ever written to a log line.
   // bind the late-bound Session ref (see the codex branch).
   classifierSessionRef = session;
+  claudeEngine.startIdleObservation();
   console.log(`[host] initialized Claude native session ${connected.sessionRef} session=${rowId} db=${dbPath}`);
 }
 

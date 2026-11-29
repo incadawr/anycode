@@ -56,7 +56,7 @@ import { ClaudeNativeBackgroundTasks } from "./native-background-tasks.js";
 import { NativeTurn } from "./native-turn.js";
 import { readClaudeSubagentTranscript } from "./subagent-transcript.js";
 import type { ClaudeSubagentTranscriptResult } from "../../../shared/claude-subagent-transcript.js";
-import { ClaudeSubagentTasks, isClaudeSubagentFrame } from "./subagent-tasks.js";
+import { ClaudeSubagentTasks, isClaudeSubagentFrame, type RecoveredClaudeAgentCard } from "./subagent-tasks.js";
 import type { ClaudeMcpBridge } from "./mcp-bridge.js";
 import { ClaudeModelCatalog, isClaudeEffortLevel } from "./models.js";
 import {
@@ -583,6 +583,8 @@ export interface ClaudeEngineCreateOptions extends Omit<ClaudeClientOptions, "bo
   broker: EngineBridgeBroker;
   selection?: ClaudeSessionSelection;
   timeouts?: Partial<ClaudeEngineTimeouts>;
+  /** The resuming host installs durable card correlation before it starts reading idle frames. */
+  deferIdleReader?: boolean;
   /**
    * slice S4: the MCP agent-bridge door for this tab, built and
    * routed BEFORE `initialize()` is ever sent (probes.md P0 — the CLI drives
@@ -868,6 +870,7 @@ async function connectClaudeEngine(
       options.mcpConfigPath === undefined || options.resolveMcpForward !== undefined ? openTransport : undefined,
       binding.close,
       options.orchestrationRestricted,
+      options.deferIdleReader,
     );
     const sources = resolveClaudeSettingSources(options.projectTrusted);
     const childEnv = buildClaudeChildEnv(options.sourceEnv, options.profileDir);
@@ -1165,17 +1168,35 @@ export class ClaudeEngine implements SessionEngine {
     this.armedNotification = null;
   }
 
+  restorePendingAgentCards(cards: readonly RecoveredClaudeAgentCard[]): void {
+    this.subagentTasks.restorePendingAgentCards(cards);
+  }
+
   /** Records a task notification seen by the engine. */
-  private trackNotification(frame: ClaudeStreamMessage, settledKnownTask: boolean): void {
-    if (frame.type !== "system" || frame.subtype !== "task_notification") return;
+  private trackNotification(frame: ClaudeStreamMessage): boolean {
+    if (frame.type !== "system" || frame.subtype !== "task_notification") return true;
+    if (this.nativeBackgroundTasks.isDuplicateNotification(frame) ||
+        this.nativeBackgroundTasks.isAmbiguousNotification(frame) ||
+        this.subagentTasks.isRecoveredDuplicate(frame)) return false;
     // A foreground task (a long Bash command, a foreground Agent) completes
     // inside the owner's own tool call: no autonomous turn follows it.
-    if (this.nativeBackgroundTasks.takeForegroundCompletion(frame)) return;
-    if (settledKnownTask || this.nativeBackgroundTasks.knowsNotification(frame)) this.noteNotification(frame);
+    if (this.nativeBackgroundTasks.takeForegroundCompletion(frame)) return true;
+    if (this.nativeBackgroundTasks.knowsNotification(frame) || this.subagentTasks.knowsNotification(frame)) this.noteNotification(frame);
     else {
       this.unmatchedNotification = true;
       console.error("[claude] unrecognised task notification");
     }
+    return true;
+  }
+
+  private absorbDetachedTaskFrame(frame: ClaudeStreamMessage): void {
+    if (!this.trackNotification(frame)) return;
+    if (!this.nativeBackgroundTasks.isSupersededNotification(frame)) {
+      for (const event of this.subagentTasks.onFrame(frame)) this.emitDetached(event);
+    }
+    const task = this.nativeBackgroundTasks.onFrame(frame);
+    if (task) this.emitDetached(task);
+    for (const settled of this.nativeBackgroundTasks.settleOmitted(frame)) this.emitDetached(settled);
   }
 
   private emitDetached(event: AgentEvent): void {
@@ -1219,6 +1240,7 @@ export class ClaudeEngine implements SessionEngine {
     private readonly transportFactory?: TransportFactory,
     private closeTransport: () => Promise<void> = () => this.client.close(),
     private readonly orchestrationRestricted?: () => boolean,
+    deferIdleReader = false,
   ) {
     // Interactive approval is advertised only once the real bridge is installed
     // (the codex CODEX_BRIDGED_CAPABILITIES precedent); a bare test engine keeps
@@ -1231,6 +1253,10 @@ export class ClaudeEngine implements SessionEngine {
     // unsolicited CLI turn BEFORE the first owner turn is absorbed too. If the
     // constructor throws earlier (invalid water marks), no reader was started
     // and no client was spawned — fine.
+    if (!deferIdleReader) this.runIdleReader();
+  }
+
+  startIdleObservation(): void {
     this.runIdleReader();
   }
 
@@ -2269,7 +2295,7 @@ export class ClaudeEngine implements SessionEngine {
             if (frame.type !== "result") ownerCommittedEarly = true;
             for (const candidate of candidates) {
               if (candidate.type === "assistant" || candidate.type === "stream_event" || (candidate.type === "system" && candidate.subtype === "init")) options.onInputAccepted?.();
-              this.trackNotification(candidate, this.subagentTasks.knowsNotification(candidate));
+              if (!this.trackNotification(candidate)) continue;
               const translated = translator.onMessage(candidate);
               for (const event of translated) {
                 if (event.type === "loop_end") terminal = true;
@@ -2339,7 +2365,7 @@ export class ClaudeEngine implements SessionEngine {
         if (inputDispatched && ownerSession && frame.parent_tool_use_id == null &&
           (frame.type === "stream_event" || frame.type === "assistant" || (frame.type === "system" && frame.subtype === "init"))) options.onInputAccepted?.();
         reportNotSent();
-        this.trackNotification(frame, this.subagentTasks.knowsNotification(frame));
+        if (!this.trackNotification(frame)) continue;
         const translated = translator.onMessage(raced.value.value);
         for (const event of translated) {
           if (event.type === "loop_end") terminal = true;
@@ -2483,6 +2509,7 @@ export class ClaudeEngine implements SessionEngine {
     let terminal = false;
     let abortObserved = false;
     let cancelledBeforeSend = false;
+    let notificationFrames: ClaudeStreamMessage[] | null = this.nativeArmed ? [] : null;
     let settle: SettleDeadline | null = null;
     const cancelSettle = (): void => settle?.cancel();
 
@@ -2597,11 +2624,22 @@ export class ClaudeEngine implements SessionEngine {
         if (isClaudeSubagentFrame(frame)) {
           // An agent the CLI keeps running (run_in_background) reports during
           // the summarization turn too; no turn carries its card here.
-          for (const event of this.subagentTasks.onFrame(frame)) this.emitDetached(event);
-          const task = this.nativeBackgroundTasks.onFrame(frame);
-          if (task) this.emitDetached(task);
-          for (const settled of this.nativeBackgroundTasks.settleOmitted(frame)) this.emitDetached(settled);
+          this.absorbDetachedTaskFrame(frame);
           continue;
+        }
+        if (taskNotificationRunId(frame) !== undefined) {
+          for (const candidate of notificationFrames ?? []) this.absorbIdleFrame(candidate);
+          notificationFrames = null;
+          this.absorbIdleFrame(frame);
+          continue;
+        }
+        // An init can belong to either turn. Keep its payload until the
+        // tagged result identifies an autonomous answer.
+        if (frame.type === "system" && frame.subtype === "init") {
+          notificationFrames = this.pendingNotifications.length > 0 ? [frame] : null;
+        } else if (frame.type !== "result" && notificationFrames) {
+          if (notificationFrames.length < 20_000) notificationFrames.push(frame);
+          else notificationFrames = null;
         }
         if (frame.type === "system") {
           continue; // init re-emit or status ping — state, not compaction outcome
@@ -3210,11 +3248,7 @@ export class ClaudeEngine implements SessionEngine {
         // agent keeps working after its parent turn's result. They must never
         // open a foreign turn — the next owner send would then wait for a
         // result the agent never produces.
-        this.trackNotification(frame, this.subagentTasks.knowsNotification(frame));
-        for (const event of this.subagentTasks.onFrame(frame)) this.emitDetached(event);
-        const task = this.nativeBackgroundTasks.onFrame(frame);
-        if (task) this.emitDetached(task);
-        for (const settled of this.nativeBackgroundTasks.settleOmitted(frame)) this.emitDetached(settled);
+        this.absorbDetachedTaskFrame(frame);
         return;
       }
       if (frame.type === "result") {

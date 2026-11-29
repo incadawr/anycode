@@ -22,7 +22,7 @@ import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { backgroundCardStatus } from "../claude-background-tasks.js";
-import type { ChildBadgeKind } from "../child-layout.js";
+import { childBadgeKind, type ChildBadgeKind } from "../child-layout.js";
 import {
   activityRowText,
   collapsedActivityPreview,
@@ -1751,6 +1751,22 @@ function renderAgentBody(
 }
 
 describe("AgentCardBody (SSR component render)", () => {
+  it("renders an owner-ended promoted agent as Unknown in the expanded counters, glyph and child badge", () => {
+    const subagent = mkSubagent({
+      engine: "claude",
+      claudeBackgroundStartedAt: 1,
+      turns: 1,
+      final: { status: "cancelled", durationMs: -1, claudeProvisional: "owner-ended" },
+    });
+    const block = mkAgentBlock({ status: "error", subagent });
+    const badge = childBadgeKind(subagent);
+    expect(badge).toBe("unknown");
+    const html = renderAgentBody(block, false, { badge, onOpen: undefined });
+    expect(html).toContain("Unknown · 1 turn");
+    expect(html).toContain("substatus-unknown");
+    expect(html).toContain('tool-call-child-badge-unknown">Unknown');
+  });
+
   it("a RUNNING agent card shows feed rows and the collapsed (2-line) prompt strip", () => {
     const block = mkAgentBlock({
       status: "running",

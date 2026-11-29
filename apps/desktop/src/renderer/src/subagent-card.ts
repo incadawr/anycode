@@ -211,11 +211,14 @@ function decodeFinal(raw: unknown, nativeInline: boolean): SubagentCardSnapshotV
   // as absent rather than rejecting the snapshot.
   const finalTurnFinishReason =
     typeof raw.finalTurnFinishReason === "string" && raw.finalTurnFinishReason === "length" ? "length" : undefined;
+  const claudeProvisional = nativeInline && raw.status === "cancelled" &&
+    (raw.claudeProvisional === "owner-ended" || raw.claudeProvisional === "snapshot-omitted") ? raw.claudeProvisional : undefined;
   return {
     status: raw.status as SubagentCardFinalStatus,
     durationMs: raw.durationMs,
     ...(responseModel !== undefined ? { responseModel } : {}),
     ...(finalTurnFinishReason !== undefined ? { finalTurnFinishReason } : {}),
+    ...(claudeProvisional !== undefined ? { claudeProvisional } : {}),
   };
 }
 
@@ -258,6 +261,8 @@ export function decodeSubagentCardSnapshot(
       kind: "subagent",
       version: 1,
       target,
+      ...(nativeInline && typeof value.claudeBackgroundStartedAt === "number" && Number.isFinite(value.claudeBackgroundStartedAt)
+        ? { claudeBackgroundStartedAt: value.claudeBackgroundStartedAt } : {}),
       identity,
       counters,
       activity,
@@ -292,6 +297,7 @@ export function projectSubagentCard(snapshot: SubagentCardSnapshotV1): SubagentS
     turns: snapshot.counters.turns,
     toolCalls: snapshot.counters.toolCalls,
     lastTool: snapshot.counters.lastTool,
+    ...(snapshot.claudeBackgroundStartedAt !== undefined ? { claudeBackgroundStartedAt: snapshot.claudeBackgroundStartedAt } : {}),
     activity: snapshot.activity.entries,
     activityDropped: snapshot.activity.dropped,
     final: snapshot.final,

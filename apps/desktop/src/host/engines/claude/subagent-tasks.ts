@@ -36,13 +36,19 @@ type SubagentEndStatus = Extract<AgentEvent, { type: "subagent_end" }>["status"]
 
 const TASK_SUBTYPES = new Set(["task_started", "task_progress", "task_updated", "task_notification", "background_tasks_changed"]);
 
-/** The CLI's terminal task status → the subagent_end vocabulary. Anything unrecognized is an honest error, never a success. */
-const NOTIFICATION_STATUS: Record<string, SubagentEndStatus> = {
-  completed: "completed",
-  failed: "error",
-  stopped: "cancelled",
-  killed: "cancelled",
-};
+/** Terminal notification statuses in the subagent_end vocabulary. */
+const NOTIFICATION_STATUS = new Map<string, SubagentEndStatus>([
+  ["completed", "completed"],
+  ["failed", "error"],
+  ["stopped", "cancelled"],
+  ["killed", "cancelled"],
+]);
+
+export interface RecoveredClaudeAgentCard {
+  toolCallId: string;
+  turns: number;
+  toolCalls: number;
+}
 
 interface TrackedTask {
   /** The call whose card shows this run: the Agent call, or the SendMessage call that resumed the agent. */
@@ -103,6 +109,8 @@ export function isClaudeSubagentFrame(frame: ClaudeStreamMessage): boolean {
 export class ClaudeSubagentTasks {
   /** Live agent tasks keyed by the CLI's `task_id`; removed when the task settles. */
   private readonly tasks = new Map<string, TrackedTask>();
+  private readonly recoveredCards = new Map<string, RecoveredClaudeAgentCard>();
+  private readonly recoveredSettlements = new Set<string>();
   /** Reopenable cards, bounded by the census entries that remember their runs. */
   private readonly retiredCards = new Map<string, TrackedTask>();
   /**
@@ -134,9 +142,32 @@ export class ClaudeSubagentTasks {
     private readonly onBackgroundAgents: (update: { count: number; abandoned: boolean; settledAt?: number }) => void = () => {},
   ) {}
 
+  restorePendingAgentCards(cards: readonly RecoveredClaudeAgentCard[]): void {
+    for (const card of cards) this.recoveredCards.set(card.toolCallId, card);
+  }
+
+  private recoveredRunKey(fields: Record<string, unknown>): string | undefined {
+    const task = text(fields.task_id);
+    const run = text(fields.run_id);
+    return task && run ? JSON.stringify([task, run]) : undefined;
+  }
+
+  isRecoveredDuplicate(frame: ClaudeStreamMessage): boolean {
+    const key = this.recoveredRunKey(frame as Record<string, unknown>);
+    return key !== undefined && this.recoveredSettlements.has(key);
+  }
+
+  private recoveredCard(fields: Record<string, unknown>): RecoveredClaudeAgentCard | undefined {
+    const call = text(fields.tool_use_id);
+    if (!call || this.recoveredRunKey(fields) === undefined || !NOTIFICATION_STATUS.has(text(fields.status) ?? "")) return undefined;
+    return this.recoveredCards.get(call);
+  }
+
   /** Check before translating: translation consumes a terminal task. */
   knowsNotification(frame: ClaudeStreamMessage): boolean {
-    return frame.type === "system" && frame.subtype === "task_notification" && this.taskFor(frame as Record<string, unknown>, true) !== undefined;
+    if (frame.type !== "system" || frame.subtype !== "task_notification") return false;
+    const fields = frame as Record<string, unknown>;
+    return this.taskFor(fields, true) !== undefined || this.recoveredCard(fields) !== undefined;
   }
 
   /**
@@ -321,6 +352,7 @@ export class ClaudeSubagentTasks {
     const toolCallId = text(fields.tool_use_id);
     const taskType = text(fields.task_type);
     if (taskId === undefined || toolCallId === undefined) return { events: [] };
+    this.recoveredCards.delete(toolCallId);
     if (taskType !== undefined && taskType !== "local_agent") return { events: [] };
     // A task_started for a task already running moves it to the new call; the
     // old card settles here, since no notification will ever name it again.
@@ -387,10 +419,20 @@ export class ClaudeSubagentTasks {
   }
 
   private onNotification(fields: Record<string, unknown>): { task?: TrackedTask; events: AgentEvent[] } {
+    const status = NOTIFICATION_STATUS.get(text(fields.status) ?? "");
+    if (status === undefined) return { events: [] };
     const found = this.taskFor(fields, true);
-    if (found === undefined) return { events: [] };
-    const { taskId, task } = found;
     const usage = record(fields.usage);
+    if (found === undefined) {
+      const card = this.recoveredCard(fields);
+      if (!card) return { events: [] };
+      this.recoveredCards.delete(card.toolCallId);
+      this.recoveredSettlements.add(this.recoveredRunKey(fields)!);
+      this.detach({ type: "subagent_end", toolCallId: card.toolCallId, status, turns: card.turns,
+        toolCalls: count(usage?.tool_uses) ?? card.toolCalls, durationMs: count(usage?.duration_ms) ?? -1 });
+      return { events: [] };
+    }
+    const { taskId, task } = found;
     this.retiredCards.delete(taskId);
     task.toolCalls = this.ownToolCalls(task, usage?.tool_uses);
     this.settle(taskId, task);
@@ -399,7 +441,7 @@ export class ClaudeSubagentTasks {
       // -1 is the existing "duration unknown" marker (the card hides the time).
       events: [this.endEvent(
         task,
-        NOTIFICATION_STATUS[text(fields.status) ?? ""] ?? "error",
+        status,
         task.resumedAt === undefined ? count(usage?.duration_ms) ?? -1 : Date.now() - task.resumedAt,
       )],
     };

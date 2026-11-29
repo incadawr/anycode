@@ -141,8 +141,13 @@ export type ToolStackStatus = "success" | "mixed";
 
 /** How many members failed, and how many have an outcome nobody knows. */
 function stackOutcomes(blocks: ToolCallBlock[]): { failed: number; unknown: number } {
-  const unknown = blocks.filter(isOutcomeLost).length;
-  return { failed: blocks.filter((block) => settledStatus(block) !== "success").length, unknown };
+  let failed = 0;
+  let unknown = 0;
+  for (const block of blocks) {
+    if (isOutcomeLost(block)) unknown++;
+    else if (settledStatus(block) !== "success") failed++;
+  }
+  return { failed, unknown };
 }
 
 export function aggregateStackStatus(blocks: ToolCallBlock[]): ToolStackStatus {

@@ -149,6 +149,12 @@ describe("agent census rules", () => {
     expect(countWorkingBackgroundAgents(other)).toBe(0);
   });
 
+  it("counts an Agent through a per-event notification until its terminal notification", () => {
+    const census = fold(started("a"), system("task_notification", { task_id: "a", status: "event" }));
+    expect(countWorkingBackgroundAgents(census)).toBe(1);
+    expect(countWorkingBackgroundAgents(reduceAgentCensus(census, system("task_notification", { task_id: "a", status: "completed" })))).toBe(0);
+  });
+
   it("a foreground top-level agent moved to the background starts counting", () => {
     const foreground = fold(started("a", { is_backgrounded: false }));
     expect(countWorkingBackgroundAgents(foreground)).toBe(0);

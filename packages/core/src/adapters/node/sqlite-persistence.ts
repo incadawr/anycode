@@ -47,8 +47,10 @@ import {
   type CompactionRecord,
 } from "../../types/compaction.js";
 import type { HistoryItem } from "../../types/history.js";
+import type { AgentEvent } from "../../types/events.js";
 import type { PermissionMode } from "../../types/permissions.js";
 import { z } from "zod";
+import type { ToolResultPresentation } from "../../types/subagent-card.js";
 
 // ---------------------------------------------------------------------------
 // Schema v1 + migration runner
@@ -2711,6 +2713,60 @@ export class SqlitePersistenceAdapter implements PersistencePort, CheckpointStor
          AND json_extract(claude_transcript_items.data,'$.message.content[0].toolCallId')
              =json_extract(excluded.data,'$.message.content[0].toolCallId')`,
     ).run(sessionRef, item.turnOrdinal, item.positionInTurn, item.itemId, JSON.stringify(item.data), Date.now());
+  }
+
+  /** Enrich the Bash result in place, preserving the owner-side result. */
+  async recordClaudeBashOutcome(
+    sessionRef: string,
+    toolCallId: string,
+    launch: string,
+    outcome: NonNullable<ToolResultPresentation["claudeBashOutcome"]>,
+  ): Promise<boolean> {
+    const result = this.open().prepare(
+      `UPDATE claude_transcript_items
+       SET data=json_set(data, '$.message.content[0].presentation.claudeBashOutcome', json(?))
+       WHERE session_ref=? AND item_id=(
+         SELECT item_id FROM claude_transcript_items
+         WHERE session_ref=? AND json_extract(data,'$.message.role')='tool'
+           AND json_extract(data,'$.message.content[0].toolName')='Bash'
+           AND json_extract(data,'$.message.content[0].toolCallId')=?
+           AND json_extract(data,'$.message.content[0].presentation.claudeBashLaunch')=?
+         ORDER BY turn_ordinal DESC, position_in_turn DESC LIMIT 1)`,
+    ).run(JSON.stringify(outcome), sessionRef, sessionRef, toolCallId, launch);
+    return Number(result.changes) > 0;
+  }
+
+  /** Settle a previously persisted provisional inline Claude card after reconnect. */
+  async recordClaudeSubagentEnd(sessionRef: string, end: Extract<AgentEvent, { type: "subagent_end" }>): Promise<void> {
+    if (end.claudeProvisional) return;
+    const row = this.open().prepare(
+      `SELECT * FROM claude_transcript_items
+       WHERE session_ref=? AND json_extract(data,'$.message.role')='tool'
+         AND json_extract(data,'$.message.content[0].toolName') IN ('Agent', 'Task', 'SendMessage')
+         AND json_extract(data,'$.message.content[0].toolCallId')=?
+       ORDER BY turn_ordinal DESC, position_in_turn DESC LIMIT 1`,
+    ).get(sessionRef, end.toolCallId) as ClaudeTranscriptItemRow | undefined;
+    if (!row) return;
+    const item = rowToClaudeTranscriptItem(row);
+    const { message } = item.data as HistoryItem;
+    const part = message.role === "tool" ? message.content[0] : undefined;
+    const snapshot = part?.presentation?.subagent;
+    if (!part || !snapshot || !part.presentation?.subagentOutcomePending ||
+        snapshot.target?.kind !== "inline" || snapshot.identity?.engine !== "claude" ||
+        snapshot.final?.status !== "cancelled" || !snapshot.counters || !snapshot.activity) return;
+    const { subagentOutcomePending: _pending, ...presentation } = part.presentation;
+    part.presentation = {
+      ...presentation,
+      subagent: {
+        ...snapshot,
+        counters: { ...snapshot.counters, turns: end.turns, toolCalls: end.toolCalls ?? snapshot.counters.toolCalls },
+        activity: { ...snapshot.activity, dropped: snapshot.activity.dropped + (end.activitySuppressed ?? 0) },
+        final: { status: end.status, durationMs: end.durationMs,
+          ...(end.responseModel !== undefined ? { responseModel: end.responseModel } : {}),
+          ...(end.finalTurnFinishReason !== undefined ? { finalTurnFinishReason: end.finalTurnFinishReason } : {}) },
+      },
+    };
+    await this.recordClaudeTranscriptItem(sessionRef, item);
   }
 
   /** Ordered for direct consumption by `history-projection.ts`: (turnOrdinal, then positionInTurn). */

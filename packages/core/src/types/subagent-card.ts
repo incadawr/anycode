@@ -32,6 +32,8 @@ export interface SubagentCardSnapshotV1 {
   kind: "subagent";
   version: 1;
   target: SubagentCardTarget;
+  /** When a Claude CLI task that ran in the background was started. */
+  claudeBackgroundStartedAt?: number;
   identity: {
     agentType: string;
     description: string;
@@ -63,6 +65,8 @@ export interface SubagentCardSnapshotV1 {
   final: {
     status: SubagentCardFinalStatus;
     durationMs: number;
+    /** A Claude CLI task can still report its real outcome after this provisional end. */
+    claudeProvisional?: "owner-ended" | "snapshot-omitted";
     /**
      * Provider-reported model id observed on the child's port (raw wire
      * claim, not SDK-derived echo). Absent on legacy snapshots, engine
@@ -121,6 +125,10 @@ export interface ToolResultPresentation {
   subagent?: SubagentCardSnapshotV1;
   /** Native agent launch recorded before its terminal event. */
   subagentOutcomePending?: true;
+  /** Native task launch that owns this Bash tool result. */
+  claudeBashLaunch?: string;
+  /** Last observed outcome of a Claude CLI Bash task that ran in the background. */
+  claudeBashOutcome?: { status: "completed" | "failed" | "stopped" | "unknown"; summary?: string };
   /**
    * GitHub #17 slice D: this Agent call DISPATCHED a child that
    * keeps running in the background — an admission/handoff, not a finished

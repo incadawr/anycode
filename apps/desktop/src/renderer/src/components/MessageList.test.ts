@@ -674,6 +674,15 @@ describe("a stacked call whose agent did not complete", () => {
     expect(aggregateStackStatus(stack)).toBe("success");
     expect(stackBadgeText(stack)).toBe("Success");
   });
+
+  it("counts a recovered owner-ended promotion as unknown in the stack", () => {
+    const lost = agent({ status: "cancelled", durationMs: -1, claudeProvisional: "owner-ended" });
+    lost.status = "error";
+    lost.subagent!.claudeBackgroundStartedAt = 1;
+    const stack = [mkToolCall(), lost];
+    expect(stackBadgeText(stack)).toBe("1 unknown");
+    expect(stackStatusClass(stack)).toBe("tool-call-status-unknown");
+  });
 });
 
 describe("stackStatusClass", () => {

@@ -41,7 +41,7 @@ import { useStore } from "zustand";
 import { focusExistingPreview } from "../dock/dock-store.js";
 import { isPreviewableDocPath } from "../../../shared/previewable.js";
 import { useTabsStore } from "../tabs-store.js";
-import { childBadgeKind, childLayoutStore, isBackgroundAgent, isOutcomeLost, settledStatus, type ChildBadgeKind } from "../child-layout.js";
+import { childBadgeKind, childLayoutStore, isBackgroundAgent, isOutcomeLost, isSubagentOutcomeLost, settledStatus, type ChildBadgeKind } from "../child-layout.js";
 import { childRelationStore, hasOpenableChild, sameChildPredicate, type ChildRelation } from "../child-sessions.js";
 import { Button } from "../ui/index.js";
 import { backgroundCardStatus, type ClaudeBackgroundTask } from "../claude-background-tasks.js";
@@ -133,6 +133,7 @@ const CHILD_BADGE_LABELS: Record<ChildBadgeKind, string> = {
   error: "Error",
   done: "Done",
   cancelled: "Cancelled",
+  unknown: "Unknown",
 };
 
 /**
@@ -239,7 +240,7 @@ export function formatSubagentCounters(subagent: SubagentSubStatus): string {
     const turnSegment = subagent.engine === "codex" ? "" : `turn ${subagent.turns} · `;
     return `${prefix}${turnSegment}${toolCalls}${lastTool}`;
   }
-  const label = subagent.final.claudeProvisional === "snapshot-omitted" ? "Unknown"
+  const label = isSubagentOutcomeLost(subagent) ? "Unknown"
     : subagent.final.finalTurnFinishReason === "length" ? "Truncated (output limit)"
     : SUBAGENT_FINAL_LABELS[subagent.final.status];
   // A negative duration = a detached child that ended before this renderer saw
@@ -439,7 +440,8 @@ export type SubStatusKind =
   | "cancelled"
   | "error"
   | "skipped"
-  | "failed";
+  | "failed"
+  | "unknown";
 
 /** null → "running"; otherwise the wire status verbatim — EXCEPT a subagent
  * final whose turn was cut by the model's output-token ceiling
@@ -789,6 +791,7 @@ const SUBSTATUS_WORD: Record<SubStatusKind, string> = {
   error: "Error",
   skipped: "Skipped",
   failed: "Failed",
+  unknown: "Unknown",
 };
 
 /** Shared status glyph cell: one shape per outcome, color supplied by the
@@ -810,7 +813,7 @@ function StatusGlyph({ kind }: { kind: SubStatusKind }) {
         <Check />
       ) : kind === "max_turns" ? (
         <Warning />
-      ) : kind === "skipped" ? (
+      ) : kind === "skipped" || kind === "unknown" ? (
         <Minus />
       ) : (
         <X />
@@ -1482,7 +1485,7 @@ function SubagentStatus({
   parentModel?: string | null | undefined;
   parentEngine?: string | undefined;
 }) {
-  const kind = substatusKind(subagent.final);
+  const kind = isSubagentOutcomeLost(subagent) ? "unknown" : substatusKind(subagent.final);
   const responseModelNote = subagentResponseModelNote(subagent);
   const identity = resolveSubagentIdentity(subagent.model, subagent.engine, parentModel, parentEngine);
   return (
@@ -2220,7 +2223,7 @@ export function ToolCallHeaderRow({
   expanded: boolean;
   bodyId: string;
   /** The Claude background task this call launched: its state replaces the launch's immediate "Success". */
-  backgroundTask?: ClaudeBackgroundTask | undefined;
+  backgroundTask?: Pick<ClaudeBackgroundTask, "status" | "summary"> | undefined;
   onToggleExpanded: () => void;
   /** The Claude subagent "Open" transcript control, mounted by ToolCallCard for Claude-engine Agent cards only. */
   transcriptAction?: ReactNode;
@@ -2475,8 +2478,8 @@ function StandardToolCallCard({ block, enter = false, replChild }: ToolCallCardP
       ? { model: undefined, engine: undefined }
       : { model: inheritedParentModel, engine: liveParentIdentity.engine };
   const previewAction = useArtifactPreviewAction(previewablePathOf(block.toolName, block.input));
-  const linkedTask = useLinkedBackgroundTask(block.toolCallId);
-  const backgroundTask = block.status === "success" || cardShowsRunning(block, linkedTask) ? linkedTask : undefined;
+  const linkedBackgroundTask = useLinkedBackgroundTask(block.toolCallId);
+  const backgroundTask = block.claudeBashOutcome ?? linkedBackgroundTask;
   const cardTone = backgroundTask !== undefined ? backgroundCardStatus(backgroundTask).tone : statusTone(block);
 
   const isDiffable = block.toolName === "Write" || block.toolName === "Edit";

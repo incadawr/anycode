@@ -8023,6 +8023,40 @@ describe("Session — manual compaction wire", () => {
   });
 
 
+  it("drains an autonomous Claude answer queued during manual compaction", async () => {
+    const { engine } = createGatedStubEngine([], Promise.resolve());
+    const cancel = vi.fn();
+    const native = {
+      cancel,
+      async *[Symbol.asyncIterator](): AsyncIterableIterator<AgentEvent> {
+        yield { type: "turn_start", turn: 1 };
+        yield { type: "text_start", id: "native" };
+        yield { type: "text_delta", id: "native", text: "autonomous answer" };
+        yield { type: "text_end", id: "native" };
+        yield { type: "loop_end", reason: "completed", turns: 1 };
+      },
+    };
+    engine.recordNativeTurn = stream => stream;
+    engine.compactNow = async function* () {
+      yield { type: "compaction_start", trigger: "manual" };
+      h.session.acceptClaudeNativeTurn(engine, native);
+      expect(h.session["pendingClaudeTurns"]).toHaveLength(1);
+      yield { type: "compaction_end", ok: true, preTokens: 1000, durationMs: 5 };
+    };
+    const h = createHarness({ steps: [], engine });
+    try {
+      h.send({ type: "ui_ready" });
+      await h.waitFor(isHostReady);
+      h.send({ type: "compact_request" });
+      const end = await h.waitFor(agentEventOf("compaction_end"));
+      const answer = await h.waitFor(agentEventOf("text_delta"));
+      expect(answer.event).toMatchObject({ text: "autonomous answer" });
+      expect(h.received.indexOf(answer)).toBeGreaterThan(h.received.indexOf(end));
+      await h.session["currentTurn"];
+      expect(cancel).not.toHaveBeenCalled();
+    } finally { h.close(); }
+  });
+
   it("forwards Codex compact events on the manual sentinel and releases busy after cancellation", async () => {
     const compactCalls: number[] = [];
     const engine: SessionEngine = {
@@ -10410,6 +10444,132 @@ it("keeps the desktop model and effort when route resolution refuses a switch", 
 });
 
 describe("detached subagent wire events", () => {
+  const claudeStart = {
+    type: "subagent_start", toolCallId: "nested", agentType: "Explore", description: "Read docs",
+    claudeBackground: { startedAt: 1 },
+  } as const;
+  const claudeEnd = { type: "subagent_end", toolCallId: "nested", status: "completed", turns: 1, durationMs: 12 } as const;
+
+  it("reconnects to the new detached run when it reuses a finished tool call ID", async () => {
+    const { engine } = createGatedStubEngine([], Promise.resolve());
+    const h = createHarness({ steps: [], engine });
+    const apply = (from: number) => {
+      const store = createDesktopStore();
+      for (const message of h.received.slice(from)) store.getState().applyHostMessage(message);
+      return store.getState().liveClaudeAgents;
+    };
+    try {
+      h.send({ type: "ui_ready" });
+      await h.waitFor(isHostReady);
+      h.session.emitDetachedSubagentEvent(claudeStart);
+      h.session.emitDetachedSubagentEvent(claudeEnd);
+      h.session.emitDetachedSubagentEvent({ ...claudeStart, claudeBackground: { startedAt: 20 } });
+      await h.flush();
+      expect(apply(0).has("nested")).toBe(true);
+      const beforeReplay = h.received.length;
+      h.send({ type: "ui_ready" });
+      await h.waitUntil(() => h.received.slice(beforeReplay).some(isHostReady));
+      await h.flush();
+      expect(apply(beforeReplay).has("nested")).toBe(true);
+    } finally { h.close(); }
+  });
+
+  it("replays the terminal after an idle start even if its start was repeated in-turn", async () => {
+    const { engine } = createGatedStubEngine([
+      claudeStart, claudeEnd, { type: "loop_end", reason: "completed", turns: 1 },
+    ], Promise.resolve());
+    const h = createHarness({ steps: [], engine });
+    try {
+      h.send({ type: "ui_ready" });
+      await h.waitFor(isHostReady);
+      h.session.emitDetachedSubagentEvent(claudeStart);
+      h.send({ type: "user_message", requestId: "owner", text: "keep working" });
+      await h.waitUntil(() => h.received.some(message => message.type === "agent_event" && message.event.type === "loop_end"));
+      await h.session["currentTurn"];
+      const beforeReplay = h.received.length;
+      h.send({ type: "ui_ready" });
+      await h.waitUntil(() => h.received.slice(beforeReplay).some(isHostReady));
+      await h.flush();
+      const store = createDesktopStore();
+      for (const message of h.received.slice(beforeReplay)) store.getState().applyHostMessage(message);
+      expect(store.getState().liveClaudeAgents.has("nested")).toBe(false);
+    } finally { h.close(); }
+  });
+
+  it.each(["in-turn", "ring-only"])("replays an idle Agent's %s terminal before a new journaled call reuses its ID", async (terminal) => {
+    const { engine } = createGatedStubEngine([...(terminal === "in-turn" ? [claudeEnd] : []), { type: "loop_end", reason: "completed", turns: 1 }], Promise.resolve());
+    const original = engine.runTurn.bind(engine);
+    engine.runTurn = async function* (input, options) {
+      if (input === "first") yield* original(input, options);
+      else {
+        yield { type: "tool_call", toolCall: { id: "nested", name: "Agent", input: {} } };
+        yield { ...claudeStart, claudeBackground: { startedAt: 20 } };
+        yield { type: "tool_result", outcome: { toolCallId: "nested", toolName: "Agent", status: "success", modelText: "started", durationMs: 1 } };
+        yield { type: "loop_end", reason: "completed", turns: 1 };
+      }
+    };
+    const h = createHarness({ steps: [], engine });
+    const apply = (from: number) => {
+      const store = createDesktopStore();
+      for (const message of h.received.slice(from)) store.getState().applyHostMessage(message);
+      return store.getState().transcript.find(block => block.kind === "tool_call" && block.toolCallId === "nested");
+    };
+    try {
+      h.send({ type: "ui_ready" });
+      await h.waitFor(isHostReady);
+      h.session.emitDetachedSubagentEvent(claudeStart);
+      if (terminal === "ring-only") h.session.emitDetachedSubagentEvent(claudeEnd);
+      for (const [i, input] of ["first", "second"].entries()) {
+        h.send({ type: "user_message", requestId: input, text: input });
+        await h.waitUntil(() => h.received.filter(message => message.type === "agent_event" && message.event.type === "loop_end").length === i + 1);
+        await h.session["currentTurn"];
+      }
+      expect(h.outbound.ringView().filter(message => message.type === "agent_event" &&
+        message.turnId === "detached-subagent" &&
+        (message.event.type === "subagent_start" || message.event.type === "subagent_end") &&
+        message.event.toolCallId === "nested")).toEqual([]);
+      expect(apply(0)).toMatchObject({ subagent: { final: null, claudeBackgroundStartedAt: 20 } });
+      const beforeReplay = h.received.length;
+      h.send({ type: "ui_ready" });
+      await h.waitUntil(() => h.received.slice(beforeReplay).some(isHostReady));
+      await h.flush();
+      expect(apply(beforeReplay)).toMatchObject({ subagent: { final: null, claudeBackgroundStartedAt: 20 } });
+    } finally { h.close(); }
+  });
+
+  it("replays a Bash completion after the host's linked task cache evicts it", async () => {
+    const toolCallId = "bash-call";
+    const { engine } = createGatedStubEngine([
+      { type: "tool_call", toolCall: { id: toolCallId, name: "Bash", input: { command: "work" } } },
+      { type: "tool_result", outcome: { toolCallId, toolName: "Bash", status: "error", modelText: "Owner stopped", durationMs: 1 } },
+      { type: "loop_end", reason: "cancelled", turns: 1 },
+    ], Promise.resolve());
+    const h = createHarness({ steps: [], engine });
+    const task = {
+      type: "claude_background_task", kind: "bash", toolCallId, taskId: "bash",
+      description: "work", startedAt: 1, status: "completed", summary: "done (exit code 0)",
+    } as const;
+    try {
+      h.send({ type: "ui_ready" });
+      await h.waitFor(isHostReady);
+      h.send({ type: "user_message", requestId: "owner", text: "run it" });
+      await h.waitUntil(() => h.received.some(message => message.type === "agent_event" && message.event.type === "loop_end"));
+      await h.session["currentTurn"];
+      h.session.emitDetachedSubagentEvent(task);
+      for (let i = 0; i < 100; i++) h.session.emitDetachedSubagentEvent({ ...task, taskId: `new-${i}`, toolCallId: `call-${i}` });
+      await h.flush();
+      const beforeReplay = h.received.length;
+      h.send({ type: "ui_ready" });
+      await h.waitUntil(() => h.received.slice(beforeReplay).some(isHostReady));
+      await h.flush();
+      const store = createDesktopStore();
+      for (const message of h.received.slice(beforeReplay)) store.getState().applyHostMessage(message);
+      expect(store.getState().claudeTaskByToolCall[toolCallId]).toBeUndefined();
+      expect(store.getState().transcript.find(block => block.kind === "tool_call" && block.toolCallId === toolCallId))
+        .toMatchObject({ claudeBashOutcome: { status: "completed", summary: "done (exit code 0)" } });
+    } finally { h.close(); }
+  });
+
   it("restores a journal handoff terminal after cache eviction and replay overflow", async () => {
     const h = createHarness({ steps: [] });
     try {

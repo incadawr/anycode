@@ -69,9 +69,33 @@ export class PresentationJournal {
     }
   }
 
+  /** Keep a Bash outcome with its call after the live task cache ages it out. */
+  recordDetachedClaudeBash(event: Extract<WireAgentEvent, { type: "claude_background_task" }>): void {
+    if (event.kind !== "bash" || event.foreground || event.status === "running") return;
+    const turns = this.turns.slice().reverse();
+    for (const turn of turns) {
+      const terminal = turn.events.findLast(({ event: previous }) =>
+        previous.type === "claude_background_task" && previous.toolCallId === event.toolCallId &&
+        !previous.foreground && previous.status !== "running");
+      if (terminal) {
+        terminal.event = { ...event };
+        return;
+      }
+    }
+    for (const turn of turns) {
+      const call = turn.events.find(({ event: call }) =>
+        call.type === "tool_call" && call.toolCall.id === event.toolCallId && call.toolCall.name === "Bash");
+      if (!call) continue;
+      const footer = turn.events.findIndex(entry => entry.event.type === "loop_end");
+      turn.events.splice(footer < 0 ? turn.events.length : footer, 0, { ...call, event: { ...event } });
+      this.trimEvents(turn);
+      return;
+    }
+  }
+
   /** Fold detached Claude card events into their launch turn in arrival order, before its footer. */
   recordDetachedClaudeCard(event: Extract<WireAgentEvent, { type: "subagent_start" | "subagent_progress" | "subagent_activity" | "subagent_end" }>): boolean {
-    for (const turn of this.turns) {
+    for (const turn of this.turns.slice().reverse()) {
       const start = turn.events.find(entry => entry.event.type === "subagent_start" && entry.event.toolCallId === event.toolCallId);
       if (!start) continue;
       // Progress is cumulative: keep only the latest one per card so a long

@@ -3,12 +3,15 @@ import type { ClaudeStreamMessage } from "./protocol.js";
 
 type Task = Extract<AgentEvent, { type: "claude_background_task" }>;
 type TaskIdentity = { toolCallId?: string; runId?: string };
+type TerminalReport = { status: string; summary?: string };
 type Run = TaskIdentity & {
   foreground?: true;
   parentTaskId?: string;
   terminal?: true;
-  notified?: true;
+  notified?: TerminalReport;
   retiredCommand?: Pick<Task, "kind" | "startedAt">;
+  awaitingBash?: Task;
+  commandStartedAt?: number;
 };
 
 const MAX_RECENT_SETTLEMENTS = 100;
@@ -21,9 +24,13 @@ function terminalStatus(value: unknown): "completed" | "failed" | "stopped" | un
 /** Tracks explicit native task lifecycle frames. Unknown task types are ignored. */
 export class ClaudeNativeBackgroundTasks {
   private readonly running = new Map<string, Task>();
-  /** Latest run per task ID and earlier runs that still need notification correlation. */
   private readonly current = new Map<string, Run>();
-  private readonly previous = new Map<string, Run[]>();
+  /** Earlier runs awaiting a terminal notification have no eviction deadline. */
+  private readonly outstanding = new Map<string, Run[]>();
+  // Keep only the correlation keys from superseded, classified runs. Evicting
+  // one could let its duplicate claim a newer run with no run_id.
+  private readonly classifiedRuns = new Set<string>();
+  private readonly classifiedReports = new Map<string, Set<string>>();
   /** Only recently settled commands need a payload for enrichment or late backgrounding. */
   private readonly recent = new Map<Run, Task>();
   /** Live foreground tools, including Agent. Their own notifications start no autonomous turn. */
@@ -35,9 +42,18 @@ export class ClaudeNativeBackgroundTasks {
       && (identity.toolCallId === undefined || typeof f.tool_use_id !== "string" || f.tool_use_id === identity.toolCallId);
   }
 
+  private learnIdentity(run: Run, frame: Record<string, unknown>): void {
+    if (run.runId === undefined && typeof frame.run_id === "string" && frame.run_id) run.runId = frame.run_id;
+    if (run.toolCallId === undefined && typeof frame.tool_use_id === "string" && frame.tool_use_id) run.toolCallId = frame.tool_use_id;
+  }
+
   private rememberSettlement(task: Task, run: Run): void {
     this.running.delete(task.taskId);
     this.foreground.delete(task.taskId);
+    if (task.kind === "bash" && !task.foreground) {
+      run.awaitingBash = task;
+      return;
+    }
     this.recent.delete(run);
     this.recent.set(run, task);
     if (this.recent.size > MAX_RECENT_SETTLEMENTS) this.recent.delete(this.recent.keys().next().value!);
@@ -76,14 +92,51 @@ export class ClaudeNativeBackgroundTasks {
     return running;
   }
 
-  private notificationRun(frame: Record<string, unknown>): Run | undefined {
+  private matchRun(frame: Record<string, unknown>): Run | "ambiguous" | undefined {
     if (typeof frame.task_id !== "string") return undefined;
     const current = this.current.get(frame.task_id);
-    const matchesCurrent = current && this.matches(current, frame) ? current : undefined;
-    const named = (run: Run) => (run.runId !== undefined && run.runId === frame.run_id)
-      || (run.toolCallId !== undefined && run.toolCallId === frame.tool_use_id);
-    if (matchesCurrent && named(matchesCurrent)) return matchesCurrent;
-    return this.previous.get(frame.task_id)?.find(run => named(run) && this.matches(run, frame)) ?? matchesCurrent;
+    const candidates = [current, ...(this.outstanding.get(frame.task_id) ?? [])]
+      .filter((run): run is Run => run !== undefined && this.matches(run, frame));
+    return candidates.find(run => run.runId !== undefined && run.runId === frame.run_id)
+      ?? (candidates.length > 1 ? "ambiguous" : candidates[0]);
+  }
+
+  private notificationRun(fields: Record<string, unknown>): Run | undefined {
+    if (typeof fields.task_id !== "string" || this.wasClassified(fields.task_id, fields)) return undefined;
+    const run = this.matchRun(fields);
+    return run === "ambiguous" ? undefined : run;
+  }
+
+  isAmbiguousNotification(frame: ClaudeStreamMessage): boolean {
+    return frame.type === "system" && frame.subtype === "task_notification" &&
+      this.matchRun(frame as Record<string, unknown>) === "ambiguous";
+  }
+
+  isSupersededNotification(frame: ClaudeStreamMessage): boolean {
+    if (frame.type !== "system" || frame.subtype !== "task_notification") return false;
+    const fields = frame as Record<string, unknown>;
+    const run = this.notificationRun(fields);
+    return run !== undefined && typeof fields.task_id === "string" && run !== this.current.get(fields.task_id);
+  }
+
+  private rememberClassified(id: string, run: Run): void {
+    if (run.runId !== undefined) this.classifiedRuns.add(JSON.stringify([id, run.runId]));
+    if (!run.notified) return;
+    let reports = this.classifiedReports.get(id);
+    if (!reports) this.classifiedReports.set(id, reports = new Set());
+    const { status, summary } = run.notified;
+    reports.add(JSON.stringify([run.toolCallId, status, summary]));
+    reports.add(JSON.stringify([undefined, status, summary]));
+  }
+
+  private wasClassified(id: string, fields: Record<string, unknown>): boolean {
+    if (typeof fields.run_id === "string" && fields.run_id) {
+      return this.classifiedRuns.has(JSON.stringify([id, fields.run_id]));
+    }
+    if (typeof fields.status !== "string" || !terminalStatus(fields.status)) return false;
+    const callId = typeof fields.tool_use_id === "string" ? fields.tool_use_id : undefined;
+    const summary = typeof fields.summary === "string" ? fields.summary : undefined;
+    return this.classifiedReports.get(id)?.has(JSON.stringify([callId, fields.status, summary])) === true;
   }
 
   /** A foreground task's notification settles its tool call without starting an autonomous turn. */
@@ -91,8 +144,10 @@ export class ClaudeNativeBackgroundTasks {
     if (frame.type !== "system" || frame.subtype !== "task_notification") return false;
     const run = this.notificationRun(frame as Record<string, unknown>);
     if (!run?.foreground) return false;
-    if (typeof frame.task_id === "string" && this.current.get(frame.task_id) === run) this.foreground.delete(frame.task_id);
-    delete run.foreground;
+    if (terminalStatus((frame as Record<string, unknown>).status)) {
+      if (typeof frame.task_id === "string" && this.current.get(frame.task_id) === run) this.foreground.delete(frame.task_id);
+      delete run.foreground;
+    }
     return true;
   }
 
@@ -100,6 +155,7 @@ export class ClaudeNativeBackgroundTasks {
   abandonAll(): Task[] {
     for (const id of this.foreground) delete this.current.get(id)!.foreground;
     this.foreground.clear();
+    this.outstanding.clear();
     const changed: Task[] = [];
     for (const [id, task] of this.running) {
       const unknown: Task = { ...task, status: "unknown", abandoned: true, summary: "Claude connection ended; task status is unknown." };
@@ -116,11 +172,10 @@ export class ClaudeNativeBackgroundTasks {
    * An absent monitor is left alone: the captures only show the snapshot listing commands and agents.
    */
   settleOmitted(frame: ClaudeStreamMessage): Task[] {
-    if (frame.type !== "system" || frame.subtype !== "background_tasks_changed") return [];
+    if (frame.type !== "system" || frame.subtype !== "background_tasks_changed" || !Array.isArray(frame.tasks)) return [];
     const listed = new Set<string>();
     const changed: Task[] = [];
-    const items = (frame as Record<string, unknown>).tasks;
-    for (const item of Array.isArray(items) ? items : []) {
+    for (const item of frame.tasks) {
       if (!item || typeof item !== "object") continue;
       const fields = item as Record<string, unknown>;
       const id = fields.task_id;
@@ -142,8 +197,18 @@ export class ClaudeNativeBackgroundTasks {
   }
 
   knowsNotification(frame: ClaudeStreamMessage): boolean {
-    return frame.type === "system" && frame.subtype === "task_notification"
-      && this.notificationRun(frame as Record<string, unknown>) !== undefined;
+    if (frame.type !== "system" || frame.subtype !== "task_notification") return false;
+    const fields = frame as Record<string, unknown>;
+    const run = this.notificationRun(fields);
+    return run !== undefined && !run.notified && (!run.terminal || terminalStatus(fields.status) !== undefined);
+  }
+
+  isDuplicateNotification(frame: ClaudeStreamMessage): boolean {
+    if (frame.type !== "system" || frame.subtype !== "task_notification" || typeof frame.task_id !== "string") return false;
+    const fields = frame as Record<string, unknown>;
+    const run = this.notificationRun(fields);
+    return this.wasClassified(frame.task_id, fields) || run?.notified !== undefined ||
+      (run?.terminal === true && terminalStatus(fields.status) === undefined);
   }
 
   onFrame(frame: ClaudeStreamMessage): Task | undefined {
@@ -156,9 +221,12 @@ export class ClaudeNativeBackgroundTasks {
       const toolCallId = typeof f.tool_use_id === "string" && f.tool_use_id ? f.tool_use_id : undefined;
       const parentTaskId = typeof f.parent_task_id === "string" ? f.parent_task_id : undefined;
       const previous = this.current.get(id);
-      if (previous && !previous.notified && !this.running.has(id) && !this.foreground.has(id)
-        && (previous.runId !== runId || previous.toolCallId !== toolCallId)) {
-        this.previous.set(id, [previous, ...(this.previous.get(id) ?? [])]);
+      if (runId !== undefined && (this.wasClassified(id, f) || (previous?.notified && previous.runId === runId))) return undefined;
+      if (previous?.notified) {
+        this.rememberClassified(id, previous);
+      } else if (previous && (previous.runId !== runId || previous.toolCallId !== toolCallId)) {
+        delete previous.awaitingBash;
+        this.outstanding.set(id, [previous, ...(this.outstanding.get(id) ?? [])]);
       }
       if (previous) {
         this.recent.delete(previous);
@@ -175,8 +243,11 @@ export class ClaudeNativeBackgroundTasks {
         this.current.set(id, { runId, toolCallId, ...(foreground ? { foreground: true, parentTaskId } : {}) });
       }
       if (!kind || !toolCallId) return undefined;
+      // The task ID and start time also identify the command's persisted launch.
+      const startedAt = Math.max(Date.now(), (previous?.commandStartedAt ?? -1) + 1);
+      this.current.get(id)!.commandStartedAt = startedAt;
       const task: Task = { type: "claude_background_task", taskId: id, toolCallId, kind,
-        description: typeof f.description === "string" ? f.description : "", startedAt: Date.now(), status: "running",
+        description: typeof f.description === "string" ? f.description : "", startedAt, status: "running",
         ...(foreground ? { foreground: true as const } : {}) };
       this.running.set(id, task);
       return task;
@@ -184,18 +255,22 @@ export class ClaudeNativeBackgroundTasks {
     const run = this.current.get(id);
     if (f.subtype === "task_notification") {
       const notified = this.notificationRun(f);
-      if (!notified) return undefined;
-      notified.notified = true;
+      const status = terminalStatus(f.status);
+      if (!notified || notified.notified || !status || typeof f.status !== "string") return undefined;
+      this.learnIdentity(notified, f);
+      notified.notified = { status: f.status, summary: typeof f.summary === "string" ? f.summary : undefined };
       delete notified.retiredCommand;
       if (notified !== run) {
-        const pending = this.previous.get(id)!.filter(candidate => candidate !== notified);
-        if (pending.length > 0) this.previous.set(id, pending);
-        else this.previous.delete(id);
+        const remaining = this.outstanding.get(id)?.filter(candidate => candidate !== notified) ?? [];
+        if (remaining.length > 0) this.outstanding.set(id, remaining);
+        else this.outstanding.delete(id);
+        this.rememberClassified(id, notified);
+        delete notified.awaitingBash;
         return undefined;
       }
-      const old = this.running.get(id) ?? this.recent.get(notified);
-      const status = terminalStatus(f.status);
-      if (!old || !status) return undefined;
+      const old = this.running.get(id) ?? notified.awaitingBash ?? this.recent.get(notified);
+      delete notified.awaitingBash;
+      if (!old) return undefined;
       const { abandoned: _abandoned, ...settling } = old;
       const task: Task = { ...settling, status,
         ...(typeof f.summary === "string" ? { summary: f.summary } : {}),
@@ -206,7 +281,9 @@ export class ClaudeNativeBackgroundTasks {
       this.recent.delete(notified);
       return task;
     }
-    if (!run || !this.matches(run, f)) return undefined;
+    if (!run || (f.subtype !== "task_updated" && f.subtype !== "task_progress") ||
+        this.wasClassified(id, f) || this.matchRun(f) !== run) return undefined;
+    this.learnIdentity(run, f);
     const current = this.running.get(id);
     if (f.subtype === "task_updated") {
       const patch = f.patch && typeof f.patch === "object" ? f.patch as Record<string, unknown> : undefined;

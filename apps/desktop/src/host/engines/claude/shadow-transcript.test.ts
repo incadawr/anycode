@@ -17,6 +17,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { SqlitePersistenceAdapter } from "@anycode/core";
 import type { AgentEvent, HistoryItem } from "@anycode/core";
+import { isOutcomeLost, settledStatus } from "../../../renderer/src/child-layout.js";
+import { createDesktopStore, projectHistoryToBlocks } from "../../../renderer/src/store.js";
 import type { RunTurnOptions, SessionEngine } from "../session-engine.js";
 import {
   ClaudeShadowTranscriptEngine,
@@ -261,10 +263,184 @@ describe("ClaudeShadowTranscriptEngine (cut §1.5 D1/D2)", () => {
       expect(result?.message).toMatchObject({ content: [{ presentation: { subagent: {
         final: { status: "completed" }, activity: { entries: [{ toolName: "Read", summary: "README.md" }] },
       } } }] });
+      const card = projectHistoryToBlocks(await shadow.readTranscript()).find(block => block.kind === "tool_call");
+      if (!card) throw new Error("Missing restored agent card");
+      expect(settledStatus(card)).toBe("success");
       expect(shadow["cards"].size).toBe(0);
     } finally {
       await store.close();
     }
+  });
+
+  it.each(["same host", "restarted host", "reattached host"] as const)("persists a late outcome after snapshot omission on the %s", async host => {
+    const toolCallId = "agent-call";
+    const start = { type: "subagent_start", toolCallId, agentType: "Explore", description: "Read docs" } as const;
+    const promotion = { ...start, claudeBackground: { startedAt: 1, revived: true as const } };
+    const end = { type: "subagent_end", toolCallId, status: "cancelled", turns: 1, toolCalls: 1, durationMs: -1 } as const;
+    const events: AgentEvent[] = [
+      { type: "tool_call", toolCall: { id: toolCallId, name: "Agent", input: {} } },
+      start, { ...end, claudeProvisional: "owner-ended" },
+      { type: "tool_result", outcome: { toolCallId, toolName: "Agent", status: "error", modelText: "Owner stopped", durationMs: 1 } },
+    ];
+    const store = new SqlitePersistenceAdapter(":memory:");
+    try {
+      const shadow = new ClaudeShadowTranscriptEngine(fakeEngine([events], { model: null, permissionMode: null }),
+        new SqliteClaudeShadowTranscript(store), "session", []);
+      await drain(shadow.runTurn("read", fakeOptions()));
+      await shadow.readTranscript();
+      shadow.observeSubagent(promotion);
+      shadow.observeSubagent({ ...end, claudeProvisional: "snapshot-omitted" });
+      const restored = async (from = shadow) => {
+        const card = projectHistoryToBlocks(await from.readTranscript()).find(block => block.kind === "tool_call");
+        if (!card) throw new Error("Missing restored agent card");
+        return card;
+      };
+      const omitted = await restored();
+      expect(omitted.subagent?.final?.claudeProvisional).toBe("snapshot-omitted");
+      expect(isOutcomeLost(omitted)).toBe(true);
+      const receiver = host === "same host" ? shadow : new ClaudeShadowTranscriptEngine(
+        fakeEngine([], { model: null, permissionMode: null }), new SqliteClaudeShadowTranscript(store), "session", await shadow.readTranscript(),
+      );
+      if (host === "reattached host") receiver.observeSubagent(start);
+      receiver.observeSubagent({ ...end, status: "completed" });
+      const completed = await restored(receiver);
+      expect(isOutcomeLost(completed)).toBe(false);
+      expect(settledStatus(completed)).toBe("success");
+    } finally {
+      await store.close();
+    }
+  });
+
+  it.each(["explicit", "legacy"] as const)("revives the %s provisional card when only its history row was loaded", async format => {
+    const toolCallId = "agent-call";
+    const start = { type: "subagent_start", toolCallId, agentType: "Explore", description: "Read docs" } as const;
+    const events: AgentEvent[] = [
+      { type: "tool_call", toolCall: { id: toolCallId, name: "Agent", input: {} } },
+      start,
+      { type: "subagent_end", toolCallId, status: "cancelled", turns: 1, durationMs: -1, claudeProvisional: "owner-ended" },
+      { type: "tool_result", outcome: { toolCallId, toolName: "Agent", status: "error", modelText: "Owner stopped", durationMs: 1 } },
+    ];
+    const store = new SqlitePersistenceAdapter(":memory:");
+    try {
+      const shadow = new ClaudeShadowTranscriptEngine(fakeEngine([events], { model: null, permissionMode: null }),
+        new SqliteClaudeShadowTranscript(store), "session", []);
+      await drain(shadow.runTurn("read", fakeOptions()));
+      const items = await shadow.readTranscript();
+      if (format === "legacy") {
+        const result = items.find(item => item.message.role === "tool")?.message;
+        if (result?.role !== "tool") throw new Error("Missing owner result");
+        const presentation = result.content[0]?.presentation;
+        expect(presentation?.subagentOutcomePending).toBe(true);
+        if (presentation?.subagent) delete presentation.subagent.final.claudeProvisional;
+      }
+      const renderer = createDesktopStore();
+      renderer.setState({ transcript: projectHistoryToBlocks(items) });
+      renderer.getState().applyHostMessage({ type: "agent_event", turnId: "detached-subagent",
+        event: { ...start, claudeBackground: { startedAt: 1, revived: true } } });
+      expect(renderer.getState().transcript.find(block => block.kind === "tool_call"))
+        .toMatchObject({ subagent: { final: null, claudeBackgroundStartedAt: 1 } });
+      expect(renderer.getState().liveSubagents.has(toolCallId)).toBe(true);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it.each(["before", "after"] as const)("restores a still-running promotion as Unknown when it arrives %s the owner result is written", async timing => {
+    const toolCallId = "agent-call";
+    const start = { type: "subagent_start", toolCallId, agentType: "Explore", description: "Read docs" } as const;
+    const promotion = { ...start, claudeBackground: { startedAt: 1, revived: true } } as const;
+    const end = { type: "subagent_end", toolCallId, status: "cancelled", turns: 1, durationMs: -1, claudeProvisional: "owner-ended" } as const;
+    const events: AgentEvent[] = [
+      { type: "tool_call", toolCall: { id: toolCallId, name: "Agent", input: {} } },
+      start, end, ...(timing === "before" ? [promotion] : []),
+      { type: "tool_result", outcome: { toolCallId, toolName: "Agent", status: "error", modelText: "Owner stopped", durationMs: 1 } },
+    ];
+    const store = new SqlitePersistenceAdapter(":memory:");
+    const sink = new SqliteClaudeShadowTranscript(store);
+    try {
+      const shadow = new ClaudeShadowTranscriptEngine(fakeEngine([events], { model: null, permissionMode: null }), sink, "session", []);
+      await drain(shadow.runTurn("read", fakeOptions()));
+      if (timing === "after") {
+        await shadow.readTranscript();
+        shadow.observeSubagent(promotion);
+      }
+      await sink.flushChecked();
+      const reopened = new ClaudeShadowTranscriptEngine(fakeEngine([], { model: null, permissionMode: null }),
+        new SqliteClaudeShadowTranscript(store), "session", []);
+      const card = projectHistoryToBlocks(await reopened.readTranscript()).find(block => block.kind === "tool_call");
+      expect(card?.subagent?.claudeBackgroundStartedAt).toBe(1);
+      expect(card && isOutcomeLost(card)).toBe(true);
+      const renderer = createDesktopStore();
+      if (card) renderer.setState({ transcript: [card] });
+      renderer.getState().applyHostMessage({ type: "agent_event", turnId: "detached-subagent", event: promotion });
+      expect(renderer.getState().transcript[0]).toMatchObject({ subagent: { final: null } });
+    } finally {
+      await store.close();
+    }
+  });
+
+  it.each(["before", "after", "ahead of the buffered call and before"] as const)("persists a Bash completion received %s the owner result is written", async timing => {
+    const toolCallId = "bash-call";
+    const completed = { type: "claude_background_task", taskId: "bash", toolCallId, kind: "bash", description: "work",
+      startedAt: 1, status: "completed", summary: "done (exit code 0)" } as const;
+    const events: AgentEvent[] = [
+      { type: "tool_call", toolCall: { id: toolCallId, name: "Bash", input: { command: "work" } } },
+      { ...completed, status: "running", foreground: true },
+      { ...completed, status: "running" },
+      ...(timing === "before" ? [completed] : []),
+      { type: "tool_result", outcome: { toolCallId, toolName: "Bash", status: "error", modelText: "Owner stopped", durationMs: 1 } },
+    ];
+    const store = new SqlitePersistenceAdapter(":memory:");
+    const sink = new SqliteClaudeShadowTranscript(store);
+    try {
+      const shadow = new ClaudeShadowTranscriptEngine(fakeEngine([events], { model: null, permissionMode: null }), sink, "session", []);
+      if (timing === "ahead of the buffered call and before") {
+        shadow.observeEvent(completed);
+        expect(await shadow.readTranscript()).toEqual([]);
+      }
+      await drain(shadow.runTurn("work", fakeOptions()));
+      if (timing === "after") {
+        await shadow.readTranscript();
+        shadow.observeEvent(completed);
+      }
+      await sink.flushChecked();
+      const reopened = new ClaudeShadowTranscriptEngine(fakeEngine([], { model: null, permissionMode: null }),
+        new SqliteClaudeShadowTranscript(store), "session", []);
+      const items = await reopened.readTranscript();
+      expect(items.filter(item => item.message.role === "tool")).toMatchObject([{
+        message: { content: [{ status: "error", text: "Owner stopped",
+          presentation: { claudeBashOutcome: { status: "completed", summary: "done (exit code 0)" } } }] },
+      }]);
+      const card = projectHistoryToBlocks(items).find(block => block.kind === "tool_call");
+      expect(card && settledStatus(card)).toBe("success");
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("leaves an older Bash result untouched when a reused call finishes before its row", async () => {
+    const toolCallId = "reused";
+    const old = { type: "claude_background_task", taskId: "a", toolCallId, kind: "bash", description: "first",
+      startedAt: 10, status: "failed", summary: "old failure" } as const;
+    const fresh = { ...old, taskId: "b", status: "completed", summary: "new success" } as const;
+    const call = (task: typeof old | typeof fresh, settled?: AgentEvent): AgentEvent[] => [
+      { type: "tool_call", toolCall: { id: toolCallId, name: "Bash", input: { command: task.taskId } } },
+      { ...task, status: "running" },
+      ...(settled ? [settled] : []),
+      { type: "tool_result", outcome: { toolCallId, toolName: "Bash", status: "error", modelText: task.taskId, durationMs: 1 } },
+    ];
+    const db = new SqlitePersistenceAdapter(":memory:");
+    const sink = new SqliteClaudeShadowTranscript(db);
+    try {
+      const shadow = new ClaudeShadowTranscriptEngine(fakeEngine([call(old, old), call(fresh)], { model: null, permissionMode: null }), sink, "session", []);
+      await drain(shadow.runTurn("first", fakeOptions()));
+      shadow.observeEvent(fresh);
+      const outcomes = async () => (await shadow.readTranscript()).flatMap(({ message }) =>
+        message.role === "tool" ? message.content.map(part => part.presentation?.claudeBashOutcome) : []);
+      expect(await outcomes()).toEqual([{ status: "failed", summary: "old failure" }]);
+      await drain(shadow.runTurn("second", fakeOptions()));
+      expect(await outcomes()).toEqual([{ status: "failed", summary: "old failure" }, { status: "completed", summary: "new success" }]);
+    } finally { await db.close(); }
   });
 
   it("forwards every event unchanged and records the projected turn fire-and-forget", async () => {

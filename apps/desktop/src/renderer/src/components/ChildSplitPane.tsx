@@ -50,6 +50,7 @@ const BADGE_GLYPH: Record<ChildBadgeKind, string> = {
   error: "✕",
   done: "✓",
   cancelled: "■",
+  unknown: "?",
 };
 
 const BADGE_LABEL: Record<ChildBadgeKind, string> = {
@@ -58,6 +59,7 @@ const BADGE_LABEL: Record<ChildBadgeKind, string> = {
   error: "Error",
   done: "Done",
   cancelled: "Cancelled",
+  unknown: "Unknown",
 };
 
 function ChildSplitBadge({ badge }: { badge: ChildBadgeKind }) {

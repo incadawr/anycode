@@ -210,7 +210,10 @@ export function retireOwnerForeground(census: AgentCensus): AgentCensus {
 
 function reduceCommand(census: AgentCensus, taskId: string, entry: AgentCensusCommand, fields: Record<string, unknown>): AgentCensus {
   if (!sameRun(entry, fields)) return census;
-  if (fields.subtype === "task_notification") return withoutEntry(census, taskId);
+  if (fields.subtype === "task_notification") {
+    const status = text(fields.status);
+    return status !== undefined && TERMINAL_STATUS.has(status) ? withoutEntry(census, taskId) : census;
+  }
   const patch = record(fields.patch);
   const status = text(patch?.status);
   if (status !== undefined && TERMINAL_STATUS.has(status)) return withoutEntry(census, taskId);
@@ -270,6 +273,7 @@ export function reduceAgentCensus(census: AgentCensus, frame: ClaudeStreamMessag
       return moves && running ? reviveOwnerRetiredChildren(next) : next;
     }
     case "task_notification": {
+      if (!TERMINAL_STATUS.has(text(fields.status) ?? "")) return census;
       const entry = taskId === undefined ? undefined : census.get(taskId);
       if (taskId === undefined || entry === undefined) return census;
       if (entry.kind === "command") return reduceCommand(census, taskId, entry, fields);

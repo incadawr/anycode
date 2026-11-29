@@ -44,7 +44,7 @@ export function outputFileFromResult(text: string | null | undefined): string | 
 export type BackgroundCardTone = "running" | "success" | "error" | "unknown";
 
 /** Card badge for a tool call that launched a background task. */
-export function backgroundCardStatus(task: ClaudeBackgroundTask): { label: string; tone: BackgroundCardTone } {
+export function backgroundCardStatus(task: Pick<ClaudeBackgroundTask, "status" | "summary">): { label: string; tone: BackgroundCardTone } {
   const code = backgroundExitCode(task.summary);
   const exit = code === undefined ? "" : ` (exit ${code})`;
   switch (task.status) {

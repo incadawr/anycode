@@ -150,13 +150,21 @@ describe("ClaudeSubagentTasks — edge cases", () => {
     ["failed", "error"],
     ["stopped", "cancelled"],
     ["killed", "cancelled"],
-    ["something_new", "error"],
   ] as const)("maps notification status %s to %s", (wire, status) => {
     const tasks = new ClaudeSubagentTasks();
     tasks.onFrame(system("task_started", { task_id: "a1", tool_use_id: "toolu_a", subagent_type: "Explore", description: "look", task_type: "local_agent" }));
     expect(tasks.onFrame(system("task_notification", { task_id: "a1", tool_use_id: "toolu_a", status: wire }))).toEqual([
       { type: "subagent_end", toolCallId: "toolu_a", status, turns: 0, toolCalls: 0, durationMs: -1 },
     ]);
+  });
+
+  it("keeps an Agent card open on a non-terminal report and accepts its real end", () => {
+    const tasks = new ClaudeSubagentTasks();
+    const identity = { task_id: "a1", tool_use_id: "toolu_a", task_type: "local_agent" };
+    tasks.onFrame(system("task_started", identity));
+    expect(tasks.onFrame(system("task_notification", { ...identity, status: "event" }))).toEqual([]);
+    expect(tasks.onFrame(system("task_notification", { ...identity, status: "completed" })))
+      .toMatchObject([{ type: "subagent_end", status: "completed" }]);
   });
 
   it("task_progress yields counters only; its prose description is not turned into an activity row", () => {

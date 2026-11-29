@@ -256,9 +256,10 @@ export class ClaudeTurnTranslator {
     // the CLI's task_* lifecycle frames only ever surface as subagent_* events
     // on that parent card, never as cards of their own.
     if (isClaudeSubagentFrame(message)) {
+      const superseded = this.options.nativeBackgroundTasks?.isSupersededNotification(message);
       const task = this.options.nativeBackgroundTasks?.onFrame(message);
       const omitted = this.options.nativeBackgroundTasks?.settleOmitted(message) ?? [];
-      return [...(this.options.subagents?.onFrame(message) ?? []), ...(task ? [task] : []), ...omitted];
+      return [...(superseded ? [] : this.options.subagents?.onFrame(message) ?? []), ...(task ? [task] : []), ...omitted];
     }
     switch (message.type) {
       case "system":

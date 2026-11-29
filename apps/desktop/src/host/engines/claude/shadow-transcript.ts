@@ -21,9 +21,10 @@ import { projectClaudeHistory } from "./history-projection.js";
  * all, so the mirror cannot carry either sentinel class by construction.
  */
 
-import type { AgentEvent, HistoryItem, PermissionMode, ReasoningEffort } from "@anycode/core";
+import type { AgentEvent, HistoryItem, PermissionMode, ReasoningEffort, ToolResultPresentation } from "@anycode/core";
 import type { ClaudeTranscriptItem, SqlitePersistenceAdapter } from "@anycode/core";
 import type { EngineCapabilities, RunTurnOptions, SessionEngine } from "../session-engine.js";
+import type { RecoveredClaudeAgentCard } from "./subagent-tasks.js";
 
 /**
  * cross-review F1: the structural shape `ClaudeShadowTranscriptEngine`
@@ -36,46 +37,83 @@ import type { EngineCapabilities, RunTurnOptions, SessionEngine } from "../sessi
  * tests use a plain fake), and `ClaudeEngine` is not imported here at all.
  */
 export interface ClaudeShadowTranscriptHost extends SessionEngine {
+  restorePendingAgentCards?(cards: readonly RecoveredClaudeAgentCard[]): void;
   listClaudeCommands?(): Promise<ClaudeCommandRow[]>;
   compactNow?(options: { signal: AbortSignal }): AsyncIterable<AgentEvent>;
 }
+
+type BashOutcome = NonNullable<ToolResultPresentation["claudeBashOutcome"]>;
 
 export interface ClaudeShadowTranscriptPort {
   flushChecked?(): Promise<void>;
   /** Fire-and-forget: called synchronously after a turn finishes, never awaited by the caller. */
   record(sessionRef: string, items: readonly ClaudeTranscriptItem[]): void;
+  recordBashOutcome?(sessionRef: string, toolCallId: string, launch: string, outcome: BashOutcome): void;
+  recordSubagentEnd?(sessionRef: string, end: Extract<AgentEvent, { type: "subagent_end" }>): void;
   /** Full mirror for one native session, in write order — the resume-projection's only input. */
   list(sessionRef: string): Promise<ClaudeTranscriptItem[]>;
 }
 
 export class SqliteClaudeShadowTranscript implements ClaudeShadowTranscriptPort {
   private tail: Promise<void> = Promise.resolve();
-  private readonly pending = new Map<string, { ref: string; item: ClaudeTranscriptItem }>();
+  private readonly pending = new Map<string, { write: () => Promise<void>; launchKey?: string }>();
+  private readonly unmatchedBash = new Map<string, BashOutcome>();
   constructor(private readonly persistence: SqlitePersistenceAdapter) {}
 
   record(sessionRef: string, items: readonly ClaudeTranscriptItem[]): void {
     for (const value of items) {
       const item = JSON.parse(JSON.stringify(value)) as ClaudeTranscriptItem;
-      const key = JSON.stringify([sessionRef,item.itemId]);
-      this.pending.set(key,{ref:sessionRef,item});
-      this.tail = this.tail.then(async () => {
-        await this.persistence.recordClaudeTranscriptItem(sessionRef,item);
-        if (this.pending.get(key)?.item === item) this.pending.delete(key);
-      }).catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        console.error(`[claude] shadow transcript write failed for session ${sessionRef} item ${item.itemId}: ${message}`);
-      });
+      const message = (item.data as HistoryItem).message;
+      const result = message?.role === "tool" ? message.content[0] : undefined;
+      const bashCallId = result?.toolName === "Bash" ? result.toolCallId : undefined;
+      const launch = result?.presentation?.claudeBashLaunch;
+      const bashKey = bashCallId === undefined || launch === undefined ? undefined : JSON.stringify([sessionRef, bashCallId, launch]);
+      this.enqueue(JSON.stringify([sessionRef, item.itemId]), async () => {
+        await this.persistence.recordClaudeTranscriptItem(sessionRef, item);
+        const early = bashKey === undefined ? undefined : this.unmatchedBash.get(bashKey);
+        if (early && bashKey !== undefined && bashCallId !== undefined && launch !== undefined) {
+          await this.persistence.recordClaudeBashOutcome(sessionRef, bashCallId, launch, result?.presentation?.claudeBashOutcome ?? early);
+          this.unmatchedBash.delete(bashKey);
+        }
+      }, bashKey);
     }
+  }
+
+  recordBashOutcome(sessionRef: string, toolCallId: string, launch: string, outcome: BashOutcome): void {
+    // A previously failed launch write must be retried before enriching its row.
+    const launchKey = JSON.stringify([sessionRef, toolCallId, launch]);
+    const launchWrites = [...this.pending].filter(([, pending]) => pending.launchKey === launchKey);
+    this.enqueue(launchKey, async () => {
+      for (const [key, pending] of launchWrites) {
+        if (this.pending.get(key) === pending) await this.write(key, pending.write);
+      }
+      if (await this.persistence.recordClaudeBashOutcome(sessionRef, toolCallId, launch, outcome)) this.unmatchedBash.delete(launchKey);
+      else this.unmatchedBash.set(launchKey, outcome);
+    });
+  }
+
+  recordSubagentEnd(sessionRef: string, end: Extract<AgentEvent, { type: "subagent_end" }>): void {
+    this.enqueue(JSON.stringify([sessionRef, "subagent", end.toolCallId]), () => this.persistence.recordClaudeSubagentEnd(sessionRef, end));
+  }
+
+  private enqueue(key: string, write: () => Promise<void>, launchKey?: string): void {
+    this.pending.set(key, { write, launchKey });
+    this.tail = this.tail.then(() => this.write(key, write)).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`[claude] shadow transcript write failed for ${key}: ${message}`);
+    });
+  }
+
+  private async write(key: string, write: () => Promise<void>): Promise<void> {
+    await write();
+    if (this.pending.get(key)?.write === write) this.pending.delete(key);
   }
 
   async flushChecked(): Promise<void> {
     await this.tail;
     // Retain failed records for an explicit retry; a second read must never
     // mistake an acknowledged error window for a complete mirror.
-    for (const [key,{ref,item}] of this.pending) {
-      await this.persistence.recordClaudeTranscriptItem(ref,item);
-      if (this.pending.get(key)?.item === item) this.pending.delete(key);
-    }
+    for (const [key, { write }] of this.pending) await this.write(key, write);
   }
 
   list(sessionRef: string): Promise<ClaudeTranscriptItem[]> {
@@ -173,6 +211,8 @@ export function projectClaudeTurn(
 interface ShadowCard {
   activity: SubagentCardAccumulator;
   result?: ClaudeTranscriptItem & { data: HistoryItem };
+  backgroundStartedAt?: number;
+  revivalEnd?: NonNullable<SubagentCardAccumulator["end"]>;
   provisional?: Extract<AgentEvent, { type: "subagent_end" }>["claudeProvisional"];
 }
 
@@ -195,6 +235,53 @@ export class ClaudeShadowTranscriptEngine implements SessionEngine {
   // commit. Keep the bounded activity accumulator until both halves arrive.
   private readonly cards = new Map<string, ShadowCard>();
   private readonly provisionalCards = new Map<string, ShadowCard>();
+  private readonly activeBash = new Map<string, { launch: string; outcome: BashOutcome } | undefined>();
+  private readonly bashLaunches = new Map<string, string>();
+
+  observeEvent(event: AgentEvent): void {
+    if (event.type === "tool_call" && event.toolCall.name === "Bash") {
+      this.activeBash.set(event.toolCall.id, undefined);
+    } else if (event.type === "claude_background_task" && event.kind === "bash") {
+      const { toolCallId, taskId, startedAt, status, summary } = event;
+      const launch = JSON.stringify([taskId, startedAt]);
+      if (status === "running") {
+        this.bashLaunches.set(toolCallId, launch);
+      } else if (!event.foreground) {
+        const outcome = { status, ...(summary === undefined ? {} : { summary }) };
+        const observed = this.bashLaunches.get(toolCallId);
+        if (this.activeBash.has(toolCallId) && (observed === undefined || observed === launch)) {
+          this.activeBash.set(toolCallId, { launch, outcome });
+        } else {
+          this.sink.recordBashOutcome?.(this.sessionRef, toolCallId, launch, outcome);
+        }
+      }
+    } else {
+      this.observeSubagent(event);
+    }
+  }
+
+  private recordRows(rows: (ClaudeTranscriptItem & { data: HistoryItem })[]): void {
+    for (const row of rows) {
+      this.attachSubagent(row);
+      if (row.data.message.role !== "tool") continue;
+      const part = row.data.message.content[0];
+      if (part?.toolName !== "Bash") continue;
+      const terminal = this.activeBash.get(part.toolCallId);
+      const launch = this.bashLaunches.get(part.toolCallId) ?? terminal?.launch;
+      if (launch !== undefined) {
+        part.presentation = { ...part.presentation, claudeBashLaunch: launch,
+          ...(terminal?.launch === launch ? { claudeBashOutcome: terminal.outcome } : {}) };
+        this.bashLaunches.delete(part.toolCallId);
+      }
+    }
+    this.sink.record(this.sessionRef, rows);
+  }
+
+  private clearActiveBash(events: readonly AgentEvent[]): void {
+    for (const event of events) {
+      if (event.type === "tool_call" && event.toolCall.name === "Bash") this.activeBash.delete(event.toolCall.id);
+    }
+  }
 
   observeSubagent(event: AgentEvent): void {
     if (event.type !== "subagent_start" && event.type !== "subagent_activity" &&
@@ -205,24 +292,33 @@ export class ClaudeShadowTranscriptEngine implements SessionEngine {
     const card = this.cards.get(id) ??
       ((revived || event.type === "subagent_end") ? suspended :
         event.type === "subagent_start" ? { activity: createSubagentCardAccumulator() } : undefined);
+    if (event.type === "subagent_end" && !event.claudeProvisional && !card?.result &&
+      (!card || this.bootHistory.some(({ message }) => message.role === "tool" && message.content.some(
+        part => part.toolCallId === id && part.presentation?.subagentOutcomePending === true,
+      )))) {
+      this.sink.recordSubagentEnd?.(this.sessionRef, event);
+    }
     if (!card) return;
     if (revived || (event.type === "subagent_end" && suspended)) {
+      if (revived && card.provisional === "owner-ended" && card.activity.end) card.revivalEnd = card.activity.end;
       this.provisionalCards.delete(id);
       card.activity = { ...card.activity, end: null };
       delete card.provisional;
     }
     this.cards.set(id, card);
+    if (event.type === "subagent_start" && event.claudeBackground) {
+      card.backgroundStartedAt = event.claudeBackground.startedAt;
+    }
     if (event.type === "subagent_end") {
       card.provisional = event.claudeProvisional;
-      if (card.provisional === "snapshot-omitted") {
-        this.retainProvisionalCard(id, card);
-        return;
-      }
+      delete card.revivalEnd;
     }
     card.activity = reduceSubagentCardEvent(card.activity, event.type === "subagent_start" ? { ...event, engine: event.engine ?? "claude" } : event);
-    if (card.result && event.type === "subagent_end") {
+    if (card.result && (event.type === "subagent_end" || revived)) {
       this.attachSubagent(card.result);
       this.sink.record(this.sessionRef, [card.result]);
+    } else if (card.provisional === "snapshot-omitted") {
+      this.retainProvisionalCard(id, card);
     }
   }
 
@@ -245,17 +341,21 @@ export class ClaudeShadowTranscriptEngine implements SessionEngine {
       return;
     }
     card.result = row;
-    if (!card.activity.end) {
+    const end = card.activity.end ?? card.revivalEnd;
+    if (!end) {
       part.presentation = { ...part.presentation, subagentOutcomePending: true };
       return;
     }
-    const snapshot = finalizeSubagentCard(card.activity, card.activity.end);
+    const snapshot = finalizeSubagentCard(card.activity, end);
     if (snapshot) {
+      if (card.backgroundStartedAt !== undefined) snapshot.claudeBackgroundStartedAt = card.backgroundStartedAt;
+      const provisional = card.revivalEnd ? "owner-ended" : card.provisional;
+      if (provisional) snapshot.final.claudeProvisional = provisional;
       const { subagentOutcomePending: _pending, ...presentation } = part.presentation ?? {};
-      part.presentation = { ...presentation, subagent: snapshot, ...(card.provisional ? { subagentOutcomePending: true } : {}) };
+      part.presentation = { ...presentation, subagent: snapshot, ...(provisional ? { subagentOutcomePending: true } : {}) };
     }
     if (card.provisional) this.retainProvisionalCard(part.toolCallId, card);
-    else this.cards.delete(part.toolCallId);
+    else if (!card.revivalEnd) this.cards.delete(part.toolCallId);
   }
 
   /**
@@ -296,6 +396,22 @@ export class ClaudeShadowTranscriptEngine implements SessionEngine {
     private readonly now: () => number = Date.now,
   ) {
     this.nextTurnOrdinal = startingTurnOrdinal;
+    if (this.engine.restorePendingAgentCards) {
+      const cards = new Map<string, RecoveredClaudeAgentCard>();
+      for (const { message } of this.bootHistory) {
+        if (message.role !== "tool") continue;
+        for (const part of message.content) {
+          cards.delete(part.toolCallId);
+          const card = part.presentation?.subagent;
+          if (part.presentation?.subagentOutcomePending && card?.target?.kind === "inline" &&
+              card.identity?.engine === "claude" && card.final?.status === "cancelled" &&
+              card.claudeBackgroundStartedAt !== undefined && card.counters) {
+            cards.set(part.toolCallId, { toolCallId: part.toolCallId, turns: card.counters.turns, toolCalls: card.counters.toolCalls });
+          }
+        }
+      }
+      this.engine.restorePendingAgentCards([...cards.values()]);
+    }
     const innerCompact = this.engine.compactNow;
     if (innerCompact !== undefined) {
       this.compactNow = (options) => innerCompact.call(this.engine, options);
@@ -347,7 +463,7 @@ export class ClaudeShadowTranscriptEngine implements SessionEngine {
     try {
       for await (const event of this.engine.runTurn(input, { ...options, onInputAccepted: (nativeId) => { options.onInputAccepted?.(nativeId); accepted = true; } })) {
         if (event.type === "claude_turn_preview") { yield event; continue; }
-        this.observeSubagent(event);
+        this.observeEvent(event);
         events.push(event);
         yield event;
       }
@@ -361,12 +477,12 @@ export class ClaudeShadowTranscriptEngine implements SessionEngine {
         if (!accepted) return;
         const projected = projectClaudeTurn(input, events, this.now, turn).map((item) => options.turnId ? { ...item, turnId: options.turnId } : item);
         const rows = projected.map((data, index) => ({ turnOrdinal: turn, positionInTurn: index, itemId: `${turn}:${index}`, data }));
-        for (const row of rows) this.attachSubagent(row);
-        this.sink.record(this.sessionRef, rows);
+        this.recordRows(rows);
       } catch (error) {
         this.projectionFailure = error;
         console.error(`[claude] shadow transcript projection failed for turn ${turn}: ${error instanceof Error ? error.message : String(error)}`);
       } finally {
+        this.clearActiveBash(events);
         // An interrupted tool can end the turn without producing a result row.
         for (const event of events) {
           if (event.type === "subagent_start" && !this.cards.get(event.toolCallId)?.result) this.cards.delete(event.toolCallId);
@@ -379,16 +495,17 @@ export class ClaudeShadowTranscriptEngine implements SessionEngine {
     const turn = this.nextTurnOrdinal++;
     const events: AgentEvent[] = [];
     try {
-      for await (const event of source) { this.observeSubagent(event); events.push(event); yield event; }
+      for await (const event of source) { this.observeEvent(event); events.push(event); yield event; }
     } finally {
       try {
         const projected = projectClaudeTurn(undefined, events, this.now, turn).map(item => ({ ...item, turnId }));
         const rows = projected.map((data, positionInTurn) => ({ turnOrdinal: turn, positionInTurn, itemId: `${turn}:${positionInTurn}`, data }));
-        for (const row of rows) this.attachSubagent(row);
-        this.sink.record(this.sessionRef, rows);
+        this.recordRows(rows);
       } catch (error) {
         this.projectionFailure = error;
         console.error(`[claude] native turn projection failed: ${error instanceof Error ? error.message : String(error)}`);
+      } finally {
+        this.clearActiveBash(events);
       }
     }
   }
