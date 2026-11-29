@@ -318,31 +318,31 @@ export function RunningDeckHost(props: RunningDeckHostProps) {
   const blocksRef = useRef(blocks);
   blocksRef.current = blocks;
   const titles = useRef(new Map<string, string>());
+  const missedAt = useRef(-1);
   const untitled = visibleBackgroundTasks(tasks).filter(task => task.status === "running" && !task.description.trim());
-  let unresolved = 0;
+  const live = new Set(untitled.map(task => task.taskId));
+  for (const id of titles.current.keys()) {
+    if (!live.has(id)) titles.current.delete(id);
+  }
+  // A call that is not in the transcript is searched for again only once a block has been added, not on every render.
+  let missed = false;
   for (const task of untitled) {
     if (titles.current.has(task.taskId)) {
       continue;
     }
-    const call = findLastToolCall(blocks, task.toolCallId);
+    const call = missedAt.current === blocks.length ? undefined : findLastToolCall(blocks, task.toolCallId);
     if (call === undefined) {
-      unresolved += 1;
+      missed = true;
     } else {
       titles.current.set(task.taskId, taskDescriptionFromCall(task, call));
     }
   }
-  if (titles.current.size > untitled.length) {
-    const live = new Set(untitled.map(task => task.taskId));
-    for (const id of titles.current.keys()) {
-      if (!live.has(id)) titles.current.delete(id);
-    }
-  }
+  missedAt.current = missed ? blocks.length : -1;
   const resolved = untitled.map(task => titles.current.get(task.taskId) ?? "").join("\u0000");
-  const retryAt = unresolved > 0 ? blocks.length : -1;
   const rows = useMemo(
-    () => deckRowsFrom(tasks, children, task => titles.current.get(task.taskId), coreTasks),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `resolved` and `retryAt` stand for the transcript reads the titles make.
-    [tasks, coreTasks, children, resolved, retryAt],
+    () => deckRowsFrom(tasks, children, task => (task.description.trim() ? undefined : titles.current.get(task.taskId)), coreTasks),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `resolved` stands for the transcript reads the titles make.
+    [tasks, coreTasks, children, resolved],
   );
   const hasRows = rows.length > 0;
   // Nothing left to fold: forget the flag, so the next batch of work starts open. The set is keyed by the tab's store, so a tab closed

@@ -621,6 +621,47 @@ describe("RunningDeckHost", () => {
     expect(region()).toBeNull();
   });
 
+  it("does not search the transcript again on each render for a task whose call is missing", () => {
+    // The anchors read every block while a row shows, so the cost of a task with no title is measured against one that has its own.
+    const flushReads = (description: string) => {
+      const list = document.createElement("div");
+      document.body.append(list);
+      const store = createDesktopStore();
+      store.setState({ engine: { id: "claude" }, claudeBackgroundTasks: [{ ...task("x"), description }] } as never);
+      let kindReads = 0;
+      const text = (n: number) => {
+        const block = { id: `t${n}`, text: "x" } as Record<string, unknown>;
+        Object.defineProperty(block, "kind", { get: () => { kindReads += 1; return "assistant_text"; } });
+        return block as unknown as TranscriptBlock;
+      };
+      const history = Array.from({ length: 500 }, (_, i) => text(i));
+      const host = (blocks: TranscriptBlock[]) => createElement(TabContext.Provider, { value: { tabId: "t", store } },
+        createElement(RunningDeckHost, { listRef: { current: list }, blocks, onJumpToBlock: () => undefined }));
+      const { rerender } = mountInto(host(history), list);
+      kindReads = 0;
+      // Same length each time: streaming text replaces the last block.
+      for (let n = 0; n < 5; n += 1) {
+        rerender(host([...history.slice(0, -1), text(9_000 + n)]));
+      }
+      return kindReads;
+    };
+    const titled = flushReads("job x");
+    expect(flushReads("")).toBe(titled);
+  });
+
+  it("shows a task's own description once it has one, even if a title was cached for it", () => {
+    const list = document.createElement("div");
+    document.body.append(list);
+    const store = createDesktopStore();
+    store.setState({ engine: { id: "claude" }, claudeBackgroundTasks: [{ ...task("a"), description: "" }, { ...task("b"), description: "" }] } as never);
+    const call = { kind: "tool_call", id: "a", toolCallId: "a", toolName: "Bash", input: { command: "npm test" }, status: "success", modelText: null, snapshots: { before: null, after: null }, subagent: null } as unknown as TranscriptBlock;
+    mountInto(createElement(TabContext.Provider, { value: { tabId: "t", store } },
+      createElement(RunningDeckHost, { listRef: { current: list }, blocks: [call], onJumpToBlock: () => undefined })), list);
+    expect(labels()[0]).toContain("npm test");
+    act(() => store.setState({ claudeBackgroundTasks: [{ ...task("a"), description: "progress: 50%" }, { ...task("b"), description: "" }] } as never));
+    expect(labels()[0]).toContain("progress: 50%");
+  });
+
   it("titles a running task whose tool call arrives after the task, once the call is in the transcript", () => {
     const list = document.createElement("div");
     document.body.append(list);
