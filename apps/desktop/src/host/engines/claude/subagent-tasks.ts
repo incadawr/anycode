@@ -404,6 +404,7 @@ export class ClaudeSubagentTasks {
       baseToolUses,
       ...(seen === undefined ? {} : { resumedAt: Date.now() }),
       backgrounded: fields.is_backgrounded !== false,
+      // An in-turn CLI restart intentionally follows the open owner turn's attachment rules.
       detached: this.bornDetached(fields, outsideTurn),
       responses: new Set(),
       toolUses: new Set(),

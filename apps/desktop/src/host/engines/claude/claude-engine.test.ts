@@ -286,6 +286,12 @@ function manualCompactResult(): ClaudeResultMessage {
   )!;
 }
 
+function manualCompactInit(): ClaudeStreamMessage {
+  return remapSession(bareFrames("w0-29-manual-compact.jsonl")).find(
+    (frame) => frame.type === "system" && frame.subtype === "init",
+  )!;
+}
+
 function engineFlag(engine: ClaudeEngine, name: "nativeArmed" | "unmatchedNotification"): boolean {
   return (engine as unknown as Record<string, boolean>)[name]!;
 }
@@ -4220,13 +4226,13 @@ describe("ClaudeEngine — the CLI's own background agents", () => {
     await engine.dispose("session-close");
   });
 
-  it("a tagged result without local_command can end compaction after the manual boundary", async () => {
+  it("a tagged result without local_command can end compaction after the manual boundary on CLI 2.1.325", async () => {
     // Defensive, synthetic (no capture of a notification turn folding the compaction): the
     // frame that opens a manual compaction is real (w0-29, CLI 2.1.332: `compact_boundary`
     // with `trigger: "manual"`). Were the CLI to fold the compaction into a notification
     // turn, its result would carry the tag. It must end the compaction and consume the
     // run, not wait for a second result.
-    const transport = new FakeTransport({ frames: parentTurn, contextUsage: { totalTokens: 1, maxTokens: 2 } });
+    const transport = new FakeTransport({ frames: parentTurn, contextUsage: { totalTokens: 1, maxTokens: 2 } }); // w0-19, CLI 2.1.325
     const engine = engineWith(transport);
     engine.onNativeTurn = (turn) => void collect(turn);
     engine.onDetachedEvent = () => {};
@@ -4823,14 +4829,47 @@ describe("Claude notification-driven turns (5370 review follow-ups)", () => {
     try {
       const options = { signal: new AbortController().signal };
       await collect(engine.runTurn("launch", options));
-      const reportResult = { ...tagged("a", "run-a"), local_command: null, is_error: true, subtype: "error_during_execution" } as ClaudeStreamMessage;
-      for (const frame of [notified("a"), compactBoundary("manual"), init, foreignAssistantFrame("a", "ANSWER DURING COMPACTION"),
+      const reportResult = { ...tagged("a", "run-a"), is_error: true, subtype: "error_during_execution" } as ClaudeStreamMessage;
+      for (const frame of [notified("a"), compactBoundary("manual"), manualCompactInit(), foreignAssistantFrame("a", "ANSWER DURING COMPACTION"),
         reportResult, manualCompactResult()]) transport.enqueue(frame);
       expect(await collect(engine.compactNow(options))).toContainEqual(
         expect.objectContaining({ type: "compaction_end", ok: true }),
       );
       expect(native).toHaveLength(1);
       expect(await native[0]).toContainEqual(expect.objectContaining({ type: "text_delta", text: "ANSWER DURING COMPACTION" }));
+      expect(pending(engine)).toEqual([]);
+    } finally { await engine.dispose("session-close"); }
+  });
+
+  it("waits for the compaction marker after an untagged result when a prior init advertised CLI 2.1.332", async () => {
+    const transport = new FakeTransport({ frames: [manualCompactInit(), ...ownerFrames("initial")] });
+    const engine = engineWith(transport);
+    try {
+      const options = { signal: new AbortController().signal };
+      await collect(engine.runTurn("launch", options));
+      transport.enqueue({ ...foreignResultFrame("other"), is_error: true, subtype: "error_during_execution" } as ClaudeStreamMessage);
+      transport.enqueue(manualCompactResult());
+      expect(await collectWithin(engine.compactNow(options))).toContainEqual(expect.objectContaining({ type: "compaction_end", ok: true }));
+    } finally { await engine.dispose("session-close"); }
+  });
+
+  it.each(["another init", "overflow"])("counts a buffered compaction replay before %s discards it", async (discard) => {
+    const transport = new FakeTransport({ frames: [backgroundBash("a"), ...ownerFrames("initial")] });
+    const engine = engineWith(transport);
+    try {
+      const options = { signal: new AbortController().signal };
+      await collect(engine.runTurn("launch", options));
+      transport.enqueue(notified("a"));
+      transport.enqueue(manualCompactInit());
+      transport.enqueue(echo(report, { origin: { kind: "task-notification", runId: "run-a" } }));
+      if (discard === "another init") {
+        transport.enqueue(manualCompactInit());
+      } else {
+        const status = { type: "system", subtype: "status", status: "compacting" } as const;
+        for (let i = 0; i < 20_000; i += 1) transport.enqueue(status);
+      }
+      transport.enqueue(manualCompactResult());
+      expect(await collect(engine.compactNow(options))).toContainEqual(expect.objectContaining({ type: "compaction_end", ok: true }));
       expect(pending(engine)).toEqual([]);
     } finally { await engine.dispose("session-close"); }
   });
@@ -4851,7 +4890,7 @@ describe("Claude notification-driven turns (5370 review follow-ups)", () => {
     } finally { await engine.dispose("session-close"); }
   });
 
-  it("a compaction replay and matching result leave an unrelated run-id-less notification pending", async () => {
+  it.each([true, false])("a compaction replay (includes run ID: %s) and matching result leave an unrelated notification pending", async (includesRunId) => {
     const transport = new FakeTransport({ frames: [backgroundBash("a"), backgroundBash("b"), ...ownerFrames("initial")] });
     const engine = engineWith(transport);
     const native: Promise<AgentEvent[]>[] = [];
@@ -4860,8 +4899,9 @@ describe("Claude notification-driven turns (5370 review follow-ups)", () => {
       const options = { signal: new AbortController().signal };
       await collect(engine.runTurn("launch", options));
       const origin = { kind: "task-notification", producer: "session-task", runId: "run-a" };
+      const replayOrigin = includesRunId ? origin : { kind: origin.kind, producer: origin.producer };
       for (const frame of [notified("a"), { ...notified("b"), run_id: undefined } as ClaudeStreamMessage,
-        echo(report, { origin }), compactBoundary("manual"), { ...manualCompactResult(), origin }]) transport.enqueue(frame);
+        echo(report, { origin: replayOrigin }), compactBoundary("manual"), { ...manualCompactResult(), origin }]) transport.enqueue(frame);
       expect(await collect(engine.compactNow(options))).toContainEqual(expect.objectContaining({ type: "compaction_end", ok: true }));
       expect(pending(engine)).toEqual([{ taskId: "b" }]);
 

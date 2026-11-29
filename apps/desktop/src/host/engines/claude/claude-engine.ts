@@ -62,6 +62,7 @@ import { ClaudeModelCatalog, isClaudeEffortLevel } from "./models.js";
 import {
   EngineVersionError,
   buildFlagSettings,
+  hasCompactResultMarker,
   permissionModeToFlag,
   type ClaudeResultMessage,
   type ClaudeStreamMessage,
@@ -978,6 +979,7 @@ export class ClaudeEngine implements SessionEngine {
   /** Live engine state from the most recent `system/init` (re-emitted every turn). */
   private sessionId: string | null = null;
   private liveModel: string | null = null;
+  private expectsCompactResultMarker = false;
   /** The wire-level permission mode the CLI is ACTUALLY running (CC-D resume settle, cut §1.5 hazard (b)) — distinct from `activePresetId`, which is our own requested posture. */
   private livePermissionMode: ClaudeWirePermissionMode | null = null;
   /** True while `settings.preset` is a persisted guess no `system/init` has confirmed (resume). */
@@ -1133,9 +1135,10 @@ export class ClaudeEngine implements SessionEngine {
   }
 
   /** Oldest entry, for a consumption that names no run. */
-  private consumeNotification(): void {
+  private consumeNotification(): string | undefined {
     const removed = this.pendingNotifications.shift();
     if (removed === this.armedNotification) this.armedNotification = null;
+    return removed?.runId;
   }
 
   private removeNotification(entry: { taskId: string; runId?: string }): void {
@@ -1170,7 +1173,7 @@ export class ClaudeEngine implements SessionEngine {
     this.armedNotification = null;
   }
 
-  /** Consumes a replayed notification and returns its run id when the replay names one. */
+  /** Consumes a replayed notification and returns the run id it settled, when known. */
   private observeNotificationReplay(frame: ClaudeStreamMessage): string | undefined {
     if (frame.type !== "user" || frame.isReplay !== true) return;
     const origin = (frame as Record<string, unknown>).origin;
@@ -1179,7 +1182,8 @@ export class ClaudeEngine implements SessionEngine {
     if (typeof fields.runId === "string" && fields.runId) {
       return this.consumeNotificationRun(fields.runId) ? fields.runId : undefined;
     }
-    this.consumeNotification();
+    // A replay and queue entry that both omit the run id cannot be matched to a later tag.
+    return this.consumeNotification();
   }
 
   /** Nothing in flight can start a turn any more: the CLI that would run it is gone. */
@@ -1480,6 +1484,7 @@ export class ClaudeEngine implements SessionEngine {
         if (!current()) { await next.close(); throw transportAbortError(abort.signal); }
         this.idleFailure = null;
         this.client = next.client;
+        this.expectsCompactResultMarker = false;
         this.approvals = next.approvals;
         this.closeTransport = next.close;
       } catch (error) {
@@ -2534,12 +2539,16 @@ export class ClaudeEngine implements SessionEngine {
     let abortObserved = false;
     let cancelledBeforeSend = false;
     let notificationFrames: ClaudeStreamMessage[] | null = this.nativeArmed ? [] : null;
-    // The manual boundary is the fallback for results without local_command.
+    // The manual boundary is the fallback for older or unknown CLI versions.
     let compactionBegan = false;
     const replayedRuns = new Set<string>();
     const observeCompactionReplay = (frame: ClaudeStreamMessage): void => {
       const runId = this.observeNotificationReplay(frame);
       if (runId !== undefined) replayedRuns.add(runId);
+    };
+    const discardNotificationFrames = (): void => {
+      for (const candidate of notificationFrames ?? []) observeCompactionReplay(candidate);
+      notificationFrames = null;
     };
     let settle: SettleDeadline | null = null;
     const cancelSettle = (): void => settle?.cancel();
@@ -2661,11 +2670,10 @@ export class ClaudeEngine implements SessionEngine {
           continue;
         }
         const taggedRun = taskNotificationRunId(frame);
-        // w0-29 identifies the compaction by local_command, even if its result
-        // arrives before a manual boundary. Older results use the boundary and tag.
-        if (frame.type === "result" && ("local_command" in frame
-          ? frame.local_command !== "compact"
-          : taggedRun !== undefined && !compactionBegan)) {
+        // w0-29's ordinary result omits local_command. On a CLI that emits
+        // the marker, only an explicit "compact" result ends the compaction.
+        if (frame.type === "result" && frame.local_command !== "compact" &&
+          (this.expectsCompactResultMarker || "local_command" in frame || (taggedRun !== undefined && !compactionBegan))) {
           for (const candidate of notificationFrames ?? []) this.absorbIdleFrame(candidate);
           notificationFrames = null;
           this.absorbIdleFrame(frame);
@@ -2674,10 +2682,12 @@ export class ClaudeEngine implements SessionEngine {
         // An init can belong to either turn. Keep its payload until the
         // tagged result identifies an autonomous answer.
         if (frame.type === "system" && frame.subtype === "init") {
+          this.expectsCompactResultMarker ||= hasCompactResultMarker(frame.claude_code_version);
+          discardNotificationFrames();
           notificationFrames = this.pendingNotifications.length > 0 ? [frame] : null;
         } else if (frame.type !== "result" && notificationFrames) {
           if (notificationFrames.length < 20_000) notificationFrames.push(frame);
-          else notificationFrames = null;
+          else discardNotificationFrames();
         }
         // A replayed notification the idle path would count is counted here too, unless a held turn replays it later.
         if (notificationFrames === null) observeCompactionReplay(frame);
@@ -2685,7 +2695,7 @@ export class ClaudeEngine implements SessionEngine {
           continue; // init re-emit or status ping — state, not compaction outcome
         }
         if (frame.type === "result") {
-          for (const candidate of notificationFrames ?? []) observeCompactionReplay(candidate);
+          discardNotificationFrames();
           if (taggedRun !== undefined) {
             // A replay for this run already settled it. A second lookup could
             // consume an unrelated older-CLI notification without a run id.
@@ -2875,6 +2885,7 @@ export class ClaudeEngine implements SessionEngine {
   private onSystemInit(init: ClaudeSystemInitMessage): void {
     this.sessionId = init.session_id;
     this.liveModel = init.model;
+    this.expectsCompactResultMarker ||= hasCompactResultMarker(init.claude_code_version);
     this.livePermissionMode = init.permissionMode;
     this.liveMcpServerNames = parseClaudeInitMcpServerNames(init.mcp_servers);
     // a failed/needs-auth MCP server must be VISIBLE, not just
