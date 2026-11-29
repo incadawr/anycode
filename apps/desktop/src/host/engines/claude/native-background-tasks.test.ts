@@ -124,3 +124,84 @@ describe("native background task correlation", () => {
     expect(tasks.onFrame(frame("task_notification", { task_id: "x", status: "completed" }))).toBeUndefined();
   });
 });
+
+describe("native background tasks whose notification is lost", () => {
+  const start = (tasks: ClaudeNativeBackgroundTasks, id = "a", extra: Record<string, unknown> = {}) =>
+    tasks.onFrame(frame("task_started", { task_id: id, run_id: `run-${id}`, tool_use_id: `tool-${id}`, task_type: "local_bash", description: `job ${id}`, ...extra }));
+
+  it("a terminal update patch settles the task, whatever status word it carries", () => {
+    for (const [word, expected] of [["completed", "completed"], ["failed", "failed"], ["stopped", "stopped"], ["killed", "stopped"]] as const) {
+      const tasks = new ClaudeNativeBackgroundTasks();
+      start(tasks);
+      expect(tasks.onFrame(frame("task_updated", { task_id: "a", run_id: "run-a", patch: { status: word } }))).toMatchObject({ taskId: "a", status: expected });
+    }
+  });
+
+  it("a patch that does not end the task, or belongs to another run, or names an unknown task, changes nothing", () => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    start(tasks);
+    expect(tasks.onFrame(frame("task_updated", { task_id: "a", run_id: "run-a", patch: { status: "running" } }))).toBeUndefined();
+    expect(tasks.onFrame(frame("task_updated", { task_id: "a", run_id: "other-run", patch: { status: "completed" } }))).toBeUndefined();
+    expect(tasks.onFrame(frame("task_updated", { task_id: "nope", patch: { status: "completed" } }))).toBeUndefined();
+    expect(tasks.abandonAll()).toMatchObject([{ taskId: "a", status: "unknown" }]);
+  });
+
+  it("the notification that comes after the patch still carries the summary and the output file", () => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    start(tasks);
+    tasks.onFrame(frame("task_updated", { task_id: "a", run_id: "run-a", patch: { status: "completed" } }));
+    const enriched = tasks.onFrame(frame("task_notification", { task_id: "a", run_id: "run-a", tool_use_id: "tool-a", status: "completed", summary: "done (exit code 0)", output_file: "/tmp/out" }));
+    expect(enriched).toMatchObject({ status: "completed", summary: "done (exit code 0)", outputFile: "/tmp/out" });
+    // Once enriched it is done: a repeated notification is not taken again.
+    expect(tasks.onFrame(frame("task_notification", { task_id: "a", run_id: "run-a", tool_use_id: "tool-a", status: "completed", summary: "again" }))).toBeUndefined();
+  });
+
+  it("a restart of the task id forgets that it was settled early", () => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    start(tasks);
+    tasks.onFrame(frame("task_updated", { task_id: "a", run_id: "run-a", patch: { status: "completed" } }));
+    start(tasks, "a", { run_id: "run-2", tool_use_id: "tool-2" });
+    expect(tasks.onFrame(frame("task_notification", { task_id: "a", run_id: "run-2", tool_use_id: "tool-2", status: "failed" }))).toMatchObject({ status: "failed" });
+  });
+
+  it("a snapshot that stops listing a background command settles it as unknown, and its notification then fills in the outcome", () => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    start(tasks, "a");
+    start(tasks, "b");
+    const settled = tasks.settleOmitted(frame("background_tasks_changed", { tasks: [{ task_id: "b" }] }));
+    expect(settled).toMatchObject([{ taskId: "a", status: "unknown" }]);
+    expect(tasks.settleOmitted(frame("background_tasks_changed", { tasks: [{ task_id: "b" }] }))).toEqual([]);
+    expect(tasks.onFrame(frame("task_notification", { task_id: "a", run_id: "run-a", tool_use_id: "tool-a", status: "completed", summary: "done" }))).toMatchObject({ taskId: "a", status: "completed", summary: "done" });
+  });
+
+  it("a snapshot does not settle a monitor: nothing shows that it lists monitors", () => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    start(tasks, "m", { task_type: "monitor" });
+    start(tasks, "b");
+    expect(tasks.settleOmitted(frame("background_tasks_changed", { tasks: [] }))).toMatchObject([{ taskId: "b", status: "unknown" }]);
+    expect(tasks.onFrame(frame("task_progress", { task_id: "m", run_id: "run-m", tool_use_id: "tool-m", description: "still watching" }))).toMatchObject({ taskId: "m", status: "running", description: "still watching" });
+    expect(tasks.settleOmitted(frame("background_tasks_changed", { tasks: [] }))).toEqual([]);
+  });
+
+  it("a snapshot leaves foreground tasks alone, since it never lists them, and ignores other frames", () => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    start(tasks, "fg", { is_backgrounded: false });
+    expect(tasks.settleOmitted(frame("background_tasks_changed", { tasks: [] }))).toEqual([]);
+    expect(tasks.settleOmitted(frame("task_progress", { task_id: "fg" }))).toEqual([]);
+    expect(tasks.settleOmitted({ type: "assistant", message: { role: "assistant", content: [] } } as unknown as ClaudeStreamMessage)).toEqual([]);
+  });
+
+  it("replaying the w0-23 capture without the command's own notification leaves no command running", () => {
+    const lines = readFileSync(new URL("./contract/fixtures/w0-23-agent-restarted-by-own-task.jsonl", import.meta.url), "utf8").trim().split("\n");
+    const frames = lines.map(line => JSON.parse(line) as ClaudeStreamMessage & Record<string, unknown>);
+    const command = frames.find(item => item.subtype === "task_started" && item.task_type === "local_bash")!;
+    const tasks = new ClaudeNativeBackgroundTasks();
+    const last = new Map<string, string>();
+    for (const item of frames) {
+      if (item.subtype === "task_notification" && item.task_id === command.task_id) continue; // the notification that never arrives
+      for (const task of [tasks.onFrame(item), ...tasks.settleOmitted(item)]) if (task) last.set(task.taskId, task.status);
+    }
+    expect(last.get(command.task_id as string)).toBeDefined();
+    expect(last.get(command.task_id as string)).not.toBe("running");
+  });
+});

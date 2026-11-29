@@ -249,3 +249,109 @@ it("answers a subagent transcript request from the Claude engine's own session f
     expect(received).toContainEqual({ type: "claude_subagent_transcript", requestId: "r3", toolCallId: "toolu_x", result: { ok: false, reason: "unavailable" } });
   } finally { await close(); await rm(root, { recursive: true, force: true }); }
 });
+
+const backgroundAgents = (count: number) => ({ type: "engine_background_agents" as const, count, abandoned: false });
+const countEvents = (received: HostToUiMessage[]) => received.filter((m) => m.type === "agent_event" && m.event.type === "engine_background_agents");
+
+it("delivers the count live outside the replay ring", async () => {
+  const { received, send, settle, close, session } = await wireFixture();
+  try {
+    await settle();
+    received.length = 0;
+    session.emitDetachedSubagentEvent(backgroundAgents(2));
+    await settle();
+    expect(countEvents(received)).toEqual([{ type: "agent_event", turnId: "detached-subagent", event: backgroundAgents(2) }]);
+    received.length = 0;
+    send({ type: "ui_ready" });
+    await settle();
+    // one replayed copy (the remembered count), not a ring copy plus a replay
+    expect(countEvents(received)).toHaveLength(1);
+  } finally { await close(); }
+});
+
+it("ui_ready delivers exactly one count event and no history", async () => {
+  const { received, send, settle, close, session } = await wireFixture();
+  try {
+    for (const count of [1, 2, 1]) session.emitDetachedSubagentEvent(backgroundAgents(count));
+    await settle();
+    received.length = 0;
+    send({ type: "ui_ready" });
+    await settle();
+    expect(countEvents(received)).toEqual([{ type: "agent_event", turnId: "detached-subagent", event: backgroundAgents(1) }]);
+  } finally { await close(); }
+});
+
+it.each([[[0]], [[1, 0]]])("ui_ready sends no count event when the count is 0 (%j)", async (counts) => {
+  const { received, send, settle, close, session } = await wireFixture();
+  try {
+    for (const count of counts) session.emitDetachedSubagentEvent(backgroundAgents(count));
+    await settle();
+    received.length = 0;
+    send({ type: "ui_ready" });
+    await settle();
+    expect(countEvents(received)).toEqual([]);
+  } finally { await close(); }
+});
+
+const detachedCommand = (status: "running" | "completed") => ({ type: "claude_background_task" as const, taskId: "cmd", toolCallId: "tool-cmd", kind: "bash" as const, description: "sleep 5", startedAt: 1, status });
+const commandEvents = (received: HostToUiMessage[]) => received.filter((m) => m.type === "agent_event" && m.event.type === "claude_background_task");
+
+it("delivers a detached command live outside the replay ring, so a reload sees only its latest state", async () => {
+  const { received, send, settle, close, session } = await wireFixture();
+  try {
+    await settle();
+    received.length = 0;
+    session.emitDetachedSubagentEvent(detachedCommand("running"));
+    session.emitDetachedSubagentEvent(detachedCommand("completed"));
+    await settle();
+    // Live: both transitions reach a renderer that is attached.
+    expect(commandEvents(received).map((m) => (m as { event: { status: string } }).event.status)).toEqual(["running", "completed"]);
+    received.length = 0;
+    send({ type: "ui_ready" });
+    await settle();
+    // Reload: one copy, the remembered latest state. A ring copy would replay running and then completed, which a fresh renderer
+    // reads as a command that finished while nobody looked.
+    expect(commandEvents(received).map((m) => (m as { event: { status: string } }).event.status)).toEqual(["completed"]);
+  } finally { await close(); }
+});
+
+it("a detached command that is still running replays once as running after a reload", async () => {
+  const { received, send, settle, close, session } = await wireFixture();
+  try {
+    session.emitDetachedSubagentEvent(detachedCommand("running"));
+    await settle();
+    received.length = 0;
+    send({ type: "ui_ready" });
+    await settle();
+    expect(commandEvents(received).map((m) => (m as { event: { status: string } }).event.status)).toEqual(["running"]);
+  } finally { await close(); }
+});
+
+it("does not replay a command started inside a turn from the ring: a reload sees only its latest state", async () => {
+  const { received, send, settle, close, session } = await wireFixture();
+  try {
+    await settle();
+    // Started inside the owner's turn: it rides the ring with the turn's own id. It finishes later, outside any turn.
+    session.emitAgentEvent(detachedCommand("running"));
+    session.emitDetachedSubagentEvent(detachedCommand("running"));
+    session.emitDetachedSubagentEvent(detachedCommand("completed"));
+    await settle();
+    received.length = 0;
+    send({ type: "ui_ready" });
+    await settle();
+    expect(commandEvents(received).map((m) => (m as { event: { status: string } }).event.status)).toEqual(["completed"]);
+  } finally { await close(); }
+});
+
+it("still replays the rest of the ring on reload", async () => {
+  const { received, send, settle, close, session } = await wireFixture();
+  try {
+    await settle();
+    session.emitAgentEvent({ type: "engine_notice", level: "info", message: "kept in the ring" } as never);
+    await settle();
+    received.length = 0;
+    send({ type: "ui_ready" });
+    await settle();
+    expect(received.filter((m) => m.type === "agent_event" && m.event.type === "engine_notice")).toHaveLength(1);
+  } finally { await close(); }
+});

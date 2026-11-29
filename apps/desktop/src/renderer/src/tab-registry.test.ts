@@ -2499,6 +2499,8 @@ describe("tab-registry — status mirror (slice-R10)", () => {
       running: false,
       needsApproval: false,
       attention: false,
+      backgroundAgents: 0,
+      backgroundTasks: 0,
     });
   });
 
@@ -2583,6 +2585,104 @@ describe("tab-registry — status mirror (slice-R10)", () => {
     expect(statusStore.getState().statuses.get("tab-a")).toMatchObject({ running: false, attention: false });
   });
 
+  describe("background work that ends while the user switches tabs", () => {
+    const count = (n: number, settledAt?: number) =>
+      ({ type: "agent_event" as const, turnId: "detached-subagent", event: { type: "engine_background_agents" as const, count: n, abandoned: false, ...(settledAt === undefined ? {} : { settledAt }) } });
+
+    function twoTabs() {
+      const tabsStore = createTabsStore();
+      const { registry, statusStore } = createTestRegistry(tabsStore);
+      const portA = new FakeMessagePort();
+      const portB = new FakeMessagePort();
+      registry.registerPort("tab-a", "/ws/a", asPort(portA)); // first tab → auto-active
+      registry.registerPort("tab-b", "/ws/b", asPort(portB));
+      portA.emit(HOST_READY("/ws/a", "sess-a"));
+      portB.emit(HOST_READY("/ws/b", "sess-b"));
+      tabsStore.getState().setActiveTab("tab-a");
+      return { tabsStore, statusStore, portA, portB };
+    }
+
+    it("a result that ended while the tab was on screen stays seen: the host's held 0 reaches a tab the user just left", () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(1_000_000);
+        const { tabsStore, statusStore, portA } = twoTabs();
+        vi.setSystemTime(1_000_100);
+        portA.emit(count(1));
+        vi.setSystemTime(1_000_300);
+        tabsStore.getState().setActiveTab("tab-b");
+        // The work ended at 1_000_250, while tab-a was on screen; the held report arrives at 1_000_400, after the switch.
+        vi.setSystemTime(1_000_400);
+        portA.emit(count(0, 1_000_250));
+        expect(statusStore.getState().statuses.get("tab-a")).toMatchObject({ backgroundAgents: 0, attention: false });
+      } finally { vi.useRealTimers(); }
+    });
+
+    it("raises the dot when the work ended after the user had left", () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(1_000_000);
+        const { tabsStore, statusStore, portA } = twoTabs();
+        vi.setSystemTime(1_000_100);
+        portA.emit(count(1));
+        vi.setSystemTime(1_000_200);
+        tabsStore.getState().setActiveTab("tab-b");
+        vi.setSystemTime(1_000_400);
+        portA.emit(count(0, 1_000_350));
+        expect(statusStore.getState().statuses.get("tab-a")).toMatchObject({ backgroundAgents: 0, attention: true });
+      } finally { vi.useRealTimers(); }
+    });
+
+    it("raises the dot for a tab that was in the background the whole time", () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(1_000_000);
+        const { statusStore, portB } = twoTabs();
+        vi.setSystemTime(1_000_100);
+        portB.emit(count(1));
+        vi.setSystemTime(1_000_400);
+        portB.emit(count(0, 1_000_250));
+        expect(statusStore.getState().statuses.get("tab-b")).toMatchObject({ backgroundAgents: 0, attention: true });
+      } finally { vi.useRealTimers(); }
+    });
+
+    it("a tab that was hidden when the work ended and is visited inside the hold gets no dot on screen", () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(1_000_000);
+        const { tabsStore, statusStore, portB } = twoTabs();
+        vi.setSystemTime(1_000_100);
+        portB.emit(count(1));
+        vi.setSystemTime(1_000_300);
+        tabsStore.getState().setActiveTab("tab-b");
+        // The work ended at 1_000_250 while tab-b was hidden; the user opened it before the held report came.
+        vi.setSystemTime(1_000_400);
+        portB.emit(count(0, 1_000_250));
+        expect(statusStore.getState().statuses.get("tab-b")).toMatchObject({ backgroundAgents: 0, attention: false });
+      } finally { vi.useRealTimers(); }
+    });
+
+    it("a tab that comes back and leaves again is asked about its latest stay", () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(1_000_000);
+        const { tabsStore, statusStore, portA } = twoTabs();
+        vi.setSystemTime(1_000_100);
+        portA.emit(count(1));
+        vi.setSystemTime(1_000_200);
+        tabsStore.getState().setActiveTab("tab-b");
+        vi.setSystemTime(1_000_300);
+        tabsStore.getState().setActiveTab("tab-a");
+        vi.setSystemTime(1_000_500);
+        tabsStore.getState().setActiveTab("tab-b");
+        // Ended at 1_000_400, inside the latest stay on tab-a.
+        vi.setSystemTime(1_000_650);
+        portA.emit(count(0, 1_000_400));
+        expect(statusStore.getState().statuses.get("tab-a")?.attention).toBe(false);
+      } finally { vi.useRealTimers(); }
+    });
+  });
+
   it("a respawn does not double-subscribe the tab store; the mirror stays all-false (no phantom attention)", () => {
     const tabsStore = createTabsStore();
     const statusStore = createTabStatusStore();
@@ -2622,6 +2722,8 @@ describe("tab-registry — status mirror (slice-R10)", () => {
       running: false,
       needsApproval: false,
       attention: false,
+      backgroundAgents: 0,
+      backgroundTasks: 0,
     });
   });
 
