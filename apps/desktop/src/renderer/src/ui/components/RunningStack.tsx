@@ -193,6 +193,7 @@ export function RunningStack(props: RunningStackProps): React.ReactElement | nul
           focusedId.current = null;
           setFocusWithin(false);
           setExpandedKey(null);
+          if (!hovered) setDismissed(false);
         }
       }
     }

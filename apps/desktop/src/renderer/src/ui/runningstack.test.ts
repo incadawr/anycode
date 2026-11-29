@@ -402,6 +402,16 @@ describe("RunningStack focus hand-off", () => {
     expect(keyDown(chipOnlyButton(), "Escape").defaultPrevented).toBe(false);
   });
 
+  it("opens the stack again for focus after Escape, a shrink and a widening", () => {
+    const view = mount(stack({ items: [item("a"), item("b")] }));
+    focus(rowButtons()[0]!);
+    keyDown(document.activeElement!, "Escape");
+    view.render(stack({ items: [item("a"), item("b")], chipOnly: true }));
+    focus(chipOnlyButton());
+    view.render(stack({ items: [item("a"), item("b")], chipOnly: false }));
+    expect(region()!.hasAttribute("data-open")).toBe(true);
+  });
+
   it("keeps focus on a row that can be tabbed to after activating a row behind the front one", () => {
     mount(stack({ items: [item("a"), item("b"), item("c")] }));
     focus(rowButtons()[1]!);
