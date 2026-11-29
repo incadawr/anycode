@@ -649,6 +649,18 @@ describe("RunningDeckHost", () => {
     expect(flushReads("")).toBe(titled);
   });
 
+  it("still titles a task that appears later from a call already in the transcript, while another task's call is missing", () => {
+    const list = document.createElement("div");
+    document.body.append(list);
+    const store = createDesktopStore();
+    store.setState({ engine: { id: "claude" }, claudeBackgroundTasks: [{ ...task("y"), description: "" }] } as never);
+    const call = { kind: "tool_call", id: "z", toolCallId: "z", toolName: "Bash", input: { command: "npm test" }, status: "success", modelText: null, snapshots: { before: null, after: null }, subagent: null } as unknown as TranscriptBlock;
+    mountInto(createElement(TabContext.Provider, { value: { tabId: "t", store } },
+      createElement(RunningDeckHost, { listRef: { current: list }, blocks: [call], onJumpToBlock: () => undefined })), list);
+    act(() => store.setState({ claudeBackgroundTasks: [{ ...task("y"), description: "" }, { ...task("z"), description: "" }] } as never));
+    expect(labels().some(label => label?.includes("npm test"))).toBe(true);
+  });
+
   it("shows a task's own description once it has one, even if a title was cached for it", () => {
     const list = document.createElement("div");
     document.body.append(list);

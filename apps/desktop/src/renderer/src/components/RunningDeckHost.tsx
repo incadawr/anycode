@@ -318,26 +318,32 @@ export function RunningDeckHost(props: RunningDeckHostProps) {
   const blocksRef = useRef(blocks);
   blocksRef.current = blocks;
   const titles = useRef(new Map<string, string>());
-  const missedAt = useRef(-1);
+  const missedAt = useRef(new Map<string, number>());
   const untitled = visibleBackgroundTasks(tasks).filter(task => task.status === "running" && !task.description.trim());
   const live = new Set(untitled.map(task => task.taskId));
   for (const id of titles.current.keys()) {
     if (!live.has(id)) titles.current.delete(id);
   }
-  // A call that is not in the transcript is searched for again only once a block has been added, not on every render.
-  let missed = false;
+  // A call that is not in the transcript is searched for again only once a block has been added, not on every render. The length of
+  // the last miss is kept per task, so a task that appears later is still searched for once.
+  for (const id of missedAt.current.keys()) {
+    if (!live.has(id)) missedAt.current.delete(id);
+  }
   for (const task of untitled) {
     if (titles.current.has(task.taskId)) {
       continue;
     }
-    const call = missedAt.current === blocks.length ? undefined : findLastToolCall(blocks, task.toolCallId);
+    if (missedAt.current.get(task.taskId) === blocks.length) {
+      continue;
+    }
+    const call = findLastToolCall(blocks, task.toolCallId);
     if (call === undefined) {
-      missed = true;
+      missedAt.current.set(task.taskId, blocks.length);
     } else {
       titles.current.set(task.taskId, taskDescriptionFromCall(task, call));
+      missedAt.current.delete(task.taskId);
     }
   }
-  missedAt.current = missed ? blocks.length : -1;
   const resolved = untitled.map(task => titles.current.get(task.taskId) ?? "").join("\u0000");
   const rows = useMemo(
     () => deckRowsFrom(tasks, children, task => (task.description.trim() ? undefined : titles.current.get(task.taskId)), coreTasks),
