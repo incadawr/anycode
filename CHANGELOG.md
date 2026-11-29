@@ -7,9 +7,13 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.113] - 2026-11-29
+
 ### Fixed
 
 - New Claude tabs on CLI default can inherit your Claude Code model in trusted workspaces. Explicit picks and project or local model settings take precedence. The picker shows the configured model when Claude lists it.
+- Core sessions keep the model and reasoning effort you picked after a resume, an app restart, a crash, a worktree switch, a connection change or an engine round trip. A saved model the connection no longer offers falls back to its default with a notice.
+- Claude background commands and agents settle with their real outcome after a reconnect, an app restart, a compaction or a reused task ID, and a repeated notification no longer starts an extra follow-up turn.
 
 ## [0.0.112] - 2026-11-29
 
