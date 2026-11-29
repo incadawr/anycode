@@ -412,6 +412,33 @@ describe("RunningStack focus hand-off", () => {
     expect(region()!.hasAttribute("data-open")).toBe(true);
   });
 
+  it("forgets a resting pointer when the pane shrinks to the chip, so the next Escape is not swallowed", () => {
+    const view = mount(stack({ items: [item("a"), item("b")] }));
+    over(rowButtons()[0]!);
+    view.render(stack({ items: [item("a"), item("b")], chipOnly: true }));
+    expect(region()!.hasAttribute("data-open")).toBe(false);
+    const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    act(() => { document.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(false);
+  });
+
+  it("keeps the hovered row expanded while the pointer moves down onto the fold control", () => {
+    vi.useFakeTimers();
+    try {
+      mount(stack({ items: [item("a", { detail: "turn 3" }), item("b")] }));
+      over(rowButtons()[0]!);
+      focus(rowButtons()[0]!);
+      expect(region()!.hasAttribute("data-expanding")).toBe(true);
+      const foot = document.querySelector(".ak-runningstack__foot")!;
+      act(() => { rowButtons()[0]!.dispatchEvent(new MouseEvent("pointerout", { bubbles: true, relatedTarget: foot })); });
+      act(() => { foot.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, relatedTarget: rowButtons()[0]! })); });
+      act(() => { vi.advanceTimersByTime(300); });
+      expect(region()!.hasAttribute("data-expanding")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps focus on a row that can be tabbed to after activating a row behind the front one", () => {
     mount(stack({ items: [item("a"), item("b"), item("c")] }));
     focus(rowButtons()[1]!);

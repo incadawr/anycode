@@ -180,6 +180,13 @@ export function RunningStack(props: RunningStackProps): React.ReactElement | nul
     // The mode flips which half is `display: none`; the browser would drop focus from the hidden half without telling anyone.
     if (prevChipOnly.current !== chipOnly) {
       prevChipOnly.current = chipOnly;
+      if (chipOnly) {
+        // The stack is now `display: none` and no pointerleave will come for a pointer resting on it: forget the hover, or the
+        // stack would stay open in a mode that shows only the chip and its Escape listener would eat the key that cancels the turn.
+        setHovered(false);
+        clearTimer();
+        setExpandedKey(null);
+      }
       const active = document.activeElement;
       const hidden = chipOnly
         ? active?.closest(".ak-runningstack__stack, .ak-runningstack__foot") != null
@@ -466,7 +473,8 @@ export function RunningStack(props: RunningStackProps): React.ReactElement | nul
               );
             })}
           </div>
-          <div className="ak-runningstack__foot">
+          {/* Gliding from an expanded row down to the fold control: the row's collapse timer must not pull the foot out from under the pointer. */}
+          <div className="ak-runningstack__foot" onPointerEnter={clearTimer}>
             {!open && more > 0 && <span className="ak-runningstack__more">{labels.more(more)}</span>}
             <Button
               ref={collapseEl}
