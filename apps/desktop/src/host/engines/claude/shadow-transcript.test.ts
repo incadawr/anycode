@@ -232,6 +232,41 @@ describe("ClaudeShadowTranscriptEngine (cut §1.5 D1/D2)", () => {
     }
   });
 
+  it.each(["before", "after"] as const)("updates the same durable agent result when promotion arrives %s teardown", async timing => {
+    const toolCallId = "agent-call";
+    const start = { type: "subagent_start", toolCallId, agentType: "Explore", description: "Read docs" } as const;
+    const promotion = { ...start, claudeBackground: { startedAt: 1, ...(timing === "after" ? { revived: true as const } : {}) } };
+    const end = { type: "subagent_end", toolCallId, turns: 1, toolCalls: 1, durationMs: -1 } as const;
+    const provisional = { ...end, status: "cancelled" as const, claudeProvisional: "owner-ended" as const };
+    const store = new SqlitePersistenceAdapter(":memory:");
+    const sink = new SqliteClaudeShadowTranscript(store);
+    const record = vi.spyOn(sink, "record");
+    try {
+      const events: AgentEvent[] = [
+        { type: "tool_call", toolCall: { id: toolCallId, name: "Agent", input: {} } },
+        start, { type: "subagent_activity", toolCallId, toolName: "Read", summary: "README.md" },
+        timing === "before" ? promotion : provisional,
+        { type: "tool_result", outcome: { toolCallId, toolName: "Agent", status: "error", modelText: "Owner stopped", durationMs: 1 } },
+      ];
+      const shadow = new ClaudeShadowTranscriptEngine(fakeEngine([events], { model: null, permissionMode: null }), sink, "session", []);
+      await drain(shadow.runTurn("read", fakeOptions()));
+      const [initial] = (await shadow.readTranscript()).filter(item => item.message.role === "tool");
+      const initialId = record.mock.calls[0]?.[1].find(item => (item.data as HistoryItem).id === initial?.id)?.itemId;
+      expect(initialId).toBeDefined();
+      if (timing === "after") shadow.observeSubagent(promotion);
+      shadow.observeSubagent({ ...end, status: "completed" });
+      const [result, duplicate] = (await shadow.readTranscript()).filter(item => item.message.role === "tool");
+      expect(duplicate).toBeUndefined();
+      expect(record.mock.calls.at(-1)?.[1].map(row => row.itemId)).toEqual([initialId]);
+      expect(result?.message).toMatchObject({ content: [{ presentation: { subagent: {
+        final: { status: "completed" }, activity: { entries: [{ toolName: "Read", summary: "README.md" }] },
+      } } }] });
+      expect(shadow["cards"].size).toBe(0);
+    } finally {
+      await store.close();
+    }
+  });
+
   it("forwards every event unchanged and records the projected turn fire-and-forget", async () => {
     const turn1: AgentEvent[] = [
       { type: "turn_start", turn: 1 },

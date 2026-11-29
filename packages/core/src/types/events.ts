@@ -477,6 +477,8 @@ export type AgentEvent =
       type: "subagent_end";
       toolCallId: string;
       status: "completed" | "max_turns" | "cancelled" | "error";
+      /** Claude stopped tracking this card before the actual agent outcome arrived. */
+      claudeProvisional?: "owner-ended" | "snapshot-omitted";
       turns: number;
       /**
        * The run's exact final tool-call count (mirror of the terminal

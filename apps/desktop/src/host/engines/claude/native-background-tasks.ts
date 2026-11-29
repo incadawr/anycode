@@ -158,7 +158,7 @@ export class ClaudeNativeBackgroundTasks {
       const previous = this.current.get(id);
       if (previous && !previous.notified && !this.running.has(id) && !this.foreground.has(id)
         && (previous.runId !== runId || previous.toolCallId !== toolCallId)) {
-        this.previous.set(id, [previous, ...(this.previous.get(id) ?? []).filter(run => !run.notified)]);
+        this.previous.set(id, [previous, ...(this.previous.get(id) ?? [])]);
       }
       if (previous) {
         this.recent.delete(previous);
@@ -170,7 +170,8 @@ export class ClaudeNativeBackgroundTasks {
       const kind = f.task_type === "local_bash" ? "bash" : f.task_type === "monitor" || f.task_type === "local_monitor" ? "monitor" : undefined;
       const foreground = f.is_backgrounded === false;
       if (foreground) this.foreground.add(id);
-      if (foreground || (kind && toolCallId)) {
+      const agent = f.task_type === "local_agent" || f.task_type === undefined;
+      if (foreground || (kind && toolCallId) || (agent && (runId || toolCallId))) {
         this.current.set(id, { runId, toolCallId, ...(foreground ? { foreground: true, parentTaskId } : {}) });
       }
       if (!kind || !toolCallId) return undefined;
@@ -186,7 +187,12 @@ export class ClaudeNativeBackgroundTasks {
       if (!notified) return undefined;
       notified.notified = true;
       delete notified.retiredCommand;
-      if (notified !== run) return undefined; // An older run can arm a turn, but cannot update the reused task's card.
+      if (notified !== run) {
+        const pending = this.previous.get(id)!.filter(candidate => candidate !== notified);
+        if (pending.length > 0) this.previous.set(id, pending);
+        else this.previous.delete(id);
+        return undefined;
+      }
       const old = this.running.get(id) ?? this.recent.get(notified);
       const status = terminalStatus(f.status);
       if (!old || !status) return undefined;

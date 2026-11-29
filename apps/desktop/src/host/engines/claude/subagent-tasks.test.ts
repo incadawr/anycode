@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent } from "@anycode/core";
+import { createDesktopStore } from "../../../renderer/src/store.js";
 import type { ClaudeStreamMessage } from "./protocol.js";
 import { BACKGROUND_AGENTS_ZERO_HOLD_MS, ClaudeSubagentTasks, isClaudeSubagentFrame } from "./subagent-tasks.js";
 
@@ -31,6 +32,24 @@ function system(subtype: string, fields: Record<string, unknown>): ClaudeStreamM
 
 const BACKGROUND_TOOL = "toolu_01AJKBpVVvTVqpg8nKBashrq";
 const FOREGROUND_TOOL = "toolu_01RDu83vHyAmThJmAAheTCUb";
+
+it("keeps the two nested w0-22 runs live after the parent card ends", () => {
+  const store = createDesktopStore();
+  const deliver = (event: AgentEvent) => {
+    if (event.type === "subagent_start" || event.type === "subagent_end") {
+      store.getState().applyHostMessage({ type: "agent_event", turnId: "detached-subagent", event });
+    }
+  };
+  const tasks = new ClaudeSubagentTasks(deliver);
+  try {
+    for (const frame of frames("w0-22-nested-background-agents.jsonl")) {
+      const events = tasks.onFrame(frame);
+      events.forEach(deliver);
+      if (events.some(event => event.type === "subagent_end")) break;
+    }
+    expect([...store.getState().liveClaudeAgents.values()].map(agent => agent.description)).toEqual(["Run sleep 12 echo A", "Run sleep 18 echo B"]);
+  } finally { tasks.dispose(); }
+});
 
 describe("ClaudeSubagentTasks — a real background agent (w0-19)", () => {
   const events = replay("w0-19-background-agent.jsonl");
@@ -218,7 +237,7 @@ describe("ClaudeSubagentTasks — edge cases", () => {
     tasks.onFrame(system("task_started", { task_id: "bg", tool_use_id: "toolu_bg", is_backgrounded: true }));
     tasks.detachLive();
     expect(detached).toEqual([
-      { type: "subagent_end", toolCallId: "toolu_fg", status: "cancelled", turns: 1, toolCalls: 2, durationMs: -1 },
+      { type: "subagent_end", toolCallId: "toolu_fg", status: "cancelled", turns: 1, toolCalls: 2, durationMs: -1, claudeProvisional: "owner-ended" },
     ]);
     // The interrupted agent's late notification is not reported again.
     expect(tasks.onFrame(system("task_notification", { task_id: "fg", status: "stopped" }))).toEqual([]);

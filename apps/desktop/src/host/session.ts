@@ -3455,7 +3455,8 @@ export class Session {
         if (journalSnapshot.coveredTurnIds.length > 0) this.outbound.sendDirect({ type: "presentation_replay_end" });
         if (this.claudeTurnPreview && this.claudeTurnPreview.turnId === this.turnId) this.outbound.sendDirect({ type: "agent_event", ...this.claudeTurnPreview });
         for (const state of this.detachedCardStates.values()) {
-          for (const event of [state.start, state.latest]) {
+          const start = state.finished && state.start?.type === "subagent_start" && state.start.claudeBackground ? undefined : state.start;
+          for (const event of [start, state.latest]) {
             if (event) this.outbound.sendDirect({ type: "agent_event", turnId: "detached-subagent", event });
           }
         }
@@ -5225,7 +5226,7 @@ export class Session {
     return this.imageInputEnabled?.() === true || this.imageFallbackAvailable?.() === true;
   }
 
-  /** Detached events intentionally bypass presentationJournal and durable history; they have no turn, step, or attempt. */
+  /** Send detached events without attributing live activity to the current turn. */
   emitDetachedSubagentEvent(event: AgentEvent): void {
     const wire = sanitizeAgentEvent(event, this.engine.id);
     if (wire.type === "engine_background_agents") {
@@ -5241,6 +5242,10 @@ export class Session {
       this.outbound.sendDirect({ type: "agent_event", turnId: "detached-subagent", event: wire });
       return;
     }
+    let journaled = false;
+    if (wire.type === "subagent_start" || wire.type === "subagent_progress" || wire.type === "subagent_activity" || wire.type === "subagent_end") {
+      if (this.engine.id === "claude") journaled = this.presentationJournal.recordDetachedClaudeCard(wire);
+    }
     if (wire.type === "subagent_start" || wire.type === "subagent_progress" || wire.type === "subagent_end") {
       const state = this.detachedCardStates.get(wire.toolCallId) ?? { finished: false };
       if (wire.type === "subagent_start") {
@@ -5248,20 +5253,21 @@ export class Session {
         if (wire.claudeBackground?.revived) {
           state.finished = false;
           delete state.latest;
-          this.presentationJournal.recordDetachedRevival(wire);
         }
       }
-      else if (!state.finished) state.latest = wire;
-      if (wire.type === "subagent_end") {
+      else if (wire.type === "subagent_end") {
+        state.latest = wire;
         state.finished = true;
-        this.presentationJournal.recordDetachedTerminal(wire);
-      }
+        if (this.engine.id !== "claude") this.presentationJournal.recordDetachedTerminal(wire);
+      } else if (!state.finished) state.latest = wire;
       this.detachedCardStates.delete(wire.toolCallId);
       this.detachedCardStates.set(wire.toolCallId, state);
       const finished = [...this.detachedCardStates].filter(([, value]) => value.finished);
       if (finished.length > 500) this.detachedCardStates.delete(finished[0]![0]);
     }
-    this.outbound.emit({ type: "agent_event", turnId: "detached-subagent", event: wire });
+    const message = { type: "agent_event", turnId: "detached-subagent", event: wire } as const;
+    if (journaled) this.outbound.sendDirect(message);
+    else this.outbound.emit(message);
   }
 
   private rememberClaudeBackgroundTask(event: Extract<WireAgentEvent, { type: "claude_background_task" }>): void {

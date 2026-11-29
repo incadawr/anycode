@@ -51,6 +51,7 @@ interface TrackedTask {
   description: string;
   startedAt: number;
   backgroundReported: boolean;
+  omitted?: true;
   /**
    * The CLI's `run_id`: one per run of the agent, while the task_id stays the
    * same across SendMessage resumes. A late frame of an earlier run must not
@@ -135,7 +136,7 @@ export class ClaudeSubagentTasks {
 
   /** Check before translating: translation consumes a terminal task. */
   knowsNotification(frame: ClaudeStreamMessage): boolean {
-    return frame.type === "system" && frame.subtype === "task_notification" && this.taskFor(frame as Record<string, unknown>) !== undefined;
+    return frame.type === "system" && frame.subtype === "task_notification" && this.taskFor(frame as Record<string, unknown>, true) !== undefined;
   }
 
   /**
@@ -156,13 +157,16 @@ export class ClaudeSubagentTasks {
       events.length = 0;
     }
     if (changed) this.syncBackgroundCards(events);
+    if (frame.type === "system" && frame.subtype === "background_tasks_changed" && Array.isArray(frame.tasks)) {
+      this.settleOmittedCards(events);
+    }
     return events;
   }
 
   private syncBackgroundCards(events: AgentEvent[]): void {
     for (const [id, task] of this.retiredCards) {
       const entry = this.census.get(id);
-      if (entry?.kind === "agent" && entry.retiredByOwner) continue;
+      if (entry?.kind === "agent" && (entry.retiredByOwner || task.omitted)) continue;
       this.retiredCards.delete(id);
       if (entry?.kind !== "agent" || entry.runId !== task.runId || entry.toolUseId !== task.toolCallId || !this.hasLiveBackgroundLineage(id)) continue;
       this.tasks.set(id, task);
@@ -176,6 +180,18 @@ export class ClaudeSubagentTasks {
       const start = this.startEvent(task);
       if (task.detached) this.detach(start);
       else events.push(start);
+    }
+  }
+
+  private settleOmittedCards(events: AgentEvent[]): void {
+    for (const [id, task] of this.tasks) {
+      if (!task.backgroundReported || this.hasLiveBackgroundLineage(id)) continue;
+      task.omitted = true;
+      this.settle(id, task);
+      if (this.census.has(id)) this.retiredCards.set(id, task);
+      const end = this.endEvent(task, "cancelled", -1, "snapshot-omitted");
+      if (task.detached) this.detach(end);
+      else events.push(end);
     }
   }
 
@@ -229,9 +245,10 @@ export class ClaudeSubagentTasks {
       task.detached = true;
       if (task.backgrounded || this.census.get(taskId)?.running) continue;
       const entry = this.census.get(taskId);
-      if (entry?.kind === "agent" && entry.retiredByOwner) this.retiredCards.set(taskId, task);
+      const retired = entry?.kind === "agent" && entry.retiredByOwner;
+      if (retired) this.retiredCards.set(taskId, task);
       this.settle(taskId, task);
-      this.detach(this.endEvent(task, "cancelled", -1));
+      this.detach(this.endEvent(task, "cancelled", -1, retired ? "owner-ended" : undefined));
     }
     for (const id of this.retiredCards.keys()) {
       if (!this.census.has(id)) this.retiredCards.delete(id);
@@ -316,6 +333,7 @@ export class ClaudeSubagentTasks {
       // The new run counts from the last cumulative count the old one saw.
       this.settle(taskId, running);
     }
+    this.retiredCards.delete(taskId);
     const seen = this.history.get(taskId);
     const runId = text(fields.run_id);
     const agentCall = seen?.agentCall ?? toolCallId;
@@ -369,10 +387,11 @@ export class ClaudeSubagentTasks {
   }
 
   private onNotification(fields: Record<string, unknown>): { task?: TrackedTask; events: AgentEvent[] } {
-    const found = this.taskFor(fields);
+    const found = this.taskFor(fields, true);
     if (found === undefined) return { events: [] };
     const { taskId, task } = found;
     const usage = record(fields.usage);
+    this.retiredCards.delete(taskId);
     task.toolCalls = this.ownToolCalls(task, usage?.tool_uses);
     this.settle(taskId, task);
     return {
@@ -386,8 +405,10 @@ export class ClaudeSubagentTasks {
     };
   }
 
-  private endEvent(task: TrackedTask, status: SubagentEndStatus, durationMs: number): AgentEvent {
-    return { type: "subagent_end", toolCallId: task.toolCallId, status, turns: this.turns(task), toolCalls: task.toolCalls, durationMs };
+  private endEvent(task: TrackedTask, status: SubagentEndStatus, durationMs: number,
+    claudeProvisional?: Extract<AgentEvent, { type: "subagent_end" }>["claudeProvisional"]): AgentEvent {
+    return { type: "subagent_end", toolCallId: task.toolCallId, status, turns: this.turns(task), toolCalls: task.toolCalls, durationMs,
+      ...(claudeProvisional ? { claudeProvisional } : {}) };
   }
 
   /** This run's own tool calls out of the CLI's cumulative count; an absent count keeps the last one. */
@@ -424,10 +445,11 @@ export class ClaudeSubagentTasks {
    * run_id when both carry one, else the same tool_use_id when the frame
    * names one. A frame of an earlier run of the task matches nothing.
    */
-  private taskFor(fields: Record<string, unknown>): { taskId: string; task: TrackedTask } | undefined {
+  private taskFor(fields: Record<string, unknown>, notification = false): { taskId: string; task: TrackedTask } | undefined {
     const taskId = text(fields.task_id);
     if (taskId === undefined) return undefined;
-    const task = this.tasks.get(taskId);
+    const retired = this.retiredCards.get(taskId);
+    const task = this.tasks.get(taskId) ?? (notification && retired?.omitted ? retired : undefined);
     if (task === undefined) return undefined;
     const runId = text(fields.run_id);
     if (runId !== undefined && task.runId !== undefined) return runId === task.runId ? { taskId, task } : undefined;

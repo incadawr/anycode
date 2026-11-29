@@ -106,6 +106,7 @@ export function settledStatus(block: Pick<ToolCallBlock, "status"> & Partial<Pic
  * settled launch with no telemetry is never a live one.)
  */
 export function isOutcomeLost(block: Pick<ToolCallBlock, "toolName" | "status" | "input"> & Partial<Pick<ToolCallBlock, "subagent" | "subagentOutcomeUnknown">>): boolean {
+  if (block.subagent?.final?.claudeProvisional === "snapshot-omitted") return true;
   if (block.status !== "success" || block.subagent != null) return false;
   if (block.subagentOutcomeUnknown) return true;
   return block.toolName === "Agent" &&

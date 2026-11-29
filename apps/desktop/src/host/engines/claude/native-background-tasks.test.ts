@@ -157,6 +157,17 @@ describe("native background tasks whose notification is lost", () => {
       .toMatchObject({ toolCallId: "tool-a", status: "running", startedAt: original.startedAt, kind: "bash" });
   });
 
+  it("forgets a superseded run once its notification arrives", () => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    start(tasks, "same", { run_id: "a", tool_use_id: "tool-a" });
+    tasks.onFrame(frame("task_updated", { task_id: "same", run_id: "a", patch: { status: "completed" } }));
+    start(tasks, "same", { run_id: "b", tool_use_id: "tool-b" });
+    const older = frame("task_notification", { task_id: "same", run_id: "a", tool_use_id: "tool-a", status: "completed" });
+    expect(tasks.knowsNotification(older)).toBe(true);
+    expect(tasks.onFrame(older)).toBeUndefined();
+    expect(tasks.knowsNotification(older)).toBe(false);
+  });
+
   it("retains old identities while bounding notification enrichment", () => {
     const tasks = new ClaudeNativeBackgroundTasks();
     for (let i = 0; i < 700; i += 1) {

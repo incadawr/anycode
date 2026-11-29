@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ClaudeStreamMessage } from "./protocol.js";
-import { countWorkingBackgroundAgents, EMPTY_AGENT_CENSUS, reduceAgentCensus, type AgentCensus } from "./agent-census.js";
+import { countWorkingBackgroundAgents, EMPTY_AGENT_CENSUS, reduceAgentCensus, retireOwnerForeground, type AgentCensus } from "./agent-census.js";
 
 const FIXTURES_DIR = join(new URL(".", import.meta.url).pathname, "contract", "fixtures");
 
@@ -85,6 +85,33 @@ describe("agent census over real captures", () => {
 });
 
 describe("agent census rules", () => {
+  it.each(["before", "after"])("keeps counting a waiting agent when its Bash backgrounds %s teardown", timing => {
+    let census = fold(
+      started("agent", { run_id: "agent-run", is_backgrounded: false }),
+      system("task_started", { task_id: "bash", task_type: "local_bash", run_id: "bash-run", parent_task_id: "agent", is_backgrounded: false }),
+    );
+    if (timing === "after") census = retireOwnerForeground(census);
+    for (const task_id of ["agent", "bash"]) {
+      census = reduceAgentCensus(census, system("task_updated", { task_id, run_id: `${task_id}-run`, patch: { is_backgrounded: true } }));
+    }
+    if (timing === "before") census = retireOwnerForeground(census);
+    census = reduceAgentCensus(census, system("task_updated", { task_id: "agent", patch: { status: "completed" } }));
+    expect(countWorkingBackgroundAgents(census)).toBe(1);
+    census = reduceAgentCensus(census, system("task_notification", { task_id: "bash", status: "completed" }));
+    expect(countWorkingBackgroundAgents(census)).toBe(0);
+  });
+
+  it("does not attach a retired command to a new run of its parent", () => {
+    let census = retireOwnerForeground(fold(
+      started("agent", { run_id: "first", is_backgrounded: false }),
+      system("task_started", { task_id: "bash", task_type: "local_bash", parent_task_id: "agent", is_backgrounded: false }),
+    ));
+    census = reduceAgentCensus(census, started("agent", { run_id: "second" }));
+    census = reduceAgentCensus(census, system("task_updated", { task_id: "bash", patch: { is_backgrounded: true } }));
+    census = reduceAgentCensus(census, system("task_updated", { task_id: "agent", patch: { status: "completed" } }));
+    expect(countWorkingBackgroundAgents(census)).toBe(0);
+  });
+
   it("ignores non-agent tasks", () => {
     expect(countWorkingBackgroundAgents(fold(started("b1", { task_type: "local_bash", is_backgrounded: true })))).toBe(0);
     expect(countWorkingBackgroundAgents(fold(started("b2", { task_type: "local_bash", is_backgrounded: true, owned_by_subagent: "a1" })))).toBe(0);

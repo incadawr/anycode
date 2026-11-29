@@ -69,15 +69,17 @@ export class PresentationJournal {
     }
   }
 
-  /** Remove the provisional cancellation when Claude confirms the same run is still live. */
-  recordDetachedRevival(event: Extract<WireAgentEvent, { type: "subagent_start" }>): void {
+  /** Fold detached Claude card events into their launch turn in arrival order, before its footer. */
+  recordDetachedClaudeCard(event: Extract<WireAgentEvent, { type: "subagent_start" | "subagent_progress" | "subagent_activity" | "subagent_end" }>): boolean {
     for (const turn of this.turns) {
-      const index = turn.events.findIndex(entry => entry.event.type === "subagent_start" && entry.event.toolCallId === event.toolCallId);
-      if (index < 0) continue;
-      const end = turn.events[index + 1]?.event;
-      if (end?.type === "subagent_end" && end.toolCallId === event.toolCallId && end.status === "cancelled") turn.events.splice(index + 1, 1);
-      return;
+      const start = turn.events.find(entry => entry.event.type === "subagent_start" && entry.event.toolCallId === event.toolCallId);
+      if (!start) continue;
+      const footer = turn.events.findIndex(entry => entry.event.type === "loop_end");
+      turn.events.splice(footer < 0 ? turn.events.length : footer, 0, { ...start, event: { ...event } });
+      this.trimEvents(turn);
+      return true;
     }
+    return false;
   }
 
   private trimEvents(turn: PresentationTurn): void {

@@ -757,7 +757,7 @@ describe("RunningDeckHost", () => {
     act(() => deliver(start));
     expect(list.querySelector(".ak-runningstack__row")).toBeNull();
     if (timing === "after") {
-      act(() => deliver({ type: "subagent_end", toolCallId: "agent", turns: 1, durationMs: -1, status: "cancelled" }));
+      act(() => deliver({ type: "subagent_end", toolCallId: "agent", turns: 1, durationMs: -1, status: "cancelled", claudeProvisional: "owner-ended" }));
       expect(card()).toMatchObject({ subagent: { final: { status: "cancelled" } } });
     }
     act(() => {
@@ -770,6 +770,25 @@ describe("RunningDeckHost", () => {
     act(() => deliver({ type: "subagent_end", toolCallId: "agent", turns: 1, durationMs: 100, status: "completed" }));
     expect(card()).toMatchObject({ subagent: { final: { status: "completed" } } });
     expect(list.querySelector(".ak-runningstack__row")).toBeNull();
+  });
+
+  it("lists the two w0-22 children without jump targets after their parent finishes", () => {
+    const list = document.createElement("div");
+    document.body.append(list);
+    const store = createDesktopStore();
+    store.setState({ engine: { id: "claude" } } as never);
+    const deliver = (event: AgentEvent) => store.getState().applyHostMessage({ type: "agent_event", turnId: "detached-subagent", event } as never);
+    mountInto(createElement(TabContext.Provider, { value: { tabId: "t", store } },
+      createElement(RunningDeckHost, { listRef: { current: list }, blocks: [], onJumpToBlock: () => undefined })), list);
+    act(() => {
+      for (const [toolCallId, description] of [["parent", "Nested parallel sleep-echo task"], ["a", "Run sleep 12 echo A"], ["b", "Run sleep 18 echo B"]] as const) {
+        deliver({ type: "subagent_start", toolCallId, description, agentType: "general-purpose", claudeBackground: { startedAt: 1 } });
+      }
+      deliver({ type: "subagent_end", toolCallId: "parent", status: "completed", turns: 1, durationMs: 1 });
+      deliver({ type: "engine_background_agents", count: 2, abandoned: false });
+    });
+    expect(store.getState().engineBackgroundAgents.count).toBe(2);
+    expect(labels().sort()).toEqual(["general-purpose: Run sleep 12 echo A, running", "general-purpose: Run sleep 18 echo B, running"]);
   });
 
   it("shows a task's own description once it has one, even if a title was cached for it", () => {

@@ -239,8 +239,8 @@ export function formatSubagentCounters(subagent: SubagentSubStatus): string {
     const turnSegment = subagent.engine === "codex" ? "" : `turn ${subagent.turns} · `;
     return `${prefix}${turnSegment}${toolCalls}${lastTool}`;
   }
-  const label = subagent.final.finalTurnFinishReason === "length"
-    ? "Truncated (output limit)"
+  const label = subagent.final.claudeProvisional === "snapshot-omitted" ? "Unknown"
+    : subagent.final.finalTurnFinishReason === "length" ? "Truncated (output limit)"
     : SUBAGENT_FINAL_LABELS[subagent.final.status];
   // A negative duration = a detached child that ended before this renderer saw
   // its last turn (App.tsx resolveChildRowCard): the outcome is known, the time is not.
@@ -1409,7 +1409,7 @@ export function cardShowsRunning(
 ): boolean {
   if (block.subagent != null) return block.subagent.final === null;
   if (block.toolName === "Bash" || block.toolName === "Monitor") {
-    return block.status === "success" && linkedTask?.status === "running";
+    return linkedTask?.status === "running" && linkedTask.foreground !== true;
   }
   if (isBackgroundAgent(block)) return block.status === "running";
   return false;
@@ -2291,7 +2291,7 @@ export function ToolCallHeaderRow({
         {replChild?.durationMs !== undefined && (
           <span className="tool-call-name">{Math.round(replChild.durationMs)} ms</span>
         )}
-        <span className="tool-call-status-badge" title={invalidInputDetail(block) ?? undefined}>{backgroundTask !== undefined && block.status === "success" ? backgroundCardStatus(backgroundTask).label : statusLabel(block)}</span>
+        <span className="tool-call-status-badge" title={invalidInputDetail(block) ?? undefined}>{backgroundTask !== undefined ? backgroundCardStatus(backgroundTask).label : statusLabel(block)}</span>
         {/* CUT-S2 §2.5 (C3): the session-child badge lives in the
             ALWAYS-visible toggle row, not just the expanded body below — an
             Agent card defaults to COLLAPSED in every status
@@ -2476,7 +2476,7 @@ function StandardToolCallCard({ block, enter = false, replChild }: ToolCallCardP
       : { model: inheritedParentModel, engine: liveParentIdentity.engine };
   const previewAction = useArtifactPreviewAction(previewablePathOf(block.toolName, block.input));
   const linkedTask = useLinkedBackgroundTask(block.toolCallId);
-  const backgroundTask = block.status === "success" ? linkedTask : undefined;
+  const backgroundTask = block.status === "success" || cardShowsRunning(block, linkedTask) ? linkedTask : undefined;
   const cardTone = backgroundTask !== undefined ? backgroundCardStatus(backgroundTask).tone : statusTone(block);
 
   const isDiffable = block.toolName === "Write" || block.toolName === "Edit";

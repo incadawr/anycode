@@ -286,6 +286,7 @@ export interface SubagentSubStatus {
   responseModel?: string;
   final: {
     status: "completed" | "max_turns" | "cancelled" | "error";
+    claudeProvisional?: Extract<WireAgentEvent, { type: "subagent_end" }>["claudeProvisional"];
     durationMs: number;
     failureReason?: string;
     /**
@@ -1464,6 +1465,8 @@ export interface DesktopState {
   waitingSubagents: ReadonlySet<string>;
   /** Only starts observed on this host connection count. History alone never proves liveness. */
   liveSubagents: ReadonlySet<string>;
+  /** Native Claude runs can have no top-level transcript card (nested agents). */
+  liveClaudeAgents: ReadonlyMap<string, { agentType: string; description: string; startedAt: number }>;
   /** Transient toast-channel notice; null when nothing is pending. Fed by the reducer, rendered by MVP.5. */
   notice: Notice | null;
   /**
@@ -1923,6 +1926,8 @@ interface SessionSlice {
   waitingSubagents: ReadonlySet<string>;
   /** Only starts observed on this host connection count. History alone never proves liveness. */
   liveSubagents: ReadonlySet<string>;
+  /** Native Claude runs can have no top-level transcript card (nested agents). */
+  liveClaudeAgents: ReadonlyMap<string, { agentType: string; description: string; startedAt: number }>;
   notice: Notice | null;
   /** see DesktopState.waitingForNetwork. */
   waitingForNetwork: boolean;
@@ -2020,6 +2025,7 @@ function initialSessionSlice(): SessionSlice {
     unattended: false,
     waitingSubagents: new Set<string>(),
     liveSubagents: new Set<string>(),
+    liveClaudeAgents: new Map(),
     notice: null,
     waitingForNetwork: false,
     // GitHub #6: cleared by every respawn/reset — a folder that came back and
@@ -3239,11 +3245,14 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
       set(state => {
         const index = state.transcript.findIndex(block => block.kind === "tool_call" && block.toolCallId === toolCallId);
         const block = state.transcript[index];
-        if (block?.kind !== "tool_call") return state;
-        const final = block.subagent?.final;
-        if (final && !(claudeBackground?.revived && final.status === "cancelled")) return state;
+        const final = block?.kind === "tool_call" ? block.subagent?.final : undefined;
+        if (final && !(claudeBackground?.revived && final.claudeProvisional === "owner-ended")) return state;
+        const background = claudeBackground && !state.liveClaudeAgents.has(toolCallId)
+          ? { liveClaudeAgents: new Map(state.liveClaudeAgents).set(toolCallId, { agentType, description, startedAt: claudeBackground.startedAt }) }
+          : {};
+        if (block?.kind !== "tool_call") return background;
         if (!claudeBackground && (block.status === "error" || block.status === "cancelled")) return state;
-        if (state.liveSubagents.has(toolCallId) && (claudeBackground === undefined || block.subagent?.claudeBackgroundStartedAt === claudeBackground.startedAt)) return state;
+        if (state.liveSubagents.has(toolCallId) && (claudeBackground === undefined || block.subagent?.claudeBackgroundStartedAt === claudeBackground.startedAt)) return background;
         const transcript = state.transcript.slice();
         const subagent = block.subagent ?? {
           agentType, description, model, engine,
@@ -3254,7 +3263,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
           ...block,
           subagent: { ...subagent, final: null, ...(claudeBackground ? { claudeBackgroundStartedAt: claudeBackground.startedAt } : {}) },
         };
-        return { transcript, liveSubagents: new Set(state.liveSubagents).add(toolCallId) };
+        return { transcript, liveSubagents: new Set(state.liveSubagents).add(toolCallId), ...background };
       });
     }
 
@@ -3466,11 +3475,13 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
         grantedTurns: number;
         lastRefusal?: string;
       },
+      claudeProvisional?: NonNullable<SubagentSubStatus["final"]>["claudeProvisional"],
     ): void {
       flushDeltas();
       set((state) => {
         const transcript = state.transcript.map((block) => {
-          if (block.kind !== "tool_call" || block.toolCallId !== toolCallId || !block.subagent || block.subagent.final !== null) {
+          if (block.kind !== "tool_call" || block.toolCallId !== toolCallId || !block.subagent ||
+            (block.subagent.final !== null && !(block.subagent.final.claudeProvisional === "snapshot-omitted" && !claudeProvisional))) {
             return block;
           }
           const settled: SubagentSubStatus = {
@@ -3483,6 +3494,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             final: {
               status,
               durationMs,
+              ...(claudeProvisional ? { claudeProvisional } : {}),
               ...(responseModel !== undefined ? { responseModel } : {}),
               ...(finalTurnFinishReason !== undefined ? { finalTurnFinishReason } : {}),
               ...(ceiling !== undefined ? { ceiling } : {}),
@@ -3497,7 +3509,9 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
           delete settled.stalled;
           return { ...block, subagent: settled };
         });
-        return { transcript, ...settledSubagent(state, toolCallId) };
+        const liveClaudeAgents = state.liveClaudeAgents.has(toolCallId) ? new Map(state.liveClaudeAgents) : undefined;
+        liveClaudeAgents?.delete(toolCallId);
+        return { transcript, ...settledSubagent(state, toolCallId), ...(liveClaudeAgents ? { liveClaudeAgents } : {}) };
       });
     }
 
@@ -4012,7 +4026,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
 
       if (message.conversationRestored) {
         drainPendingDeltas();
-        set({ transcript: [], waitingSubagents: new Set(), liveSubagents: new Set(), contextUsage: null });
+        set({ transcript: [], waitingSubagents: new Set(), liveSubagents: new Set(), liveClaudeAgents: new Map(), contextUsage: null });
       }
       const shortId = message.safetyCheckpointId?.slice(0, 8);
       set({
@@ -4925,6 +4939,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             event.model,
             event.engine,
             event.ceiling,
+            event.claudeProvisional,
           );
           return;
         // Per-child-tool activity (slice P7.18/F16b, design §4 W2): additive
@@ -5394,7 +5409,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             return;
           case "claude_restart_state":
             // The CLI process has stopped. Its native agents cannot send a final event.
-            set({ claudeRestartAvailable: message.available, ...(message.available ? { liveSubagents: new Set<string>(), waitingSubagents: new Set<string>() } : {}) });
+            set({ claudeRestartAvailable: message.available, ...(message.available ? { liveSubagents: new Set<string>(), waitingSubagents: new Set<string>(), liveClaudeAgents: new Map() } : {}) });
             return;
           case "host_ready":
             // A `host_ready` on a store that already has session state only
@@ -6291,7 +6306,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
                   return { ...started, ...(started.parentRequestId ? { status: "finished" as const } : {}), terminalReason: terminal.reason as NonNullable<OrchestrationDelivery["terminalReason"]> };
                 });
               }
-              return { transcript, modelTurns: projection.getState().modelTurns, continueOffer: projection.getState().continueOffer, ...(!isCore ? { sessionTokens: projection.getState().sessionTokens } : {}), ...reconcileQueuedRetries(state.promptQueue, deliveries) };
+              return { transcript, liveClaudeAgents: projection.getState().liveClaudeAgents, modelTurns: projection.getState().modelTurns, continueOffer: projection.getState().continueOffer, ...(!isCore ? { sessionTokens: projection.getState().sessionTokens } : {}), ...reconcileQueuedRetries(state.promptQueue, deliveries) };
             });
             // A refused steer that became a later turn has already been sent.
             // Its original request id survives queue draining in the journal.
@@ -6762,6 +6777,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             // not forwarded to a non-owning engine, so they would stay "running" (pill, composer list, cards) forever. Settle them here,
             // flagged as an abandon so the sidebar mirror raises no completion dot.
             if (message.engine !== "claude") {
+              if (get().liveClaudeAgents.size > 0) set({ liveClaudeAgents: new Map() });
               set((current) => {
                 if (!current.claudeBackgroundTasks.some((task) => task.status === "running")) return current;
                 const orphan = <T extends { status: string }>(task: T): T => (task.status === "running" ? { ...task, status: "unknown" } : task);
