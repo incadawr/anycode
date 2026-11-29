@@ -5371,4 +5371,29 @@ describe("ClaudeEngine — report turns after nested agents (CLI 2.1.330 capture
   it("w0-25: the agent's own stopped notification after an interrupt leaves nothing pending", async () => {
     await expectNothingWaitedFor("w0-25-interrupt-kills-running-agent.jsonl", 0);
   });
+
+  it("w0-28: a TaskStop of a main-session background command inside the owner turn waits for no report turn", async () => {
+    // w0-28 (CLI 2.1.332): the model starts `sleep 100` in the background and stops it with TaskStop.
+    // `task_updated killed` and `task_notification stopped` arrive inside the turn, and no
+    // report turn follows, though the command is the main session's own.
+    const transport = new FakeTransport({ frames: remapSession(bareFrames("w0-28-taskstop-main-session-command.jsonl")), contextUsage: { totalTokens: 1, maxTokens: 2 } });
+    const engine = engineWith(transport);
+    const native: Promise<AgentEvent[]>[] = [];
+    engine.onNativeTurn = (turn) => native.push(collect(turn));
+    engine.onDetachedEvent = () => {};
+    try {
+      await collect(engine.runTurn("stop it", { signal: new AbortController().signal }));
+      expect(pendingNotifications(engine)).toEqual([]);
+      expect(engineFlag(engine, "unmatchedNotification")).toBe(false);
+      // A later turn the engine did not ask for is foreign, not adopted.
+      transport.push({ type: "system", subtype: "init", model: "default", permissionMode: "default", cwd: "/work", tools: [], mcp_servers: [], slash_commands: [], skills: [], capabilities: [] } as unknown as ClaudeStreamMessage);
+      transport.push(foreignAssistantFrame("stray", "STRAY"));
+      transport.push(foreignResultFrame("stray"));
+      for (const frame of ownerFrames("after")) transport.enqueue(frame);
+      const owner = await collect(engine.runTurn("after", { signal: new AbortController().signal }));
+      expect(native).toHaveLength(0);
+      expect(owner.some((event) => event.type === "error")).toBe(false);
+      expect(owner.filter(isForeignNotice)).toHaveLength(1);
+    } finally { await engine.dispose("session-close"); }
+  });
 });

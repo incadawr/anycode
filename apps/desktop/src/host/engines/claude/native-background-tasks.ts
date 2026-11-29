@@ -143,12 +143,13 @@ export class ClaudeNativeBackgroundTasks {
 
   /**
    * True for a terminal notification after which the CLI starts NO turn of its own, so nothing may wait for one. Three kinds
-   * (CLI 2.1.330 captures):
+   * (CLI 2.1.330 and 2.1.332 captures):
    * - a foreground task: it settles the running tool call itself (w0-20, w0-21);
    * - a task a subagent owns: the subagent's own report covers it, the main session gets no turn (w0-23, w0-24). The ownership
    *   stays with the run through a backgrounding patch;
-   * - work that was stopped or killed, whether a command after an interrupt (w0-24) or the agent itself (w0-25). Asked even for a
-   *   run this tracker does not know: a stopped agent is a known task to the subagent census, not to this tracker.
+   * - work that was stopped or killed: a command after an interrupt (w0-24), the agent itself (w0-25), or a main-session command
+   *   the model stops with TaskStop (w0-28). Every captured stop gives no turn, so any stop is treated alike. Asked even for a run
+   *   this tracker does not know: a stopped agent is a known task to the subagent census, not to this tracker.
    */
   takeTurnlessCompletion(frame: ClaudeStreamMessage): boolean {
     if (frame.type !== "system" || frame.subtype !== "task_notification") return false;
