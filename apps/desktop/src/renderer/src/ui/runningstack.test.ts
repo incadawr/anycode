@@ -362,3 +362,42 @@ describe("RunningStack", () => {
     expect(css).not.toContain("-webkit-line-clamp");
   });
 });
+
+describe("RunningStack focus hand-off", () => {
+  const chipOnlyButton = () => document.querySelector<HTMLButtonElement>(".ak-runningstack__chip-only")!;
+
+  it("lands Escape on the live front row once the frozen order is released", () => {
+    const a = item("a"), b = item("b");
+    const view = mount(stack({ items: [a, b] }));
+    over(rowButtons()[0]!);
+    focus(rowButtons()[1]!);
+    view.render(stack({ items: [item("n"), a, b] }));
+    expect(rowButtons()).toHaveLength(2);
+    keyDown(document.activeElement!, "Escape");
+    expect(document.activeElement?.getAttribute("aria-label")).toContain("run n");
+    expect((document.activeElement as HTMLElement).tabIndex).not.toBe(-1);
+  });
+
+  it("moves focus off the chip-only button when the pane grows until rows fit", () => {
+    const view = mount(stack({ items: [item("a"), item("b")], chipOnly: true }));
+    focus(chipOnlyButton());
+    view.render(stack({ items: [item("a"), item("b")], chipOnly: false }));
+    expect(document.activeElement).not.toBe(chipOnlyButton());
+    expect(region()!.contains(document.activeElement)).toBe(true);
+  });
+
+  it("moves focus out of the hidden stack when the pane shrinks to the chip", () => {
+    const view = mount(stack({ items: [item("a"), item("b")] }));
+    focus(rowButtons()[0]!);
+    view.render(stack({ items: [item("a"), item("b")], chipOnly: true }));
+    expect(document.activeElement?.closest(".ak-runningstack__stack, .ak-runningstack__foot")).toBeNull();
+    expect(region()!.contains(document.activeElement)).toBe(true);
+  });
+
+  it("keeps focus on a row that can be tabbed to after activating a row behind the front one", () => {
+    mount(stack({ items: [item("a"), item("b"), item("c")] }));
+    focus(rowButtons()[1]!);
+    act(() => rowButtons()[1]!.click());
+    expect((document.activeElement as HTMLElement).tabIndex).not.toBe(-1);
+  });
+});

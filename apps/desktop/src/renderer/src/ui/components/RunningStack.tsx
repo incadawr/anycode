@@ -159,7 +159,8 @@ export function RunningStack(props: RunningStackProps): React.ReactElement | nul
   const stackEl = useRef<HTMLDivElement | null>(null);
   // Set by the click handlers that swap the chip and the rows, so focus lands on a live element
   // whether or not the browser fires blur for the node it removes.
-  const pendingFocus = useRef<"chip" | "foot" | null>(null);
+  const pendingFocus = useRef<"chip" | "foot" | "front" | null>(null);
+  const prevChipOnly = useRef(chipOnly);
 
   const setRegion = useCallback((el: HTMLDivElement | null) => {
     regionEl.current = el;
@@ -176,11 +177,23 @@ export function RunningStack(props: RunningStackProps): React.ReactElement | nul
   }, []);
 
   useLayoutEffect(() => {
+    // The mode flips which half is `display: none`; the browser would drop focus from the hidden half without telling anyone.
+    if (prevChipOnly.current !== chipOnly) {
+      prevChipOnly.current = chipOnly;
+      const active = document.activeElement;
+      const hidden = chipOnly
+        ? active?.closest(".ak-runningstack__stack, .ak-runningstack__foot") != null
+        : active === chipOnlyEl.current;
+      if (hidden && regionEl.current?.contains(active)) {
+        pendingFocus.current = "front";
+      }
+    }
     const pending = pendingFocus.current;
     pendingFocus.current = null;
     if (pending !== null) {
       // In chip-only mode the rows and the foot are `display: none` and cannot take focus; the chip-only button is what shows.
-      const target = pending === "chip" ? chipEl.current : chipOnly ? chipOnlyEl.current : collapseEl.current ?? [...rowEls.current.values()][0];
+      const frontEl = mounted[0] === undefined ? undefined : rowEls.current.get(mounted[0].key);
+      const target = pending === "chip" ? chipEl.current : chipOnly ? chipOnlyEl.current : pending === "front" ? frontEl ?? collapseEl.current : collapseEl.current ?? frontEl;
       if (target?.isConnected) {
         target.focus({ preventScroll: true });
         if (document.activeElement === target) {
@@ -318,14 +331,11 @@ export function RunningStack(props: RunningStackProps): React.ReactElement | nul
       clearTimer();
       setExpandedKey(null);
       setDismissed(true);
-      // Closing leaves only the front rows peeking, clipped, with all but the first out of the tab order: focus on a row behind the
-      // front one would stay on something the user cannot see, and Enter would activate it. Bring it to the front row.
-      const frontRow = first === undefined ? undefined : rowEls.current.get(first.key);
+      // Closing releases the frozen list and leaves only the front rows peeking: focus on a row behind the front one would sit on
+      // something the user cannot see. Which row is in front is only known once the dismissal commits, so the layout effect lands it.
       const active = document.activeElement;
-      // Only from a row: the fold control and the chip are in the foot, visible and in the tab order, and keep the focus they have.
-      if (frontRow !== undefined && active !== frontRow && active instanceof Element && active.closest(".ak-runningstack__stack") !== null) {
-        const target = chipOnly ? chipOnlyEl.current : frontRow;
-        target?.focus({ preventScroll: true });
+      if (active instanceof Element && active.closest(".ak-runningstack__stack") !== null) {
+        pendingFocus.current = "front";
       }
     }
   };
@@ -414,7 +424,7 @@ export function RunningStack(props: RunningStackProps): React.ReactElement | nul
                     focusedId.current = item.key;
                     expand(item.key);
                   }}
-                  onClick={() => {
+                  onClick={event => {
                     if (activatable) {
                       onActivate?.(item.key, item);
                       // Activating a row sends the user to its card, so the stack closes: with the pointer still on it, the frozen
@@ -422,6 +432,9 @@ export function RunningStack(props: RunningStackProps): React.ReactElement | nul
                       clearTimer();
                       setExpandedKey(null);
                       setDismissed(true);
+                      if (document.activeElement === event.currentTarget && i > 0) {
+                        pendingFocus.current = "front";
+                      }
                     }
                   }}
                 >
