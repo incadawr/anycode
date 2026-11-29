@@ -16,6 +16,7 @@ export {
   buildAgentProfileRoots,
   discoverRoleClaims,
   ownAgentRoots,
+  resolveWorktreeMainRootSync,
   scanAgentProfilesAdmin,
 } from "./admin-scan.js";
 export type {

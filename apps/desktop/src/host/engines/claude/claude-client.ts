@@ -27,6 +27,7 @@ import { CLAUDE_CONTEXT_WINDOW_MAX, CLAUDE_CONTEXT_WINDOW_MIN, ENGINE_PROCESS_RE
 import { SESSION_TOOL_ENV_KEYS } from "../../../shared/session-env.js";
 import { checkConsentedBinaryTrust, type BinaryTrustConsent, type CodexPathStat } from "../../../shared/codex-binary-trust.js";
 import { resolveClaudeConfigDir } from "../../../shared/claude-config-dir.js";
+import { claudeModelSettingsArgs, hasClaudeProjectModel, readClaudeSettingsModel } from "../../../shared/claude-settings-model.js";
 import {
   CLAUDE_CONTROL_REQUEST_TIMEOUT_MS,
   CLAUDE_INIT_HANDSHAKE_TIMEOUT_MS,
@@ -78,6 +79,7 @@ export interface ClaudeSpawnArgsOptions {
    */
   permissionModeFlag?: PermissionModeFlag;
   model?: string;
+  configuredModel?: string;
   /**
    * Initial reasoning-effort level. Omitted entirely when undefined
    * — the CLI's own default effort applies, exactly like an omitted `--model`
@@ -236,7 +238,9 @@ export function buildClaudeSpawnArgs(options: ClaudeSpawnArgsOptions): string[] 
     // only (value verified against the pinned 2.1.296 binary — see
     // ClaudeSpawnArgsOptions.projectTrusted).
     overlay ? overlay.settingSources : resolveClaudeSettingSources(options.projectTrusted),
-    ...(overlay ? ["--tools", overlay.tools, "--settings", overlay.settings, "--mcp-config", overlay.mcpConfig] : []),
+    ...(overlay
+      ? ["--tools", overlay.tools, "--settings", overlay.settings, "--mcp-config", overlay.mcpConfig]
+      : claudeModelSettingsArgs(options.configuredModel)),
     ...(options.mcpConfigPath !== undefined ? ["--mcp-config", options.mcpConfigPath] : []),
     "--strict-mcp-config",
     "--append-system-prompt",
@@ -496,6 +500,10 @@ export interface ClaudeClientOptions {
   /** CLI flag value (`manual` for the wire's `default`); defaults to `manual`. */
   permissionModeFlag?: PermissionModeFlag;
   model?: string;
+  /** Explicit engine selection normally validated and applied after initialize. */
+  requestedModel?: string;
+  /** Skip the user model when restoring the orchestration base. */
+  useConfiguredModel?: boolean;
   /** See `ClaudeSpawnArgsOptions.effort` — rides every spawn, fresh or resume. */
   effort?: string;
   /** See `ClaudeSpawnArgsOptions.maxTurns` — the native --max-turns cap for a session child. */
@@ -675,6 +683,8 @@ export class ClaudeClient {
   get hasBuiltinPlugin(): boolean { return this.builtinPlugin; }
   private builtinPlugin = false;
   private builtinGeneration: string | undefined;
+  private settingsModel: string | undefined;
+  get configuredModel(): string | undefined { return this.settingsModel; }
 
   /** Preflight + spawn only. Caller sends `initialize` after the bootstrap owns disposal. */
   async start(): Promise<void> {
@@ -704,6 +714,20 @@ export class ClaudeClient {
         }
       }
       if (this.closing) throw new ClaudeClientError("claude client closed");
+      let model = this.options.model;
+      this.settingsModel = undefined;
+      if (this.options.useConfiguredModel !== false && model === undefined &&
+          this.options.resume === undefined && this.options.projectTrusted !== false && !this.options.orchestrationSpawn) {
+        const configured = readClaudeSettingsModel(this.env, this.options.cwd);
+        if (configured !== undefined && this.options.requestedModel === configured) {
+          // The CLI may advertise this alias only when it is the active model.
+          this.settingsModel = configured;
+          model = configured;
+        } else if (configured !== undefined && this.options.requestedModel === undefined &&
+                   !hasClaudeProjectModel(this.options.cwd, this.env)) {
+          this.settingsModel = configured;
+        }
+      }
       this.assertTrusted();
       const args = buildClaudeSpawnArgs({
         pluginDir,
@@ -717,7 +741,8 @@ export class ClaudeClient {
           : this.options.resume !== undefined
             ? {}
             : { permissionModeFlag: "manual" as const }),
-        model: this.options.model,
+        model,
+        configuredModel: model === undefined ? this.settingsModel : undefined,
         effort: this.options.effort,
         maxTurns: this.options.maxTurns,
         sessionId: this.options.sessionId,

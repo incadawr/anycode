@@ -117,11 +117,11 @@ export async function submitStartDraft(
     return { ok: false, message: "No draft to submit." };
   }
   const { workspace, prompt, model, mode, engine, images } = draft;
-  const claudeModels = deps.tabsStore.getState().claudeModels;
+  const { claudeModels, claudeConfiguredModel } = deps.tabsStore.getState();
   let engineEffort = draft.engineEffort;
   if (engine === "claude" && engineEffort !== undefined) {
     const selected = resolveClaudeDraftModel(model, claudeModels);
-    const choices = claudeDraftModelChoices(claudeModels);
+    const choices = claudeDraftModelChoices(claudeModels, claudeConfiguredModel);
     if (!choices.find(choice => choice.id === selected)?.efforts?.includes(engineEffort)) engineEffort = undefined;
   }
   if (workspace === null) {

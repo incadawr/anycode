@@ -201,6 +201,7 @@ interface ClaudeEngineSettings {
   catalog: ClaudeModelCatalog;
   /** The catalog `value` currently selected; "" when the catalog was unreadable. */
   model: string;
+  configuredModel?: string;
   preset: ClaudePermissionPresetDefinition;
   effort?: string;
   /**
@@ -721,6 +722,8 @@ async function connectClaudeEngine(
     ...(next.resume !== undefined ? { permissionModeFlag: undefined } : { permissionModeFlag: permissionModeToFlag(preset.mode) }),
     effort: engine === null ? requestedEffort : engine.snapshot().effort,
     ...next,
+    requestedModel: options.selection?.model,
+    useConfiguredModel: options.orchestrationRecovery === undefined,
     mcpConfigPath: path,
     onTerminal: () => { void bridge?.close(); },
     bootstrap: options.bootstrap,
@@ -747,7 +750,7 @@ async function connectClaudeEngine(
   let initialForward: ClaudeForward | undefined;
   let bridgeBase = options.mcpBridge;
   let recoveryProblem: string | undefined;
-  const openTransport = async (next: TransportSpawn, current: () => boolean, signal?: AbortSignal, disableBuiltins = false): Promise<TransportBinding & { initialized: Awaited<ReturnType<ClaudeClient["initialize"]>> }> => {
+  const openTransport = async (next: TransportSpawn, current: () => boolean, signal?: AbortSignal, disableBuiltins = false): Promise<TransportBinding & { client: ClaudeClient; initialized: Awaited<ReturnType<ClaudeClient["initialize"]>> }> => {
     const resolving = next.orchestrationSpawn ? undefined : next.forward ? Promise.resolve(next.forward) : options.resolveMcpForward?.();
     const abort = signal === undefined ? undefined : watchAbort(signal);
     void resolving?.then(forward => { if (!current()) forward.cleanupFile(); }, () => {});
@@ -815,6 +818,9 @@ async function connectClaudeEngine(
   const { client, approvals, initialized } = binding;
   try {
     const catalog = ClaudeModelCatalog.fromInitialize(initialized.models);
+    const configured = client.configuredModel;
+    const configuredModel = configured === undefined ? undefined : catalog.resolveId(configured);
+    const defaultModel = catalog.defaultValue();
     let model: string;
     if (resuming) {
       // Provisional only — never sent. The resumed session's own model is
@@ -826,18 +832,26 @@ async function connectClaudeEngine(
       // (or one written by a caller that named the CLI's resolved id) may hold
       // the full id; resolveId maps both onto the wire value.
       const persisted = options.selection?.model;
-      model = (persisted !== undefined ? catalog.resolveId(persisted) : undefined) ?? catalog.defaultValue() ?? "";
+      model = (persisted !== undefined ? catalog.resolveId(persisted) : undefined) ?? defaultModel ?? "";
     } else {
       const requested = resolveModel(catalog, options.selection, notices);
-      model = requested ?? catalog.defaultValue() ?? "";
+      model = configuredModel ?? defaultModel ?? "";
       if (requested !== undefined) {
         try {
           await client.controlRequest("set_model", { model: requested });
+          model = requested;
         } catch {
           // A rejected set_model is a clean no-op live (`w0-16-setmodel.jsonl`) —
-          // the prior model survives, so the session boots on the CLI default.
-          notices.push(warning(`Claude refused the model "${requested}"; the default model is used.`));
-          model = catalog.defaultValue() ?? "";
+          // the prior model survives.
+          notices.push(warning(configuredModel === undefined
+            ? `Claude refused the model "${requested}"; the default model is used.`
+            : `Claude refused to change the model to "${requested}".`));
+        }
+      } else if (configured !== undefined && configuredModel === undefined && defaultModel !== undefined) {
+        try {
+          await client.controlRequest("set_model", { model: defaultModel });
+        } catch {
+          notices.push(warning("Claude could not reset the unlisted configured model to the catalog default."));
         }
       }
     }
@@ -852,6 +866,7 @@ async function connectClaudeEngine(
     const settings: ClaudeEngineSettings = {
       catalog,
       model,
+      ...(configuredModel !== undefined ? { configuredModel } : {}),
       preset,
       effortsByModel,
       notices,
@@ -2904,7 +2919,11 @@ export class ClaudeEngine implements SessionEngine {
       try { this.checkOffInit?.(init); }
       catch (error) { this.offBootVerified = false; this.orchestrationState = "quarantined"; throw error; }
     }
-    if (!settings.catalog.readBackMatches(settings.model, init.model)) {
+    // initialize resolves opusplan to Sonnet, while a Plan-mode turn can report Opus.
+    const planAlias = settings.model === settings.configuredModel && init.permissionMode === "plan"
+      && (settings.model === "opusplan" || settings.model === "opusplan[1m]")
+      && (settings.catalog.readBackMatches("opus", init.model) || settings.catalog.readBackMatches("opus[1m]", init.model));
+    if (!planAlias && !settings.catalog.readBackMatches(settings.model, init.model)) {
       const entry = settings.catalog.selectableForResolved(init.model);
       if (entry !== undefined) settings.model = entry.value;
     }

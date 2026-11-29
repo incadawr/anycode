@@ -339,6 +339,7 @@ export function createClaudeOnboardingController(deps: ClaudeIpcDeps): ClaudeOnb
     if (!report.catalogIdentity || !/^[a-f0-9]{64}$/.test(report.catalogIdentity)) {
       delete report.catalogIdentity;
       delete report.models;
+      delete report.configuredModel;
     }
     const models = selectClaudeCatalog(report, deps.readModelCatalog?.());
     if (models.length || "models" in report) report.models = models;
@@ -348,6 +349,7 @@ export function createClaudeOnboardingController(deps: ClaudeIpcDeps): ClaudeOnb
         (!report.catalogIdentity || report.catalogIdentity === lastReport.catalogIdentity)) {
       report.catalogIdentity = lastReport.catalogIdentity;
       report.models = lastReport.models;
+      report.configuredModel = lastReport.configuredModel;
     }
     const snapshot: ClaudeOnboardingSnapshot = { report, binaryPath, source, checkedAt: new Date().toISOString() };
     lastReport = report;

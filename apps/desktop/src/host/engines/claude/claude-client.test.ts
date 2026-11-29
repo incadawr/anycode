@@ -2,7 +2,7 @@ import { createEngineBrowserBridge } from "../browser-bridge.js";
 import { spawn as spawnChild } from "node:child_process";
 import { prepareBuiltinSnapshot } from "../../skills/builtin-snapshot.js";
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -23,6 +23,7 @@ import {
   redactHomePaths,
 } from "./claude-client.js";
 import { EngineVersionError } from "./protocol.js";
+import * as orchestrationPolicy from "./orchestration-policy.js";
 import { ENV_CLAUDE_CONTEXT_WINDOW, ENV_CLAUDE_PROXY_URL, LOOPBACK_NO_PROXY, encodeEngineProxyCarrier } from "../../../shared/engines.js";
 
 // Executables the real trust gate DOES stat — see test-scratch.ts's module doc
@@ -1139,7 +1140,7 @@ describe("buildClaudeSpawnArgs — max-turns flag", () => {
   });
 });
 
-describe("ClaudeClient.start forwards options.maxTurns to the spawn argv", () => {
+describe("ClaudeClient.start session argv", () => {
   interface FakeStream extends EventEmitter {
     write(chunk: unknown): boolean;
     end(): void;
@@ -1209,6 +1210,129 @@ describe("ClaudeClient.start forwards options.maxTurns to the spawn argv", () =>
       await rig.client.close();
     }
   });
+
+  it("reads only the model from the child config dir, with the child home as the fallback", async () => {
+    const cwd = mkdtempSync(join(scratchDir, "settings-cwd-"));
+    const home = join(cwd, "home");
+    const ambient = join(home, ".claude");
+    const profile = join(cwd, "profile");
+    mkdirSync(ambient, { recursive: true });
+    mkdirSync(profile);
+    writeFileSync(join(ambient, "settings.json"), '{"model":"sonnet"}');
+    writeFileSync(join(profile, "settings.json"), '{"model":"opusplan[1m]","hooks":{"sentinel":[]},"permissions":{"allow":["Read"]},"env":{"SECRET":"sentinel"}}');
+    const sourceEnv = { HOME: home, USERPROFILE: home };
+
+    for (const [profileDir, model] of [[undefined, "sonnet"], [profile, "opusplan[1m]"], ["profile", "opusplan[1m]"]] as const) {
+      const { client, args } = spawnCapturingClient({ cwd, sourceEnv, profileDir, sessionId: "fresh", projectTrusted: true });
+      try {
+        await client.start();
+        expect(args().slice(args().indexOf("--setting-sources"), args().indexOf("--setting-sources") + 2)).toEqual(["--setting-sources", "project,local"]);
+        expect(args().filter(arg => arg === "--settings")).toHaveLength(1);
+        expect(JSON.parse(args()[args().indexOf("--settings") + 1]!)).toEqual({ model });
+        expect(args()).not.toContain("--model");
+      } finally {
+        await client.close();
+      }
+    }
+  }, 5_000);
+
+  it.each([
+    ["shared settings in the working directory", "settings.json"],
+    ["local settings in the working directory", "settings.local.json"],
+    ["local settings at the repository root", "repo"],
+    ["local settings at the main checkout root", "worktree"],
+  ])("keeps Claude's model precedence for %s", async (_case, file) => {
+    if (process.platform === "win32" && (file === "repo" || file === "worktree")) return;
+    const root = mkdtempSync(join(scratchDir, "settings-precedence-"));
+    const repo = join(root, "repo");
+    const profileDir = join(root, "profile");
+    const checkout = file === "worktree" ? join(root, "linked") : repo;
+    const cwd = join(checkout, "package");
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(profileDir);
+    writeFileSync(join(profileDir, "settings.json"), '{"model":"opusplan"}');
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    if (file === "worktree") {
+      const gitDir = join(repo, ".git", "worktrees", "linked");
+      mkdirSync(gitDir, { recursive: true });
+      writeFileSync(join(checkout, ".git"), `gitdir: ${gitDir}\n`);
+      writeFileSync(join(gitDir, "commondir"), "../..\n");
+      writeFileSync(join(gitDir, "gitdir"), `${join(checkout, ".git")}\n`);
+    }
+    const rootLocal = file === "repo" || file === "worktree";
+    const settingsDir = join(rootLocal ? repo : cwd, ".claude");
+    mkdirSync(settingsDir);
+    const settingsPath = join(settingsDir, rootLocal ? "settings.local.json" : file);
+    if (rootLocal) writeFileSync(join(settingsDir, "settings.json"), '{"model":"haiku"}');
+    for (const model of ["sonnet", "invalid id"]) {
+      writeFileSync(settingsPath, JSON.stringify({ model }));
+      const { client, args } = spawnCapturingClient({ cwd, profileDir, sourceEnv: { HOME: root, USERPROFILE: root } });
+      try {
+        await client.start();
+        expect(args().includes("--settings")).toBe(model === "invalid id");
+        expect(args()[args().indexOf("--setting-sources") + 1]).toBe("project,local");
+      } finally {
+        await client.close();
+      }
+    }
+  }, 5_000);
+
+  it("starts normally if the settings file is missing, unreadable, malformed or has an invalid model", async () => {
+    const profileDir = mkdtempSync(join(scratchDir, "settings-invalid-"));
+    const path = join(profileDir, "settings.json");
+    for (const invalid of [undefined, "directory", '{"model":', '{"model":123}', '{"model":"bad id"}', '{"model":"sonnet\\n"}', JSON.stringify({ model: "a".repeat(201) })]) {
+      if (invalid === "directory") mkdirSync(path);
+      else if (invalid !== undefined) writeFileSync(path, invalid);
+      const { client, args } = spawnCapturingClient({ profileDir, sessionId: "fresh" });
+      try {
+        await client.start();
+        expect(args()).not.toContain("--settings");
+      } finally {
+        await client.close();
+        rmSync(path, { recursive: true, force: true });
+      }
+    }
+    writeFileSync(path, '{"model":"haiku"}');
+    const { client, args } = spawnCapturingClient({ profileDir, sessionId: "fresh" });
+    try {
+      await client.start();
+      expect(args()[args().indexOf("--settings") + 1]).toBe('{"model":"haiku"}');
+    } finally {
+      await client.close();
+    }
+  }, 5_000);
+
+  it("forwards the model on a fresh default launch while skipping explicit, untrusted, resume and orchestration launches", async () => {
+    const profileDir = mkdtempSync(join(scratchDir, "settings-guards-"));
+    writeFileSync(join(profileDir, "settings.json"), '{"model":"opusplan"}');
+    const overlaySettings = '{"disableAllHooks":true}';
+    const overlay = vi.spyOn(orchestrationPolicy, "claudeOrchestrationSpawnOptions").mockReturnValue({
+      permissionModeFlag: "manual", enableSlashPassthrough: false, settingSources: "",
+      mcpConfig: '{"mcpServers":{}}', tools: "Read,Glob,Grep", settings: overlaySettings, appendPrompt: "orchestration",
+    });
+    try {
+      const cases: Array<{ options: Partial<ConstructorParameters<typeof ClaudeClient>[0]>; settings: string[] }> = [
+        { options: { sessionId: "fresh" }, settings: ['{"model":"opusplan"}'] },
+        { options: { sessionId: "untrusted", projectTrusted: false }, settings: [] },
+        { options: { resume: "previous" }, settings: [] },
+        { options: { sessionId: "explicit", model: "haiku" }, settings: [] },
+        { options: { sessionId: "orchestration", orchestrationSpawn: { version: "test", permissionMode: "default" } }, settings: [overlaySettings] },
+      ];
+      for (const { options, settings } of cases) {
+        const { client, args } = spawnCapturingClient({ profileDir, ...options });
+        try {
+          await client.start();
+          expect(args().flatMap((arg, index, argv) => arg === "--settings" ? [argv[index + 1]] : [])).toEqual(settings);
+          if (options.model) expect(args()[args().indexOf("--model") + 1]).toBe(options.model);
+          if (options.resume) expect(args()).not.toContain("--permission-mode");
+        } finally {
+          await client.close();
+        }
+      }
+    } finally {
+      overlay.mockRestore();
+    }
+  }, 5_000);
 });
 
 // ── / --mcp-config argv adjacency + file custody ──

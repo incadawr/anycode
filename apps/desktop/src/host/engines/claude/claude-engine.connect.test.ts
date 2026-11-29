@@ -16,7 +16,7 @@ import { SqlitePersistenceAdapter } from "@anycode/core";
 import { RuntimeSessionHistory } from "../../runtime-session-history.js";
 import { createDesktopStore } from "../../../renderer/src/store.js";
 import { CLAUDE_INIT_HANDSHAKE_TIMEOUT_MS } from "../../../shared/claude-timeouts.js";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { materializeMcpForwardFile } from "./mcp-forward-file.js";
@@ -71,7 +71,8 @@ const MODELS = [{ value: "model-a", resolvedModel: "model-a", displayName: "A" }
 function fakeSpawn(
   account: Record<string, unknown> = { tokenSource: "oauth" },
   models: unknown = MODELS,
-  initialization?: { hold?: boolean; crash?: boolean; error?: string; commands?: unknown[] },
+  initialization?: { hold?: boolean; crash?: boolean; error?: string; commands?: unknown[]; setModelError?: string;
+    modelsForArgs?: (args: readonly string[]) => unknown },
   shutdown?: { wait: Promise<void>; started: () => void },
 ): {
   spawnImpl: (command: string, args: readonly string[]) => unknown;
@@ -151,11 +152,12 @@ function fakeSpawn(
         controls.push(message.request.subtype);
         controlRequests.push({ subtype: message.request.subtype, request: { ...message.request } });
         if (message.request.subtype !== "initialize") {
-          const response = {};
+          const error = message.request.subtype === "set_model" ? initialization?.setModelError : undefined;
+          const response = error ? { subtype: "error", error } : { subtype: "success", response: {} };
           queueMicrotask(() => {
             child.stdout.emit(
               "data",
-              Buffer.from(`${JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response } })}\n`),
+              Buffer.from(`${JSON.stringify({ type: "control_response", response: { request_id: message.request_id, ...response } })}\n`),
             );
           });
           continue;
@@ -169,7 +171,7 @@ function fakeSpawn(
             Buffer.from(
               `${JSON.stringify({
                 type: "control_response",
-                response: initialization?.error ? { subtype: "error", request_id: message.request_id, error: initialization.error } : { subtype: "success", request_id: message.request_id, response: { commands: initialization?.commands ?? [], models, account } },
+                response: initialization?.error ? { subtype: "error", request_id: message.request_id, error: initialization.error } : { subtype: "success", request_id: message.request_id, response: { commands: initialization?.commands ?? [], models: initialization?.modelsForArgs?.(args) ?? models, account } },
               })}\n`,
             ),
           );
@@ -380,6 +382,154 @@ describe("connect: --effort rides the spawn", () => {
  * only the former, so a request naming the latter fell through to the default.
  * Both are honest names for the same model and BOTH must reach the engine.
  */
+describe("connect: Claude Code's configured model", () => {
+  const defaultModel = { value: "default", resolvedModel: "claude-opus-5-5" };
+  const opus = { value: "opus", resolvedModel: "claude-opus-5-5" };
+  const sonnet = { value: "sonnet", resolvedModel: "claude-sonnet-5-5" };
+  const opusplan = { value: "opusplan", resolvedModel: sonnet.resolvedModel, displayName: "Opus Plan Mode" };
+
+  it("uses the confirmed alias and retains it when Plan mode reports Opus", async () => {
+    const fake = fakeSpawn({ tokenSource: "oauth" }, [defaultModel, opus, sonnet, opusplan]);
+    const profileDir = mkdtempSync(join(tmpdir(), "claude-configured-model-"));
+    writeFileSync(join(profileDir, "settings.json"), '{"model":"opusplan"}');
+    try {
+      const { engine, sessionRef, model } = await startClaudeEngine({
+        ...baseOptions(fake.spawnImpl), profileDir, selection: { presetId: "read-only", origin: "draft" },
+      });
+      try {
+        expect(model).toBe("opusplan");
+        expect(fake.controlSubtypes()).not.toContain("set_model");
+        const frame = { type: "system", subtype: "init", session_id: sessionRef, model: opus.resolvedModel,
+          permissionMode: "plan", capabilities: ["interrupt_receipt_v1"] };
+        fake.streams[0]!.emit("data", Buffer.from(JSON.stringify(frame) + "\n"));
+        await new Promise(setImmediate);
+        expect(engine.snapshot()).toMatchObject({ model: "opusplan", activePresetId: "read-only" });
+      } finally {
+        await engine.dispose("session-close");
+      }
+    } finally {
+      rmSync(profileDir, { recursive: true, force: true });
+    }
+  }, 5_000);
+
+  it("restores the CLI default when initialize leaves the configured value out", async () => {
+    const fake = fakeSpawn({ tokenSource: "oauth" }, [defaultModel, opus, sonnet]);
+    const profileDir = mkdtempSync(join(tmpdir(), "claude-unlisted-model-"));
+    writeFileSync(join(profileDir, "settings.json"), '{"model":"unlisted-model"}');
+    try {
+      const { engine, model } = await startClaudeEngine({ ...baseOptions(fake.spawnImpl), profileDir });
+      try {
+        expect(model).toBe("default");
+        expect(fake.capturedControls().filter(control => control.subtype === "set_model").map(control => control.request.model))
+          .toEqual(["default"]);
+      } finally {
+        await engine.dispose("session-close");
+      }
+    } finally {
+      rmSync(profileDir, { recursive: true, force: true });
+    }
+  }, 5_000);
+
+  it("keeps the tab open with a warning when the CLI rejects resetting to its catalog default", async () => {
+    const fake = fakeSpawn({ tokenSource: "oauth" }, [sonnet, opus], { setModelError: "reset refused" });
+    const profileDir = mkdtempSync(join(tmpdir(), "claude-rejected-reset-"));
+    writeFileSync(join(profileDir, "settings.json"), '{"model":"unlisted-model"}');
+    try {
+      const { engine, model } = await startClaudeEngine({ ...baseOptions(fake.spawnImpl), profileDir });
+      const turn = engine.runTurn("unused", { signal: new AbortController().signal })[Symbol.asyncIterator]();
+      try {
+        expect(model).toBe("sonnet");
+        expect(fake.capturedControls().filter(control => control.subtype === "set_model").map(control => control.request.model))
+          .toEqual(["sonnet"]);
+        expect((await turn.next()).value).toMatchObject({ type: "turn_start" });
+        expect((await turn.next()).value).toMatchObject({
+          type: "engine_notice", level: "warning", message: expect.stringContaining("could not reset"),
+        });
+      } finally {
+        await turn.return?.();
+        await engine.dispose("session-close");
+      }
+    } finally {
+      rmSync(profileDir, { recursive: true, force: true });
+    }
+  }, 5_000);
+
+  it("recognizes a configured full ID listed only as a resolved model", async () => {
+    const fake = fakeSpawn({ tokenSource: "oauth" }, [defaultModel, opus, sonnet]);
+    const profileDir = mkdtempSync(join(tmpdir(), "claude-resolved-setting-"));
+    writeFileSync(join(profileDir, "settings.json"), JSON.stringify({ model: sonnet.resolvedModel }));
+    try {
+      const { engine, model } = await startClaudeEngine({ ...baseOptions(fake.spawnImpl), profileDir });
+      try {
+        expect(model).toBe("sonnet");
+        expect(fake.controlSubtypes()).not.toContain("set_model");
+      } finally {
+        await engine.dispose("session-close");
+      }
+    } finally {
+      rmSync(profileDir, { recursive: true, force: true });
+    }
+  }, 5_000);
+
+  it("applies an explicit alias pick when the CLI lists it only if seeded", async () => {
+    const models = [defaultModel, opus, sonnet];
+    const fake = fakeSpawn({ tokenSource: "oauth" }, models, {
+      modelsForArgs: args => {
+        const modelFlag = args.indexOf("--model");
+        return modelFlag >= 0 && args[modelFlag + 1] === "opusplan" ? [...models, opusplan] : models;
+      },
+    });
+    const profileDir = mkdtempSync(join(tmpdir(), "claude-explicit-settings-alias-"));
+    writeFileSync(join(profileDir, "settings.json"), '{"model":"opusplan"}');
+    try {
+      const cwd = join(profileDir, "project");
+      mkdirSync(join(cwd, ".claude"), { recursive: true });
+      writeFileSync(join(cwd, ".claude", "settings.json"), '{"model":"sonnet"}');
+      const { engine, model } = await startClaudeEngine({
+        ...baseOptions(fake.spawnImpl), cwd, profileDir, selection: { model: "opusplan", origin: "draft" },
+      });
+      try {
+        expect(model).toBe("opusplan");
+        expect(fake.capturedArgs()).not.toContain("--settings");
+        expect(fake.capturedControls().filter(control => control.subtype === "set_model").map(control => control.request.model))
+          .toEqual(["opusplan"]);
+      } finally {
+        await engine.dispose("session-close");
+      }
+    } finally {
+      rmSync(profileDir, { recursive: true, force: true });
+    }
+  }, 5_000);
+
+  it("uses the explicit composer pick without forwarding the configured default", async () => {
+    const fake = fakeSpawn({ tokenSource: "oauth" }, [defaultModel, opus, sonnet, opusplan]);
+    const profileDir = mkdtempSync(join(tmpdir(), "claude-explicit-model-"));
+    writeFileSync(join(profileDir, "settings.json"), '{"model":"opusplan"}');
+    try {
+      const inherited = await startClaudeEngine({ ...baseOptions(fake.spawnImpl), profileDir });
+      try {
+        expect(inherited.model).toBe("opusplan");
+        expect(fake.capturedArgs()).toContain("--settings");
+      } finally {
+        await inherited.engine.dispose("session-close");
+      }
+      const { engine, model } = await startClaudeEngine({
+        ...baseOptions(fake.spawnImpl), profileDir, selection: { model: "sonnet", origin: "draft" },
+      });
+      try {
+        expect(model).toBe("sonnet");
+        expect(fake.capturedArgs()).not.toContain("--settings");
+        expect(fake.capturedControls().filter(control => control.subtype === "set_model").map(control => control.request.model))
+          .toEqual(["sonnet"]);
+      } finally {
+        await engine.dispose("session-close");
+      }
+    } finally {
+      rmSync(profileDir, { recursive: true, force: true });
+    }
+  }, 5_000);
+});
+
 describe("connect: a requested model reaches the engine by alias OR by full resolved id", () => {
   /** Two entries: the reported shape (haiku = value, claude-haiku-5-5 = full id) plus the moving default. */
   const FULL_ID_MODELS = [

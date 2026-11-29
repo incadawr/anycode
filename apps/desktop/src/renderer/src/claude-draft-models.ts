@@ -27,7 +27,10 @@ export function resolveClaudeDraftModel(draftModel: string | null, available: re
   return exact?.id ?? resolved?.id ?? "";
 }
 
-/** The unpinned CLI choice shares the confirmed default entry's capabilities. */
-export function claudeDraftModelChoices(models: readonly EngineModelChoice[]): EngineModelChoice[] {
-  return [{ ...models.find(model => model.id === "default"), id: "", label: "CLI default" }, ...models];
+/** The unpinned choice shows the configured alias and uses its confirmed capabilities. */
+export function claudeDraftModelChoices(models: readonly EngineModelChoice[], configuredModel?: string): EngineModelChoice[] {
+  const configured = models.find(model => model.id === configuredModel);
+  const defaultModel = configured ?? models.find(model => model.id === "default");
+  const label = configured && configured.id !== "default" ? `CLI default · ${configured.label ?? configured.id}` : "CLI default";
+  return [{ ...defaultModel, id: "", label }, ...models];
 }

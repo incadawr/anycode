@@ -350,6 +350,39 @@ it("renders the confirmed cached Claude model and its effort vocabulary before s
   } finally { await act(async () => root.unmount()); }
 });
 
+it("shows the configured alias on CLI default across presets and keeps explicit choices", async () => {
+  const models = [{ id: "default", label: "Default (recommended)" }, { id: "sonnet", label: "Sonnet" }];
+  const alias = { id: "opusplan", label: "Opus Plan Mode" };
+  type Snapshot = { report: { status: "ready"; models: typeof models; configuredModel: string } };
+  let push: (snapshot: Snapshot) => void = () => {};
+  const report = { status: "ready" as const, models: [...models, alias], configuredModel: alias.id };
+  window.anycode.claude = {
+    recheck: async () => ({ report }),
+    onSnapshotChanged: (callback: typeof push) => { push = callback; return () => {}; },
+  } as unknown as typeof window.anycode.claude;
+  const draft = { workspace: "/ws", prompt: "", engine: "claude" as const, model: null, mode: "build" as const };
+  useTabsStore.setState({ draft });
+  const { container, root } = await mountStartScreen();
+  const chip = () => container.querySelector('button[aria-label="Engine model and effort"]')?.textContent;
+  try {
+    for (const enginePreset of ["read-only", "ask", "workspace"]) {
+      await act(async () => useTabsStore.setState({ draft: { ...draft, enginePreset } }));
+      expect(chip()).toContain("CLI default · Opus Plan Mode");
+      expect(useTabsStore.getState().draft?.model).toBeNull();
+    }
+    await act(async () => useTabsStore.setState({ draft: { ...draft, model: "sonnet" } }));
+    expect(chip()).toContain("Sonnet");
+    await act(async () => {
+      useTabsStore.setState({ draft });
+      push({ report: { ...report, models } });
+    });
+    expect(chip()).toContain("CLI default");
+    expect(chip()).not.toContain("Opus Plan Mode");
+  } finally {
+    await act(async () => root.unmount());
+  }
+}, 5_000);
+
 it.each([null, "gpt-other"])("shows CLI default for an unmatched Claude draft %s", async (model) => {
   useTabsStore.getState().setClaudeModels([{ id: "opus", label: "Pinned Opus" }]);
   useTabsStore.setState({ draft: { workspace: "/ws", prompt: "", engine: "claude", model, mode: "build" } });

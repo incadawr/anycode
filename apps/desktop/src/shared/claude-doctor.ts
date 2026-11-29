@@ -45,6 +45,8 @@ export interface ClaudeDoctorReport {
   /** Opaque account + trusted CLI/version digest; never raw account fields. */
   catalogIdentity?: string;
   models?: EngineModelChoice[];
+  /** The configured default, when initialize confirms the alias belongs to this catalog. */
+  configuredModel?: string;
   status: ClaudeDoctorStatus;
   version?: string;
   error?: string;

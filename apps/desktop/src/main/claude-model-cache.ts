@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { CLAUDE_EFFORT_LEVELS } from "../shared/claude-effort.js";
 import { claudeModelSuffix } from "../shared/claude-model-label.js";
+import { isClaudeModelId } from "../shared/claude-settings-model.js";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync, realpathSync, statSync } from "node:fs";
 import type { ClaudeDoctorReport, ClaudeModelCache } from "../shared/claude-doctor.js";
@@ -44,7 +45,7 @@ export function claudeCatalogKey(account: unknown, cli: string | undefined, vers
 export function projectClaudeModels(raw: unknown, clean: (value: string) => string): EngineModelChoice[] {
   if (!Array.isArray(raw)) return [];
   return raw.slice(0, 100).flatMap(entry => {
-    if (!entry || typeof entry.value !== "string" || !/^[\w.:[\]-]{1,200}$/.test(entry.value)) return [];
+    if (!isClaudeModelId(entry?.value)) return [];
     if (clean(entry.value) !== entry.value) return [];
     const name = typeof entry.displayName === "string" ? entry.displayName : entry.value;
     const suffix = claudeModelSuffix(entry.value);
@@ -53,8 +54,8 @@ export function projectClaudeModels(raw: unknown, clean: (value: string) => stri
       ? entry.supportedEffortLevels : [];
     const efforts = [...new Set<string>(levels.filter((v: unknown) =>
       (CLAUDE_EFFORT_LEVELS as readonly unknown[]).includes(v)))];
-    const resolvedId = typeof entry.resolvedModel === "string" && /^[\w.:[\]-]{1,200}$/.test(entry.resolvedModel)
-      && clean(entry.resolvedModel) === entry.resolvedModel ? entry.resolvedModel : undefined;
+    const resolvedId = isClaudeModelId(entry.resolvedModel) && clean(entry.resolvedModel) === entry.resolvedModel
+      ? entry.resolvedModel : undefined;
     return [{ id: entry.value, label, ...(resolvedId ? { resolvedId } : {}), ...(efforts.length ? { efforts } : {}) }];
   });
 }

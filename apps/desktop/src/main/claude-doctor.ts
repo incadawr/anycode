@@ -33,6 +33,7 @@ import { augmentPathForGui } from "./codex-doctor.js";
 import type { ClaudeDoctorReport } from "../shared/claude-doctor.js";
 import type { BinaryTrustConsent } from "../shared/codex-binary-trust.js";
 import { resolveClaudeConfigDir } from "../shared/claude-config-dir.js";
+import { claudeModelSettingsArgs, readClaudeSettingsModel } from "../shared/claude-settings-model.js";
 
 // ── version floor gate (cut §0.2 invariant 4 / §0.3-9: a floor, never an
 // exact pin — R5 measured zero structural drift on initialize/get_usage/
@@ -429,8 +430,9 @@ async function runInitializeHandshake(
   spawnImpl: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess,
   timeoutMs: number,
   cancellation?: DoctorCancellation,
+  configuredModel?: string,
 ): Promise<HandshakeResult> {
-  const child = spawnImpl(binaryPath, AUTH_PROBE_ARGS, {
+  const child = spawnImpl(binaryPath, [...AUTH_PROBE_ARGS, ...claudeModelSettingsArgs(configuredModel)], {
     env,
     shell: false,
     windowsHide: true,
@@ -668,6 +670,7 @@ export async function runClaudeDoctor(binaryPath: string, options: RunClaudeDoct
     if (quitRequested()) {
       return { status: "error", error: "claude doctor aborted" };
     }
+    const configuredModel = readClaudeSettingsModel(childEnv);
     // Re-validated immediately before this spawn (TOCTOU narrowing, mirrors
     // main/codex-doctor.ts) — the preflight's own trust check is now stale by
     // a whole `--version` round trip.
@@ -683,16 +686,22 @@ export async function runClaudeDoctor(binaryPath: string, options: RunClaudeDoct
     }
 
     const cliIdentity = claudeCliIdentity(binaryPath);
-    const handshake = await runInitializeHandshake(binaryPath, childEnv, spawnImpl, initTimeoutMs, cancellation);
+    const handshake = await runInitializeHandshake(binaryPath, childEnv, spawnImpl, initTimeoutMs, cancellation, configuredModel);
     if (!handshake.ok) {
       return { status: "error", version, error: handshake.error };
     }
     const status = isClaudeSignedIn(handshake.account) ? "ready" : "signed_out";
     const catalogIdentity = cliIdentity === claudeCliIdentity(binaryPath)
       ? claudeCatalogKey(handshake.account, cliIdentity, version, options.catalogCacheDir ? loadClaudeCatalogSalt(options.catalogCacheDir) : undefined) : undefined;
+    const models = Array.isArray(handshake.models) ? projectClaudeModels(handshake.models, maskCredentials) : undefined;
+    const resolved = configuredModel === undefined ? [] : models?.filter(model => model.resolvedId === configuredModel) ?? [];
+    const configuredChoice = models?.find(model => model.id === configuredModel)
+      ?? resolved.find(model => model.id !== "default" && !model.id.endsWith("[1m]"))
+      ?? resolved.find(model => model.id !== "default") ?? resolved[0];
     return { status, version, ...(status === "ready" && catalogIdentity ? {
       catalogIdentity,
-      ...(Array.isArray(handshake.models) ? { models: projectClaudeModels(handshake.models, maskCredentials) } : {}),
+      ...(models !== undefined ? { models } : {}),
+      ...(configuredChoice !== undefined ? { configuredModel: configuredChoice.id } : {}),
     } : {}) };
   };
 

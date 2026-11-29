@@ -642,6 +642,7 @@ export function StartScreen({ onToast }: StartScreenProps) {
   // through `submitStartDraft` — read ONE source of truth (see the refresh
   // effect below).
   const claudeDraftModels = useClaudeDraftModels(draft?.engine === "claude");
+  const claudeConfiguredModel = useTabsStore((state) => state.claudeConfiguredModel);
   const codexModels = useTabsStore((state) => state.codexModels);
   // codex-profiles cut §3.3/W3-F: the account-profile chip's own catalog,
   // fetched the same "once per codex-selected transition, live-refreshed via
@@ -1122,7 +1123,7 @@ export function StartScreen({ onToast }: StartScreenProps) {
   const claudeDraft = draft.engine === "claude";
   const claudeDraftPreset = draft.enginePreset ?? DEFAULT_CLAUDE_DRAFT_PRESET;
   const claudeDraftModel = resolveClaudeDraftModel(draft.model, claudeDraftModels);
-  const claudeMenuModels = claudeDraftModelChoices(claudeDraftModels);
+  const claudeMenuModels = claudeDraftModelChoices(claudeDraftModels, claudeConfiguredModel);
   const claudeDraftEfforts = draftModelEfforts(claudeDraftModel, claudeMenuModels);
   const claudeDraftEffort = resolveDraftEngineEffort(draft.engineEffort, claudeDraftEfforts);
   const showProjectHint = draft.workspace !== null && (projectHintVisible || projectHintHovered);

@@ -79,8 +79,10 @@ if (args[0] === "--version") {
             tokenSource: "oauth",
             apiProvider: "firstParty",
           };
+      const models = [{ value: "test-model", displayName: "Test model 6.0",
+        ...(flag("--resolved-test-model") ? { resolvedModel: "claude-test-6-0" } : {}) }];
       process.stdout.write(
-        `${JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: requestId, response: { account, models: [{ value: "test-model", displayName: "Test model 6.0" }] } } })}\n`,
+        `${JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: requestId, response: { account, models } } })}\n`,
       );
     }
   });

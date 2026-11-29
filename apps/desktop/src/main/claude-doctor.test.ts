@@ -330,6 +330,27 @@ describe("runClaudeDoctor — status discrimination against a fake CLI", () => {
     expect(JSON.stringify(report)).not.toMatch(/sentinel-custody|Sentinel Org|subscriptionType|tokenSource/);
   });
 
+  it("probes with the configured model and reports it only when initialize lists it", async () => {
+    const profileDir = freshProfileDir();
+    const spawnDouble = fakeSpawn(["--resolved-test-model"]);
+    let probeArgs: readonly string[] = [];
+    const options = {
+      trust: TRUSTED, profileDir, catalogCacheDir: scratchDir,
+      spawnImpl: (command: string, args: readonly string[], spawnOptions: SpawnOptions) => {
+        if (!args.includes("--version")) probeArgs = args;
+        return spawnDouble(command, args, spawnOptions);
+      },
+      versionTimeoutMs: 2_000, initTimeoutMs: 2_000,
+    };
+    for (const model of ["test-model", "claude-test-6-0", "unlisted-model"]) {
+      writeFileSync(join(profileDir, "settings.json"), JSON.stringify({ model, hooks: { ignored: [] } }));
+      const report = await runClaudeDoctor(process.execPath, options);
+      expect(probeArgs[probeArgs.indexOf("--settings") + 1]).toBe(JSON.stringify({ model }));
+      expect(report.status).toBe("ready");
+      expect(report.configuredModel).toBe(model === "unlisted-model" ? undefined : "test-model");
+    }
+  }, 8_000);
+
   it("discards catalog identity if the executable changes during initialize", async () => {
     const path = join(scratchDir, "changing-cli");
     writeFileSync(path, "before");

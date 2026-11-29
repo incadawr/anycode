@@ -7,6 +7,10 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- New Claude tabs on CLI default can inherit your Claude Code model in trusted workspaces. Explicit picks and project or local model settings take precedence. The picker shows the configured model when Claude lists it.
+
 ## [0.0.112] - 2026-11-29
 
 ### Added

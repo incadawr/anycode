@@ -11,12 +11,13 @@ const lastRecheck = new WeakMap<object, number>();
 export function startClaudeCatalogRefresh(bridge: {
   recheck(): Promise<Snapshot>;
   onSnapshotChanged(callback: (snapshot: Snapshot) => void): () => void;
-}, setModels: (models: readonly EngineModelChoice[]) => void, current: readonly EngineModelChoice[] = [], confirmedAt = 0): () => void {
+}, setModels: (models: readonly EngineModelChoice[], configuredModel?: string) => void, current: readonly EngineModelChoice[] = [], confirmedAt = 0): () => void {
   let active = true, pushed = false;
   if (!current.length) setModels(CLAUDE_DRAFT_MODELS);
   const apply = ({ report }: Snapshot) => {
     if (!active || report.status === "error" || report.status === "update_required") return;
-    setModels(report.status === "ready" && report.models?.length ? report.models : CLAUDE_DRAFT_MODELS);
+    if (report.status === "ready" && report.models?.length) setModels(report.models, report.configuredModel);
+    else setModels(CLAUDE_DRAFT_MODELS);
   };
   const unsubscribe = bridge.onSnapshotChanged(snapshot => { pushed = true; apply(snapshot); });
   const checkedAt = Math.max(confirmedAt, lastRecheck.get(bridge) ?? 0);
@@ -31,7 +32,7 @@ export function useClaudeDraftModels(enabled: boolean) {
   useEffect(() => {
     if (!enabled || !window.anycode.claude?.onSnapshotChanged) return;
     const state = useTabsStore.getState();
-    return startClaudeCatalogRefresh(window.anycode.claude, value => useTabsStore.getState().setClaudeModels(value), state.claudeModels, state.claudeCatalogConfirmedAt);
+    return startClaudeCatalogRefresh(window.anycode.claude, state.setClaudeModels, state.claudeModels, state.claudeCatalogConfirmedAt);
   }, [enabled]);
   return models.length ? models : CLAUDE_DRAFT_MODELS;
 }

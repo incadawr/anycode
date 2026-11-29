@@ -161,7 +161,8 @@ export interface TabsState {
   /** Account-confirmed Claude choices, or the static fallback before confirmation. */
   claudeModels: readonly EngineModelChoice[];
   claudeCatalogConfirmedAt: number;
-  setClaudeModels(models: readonly EngineModelChoice[]): void;
+  claudeConfiguredModel?: string;
+  setClaudeModels(models: readonly EngineModelChoice[], configuredModel?: string): void;
   /** Codex draft model catalog: [] = unloaded/invalidated; submit refuses rather than guess. */
   codexModels: readonly EngineModelChoice[];
   /** Invariant: `draftActive` implies `draft !== null`. Whether the start screen is the thing currently shown. */
@@ -345,7 +346,10 @@ export function createTabsStore(storage: StorageLike | null = defaultStorage()) 
     draft: null,
     claudeModels: [],
     claudeCatalogConfirmedAt: 0,
-    setClaudeModels: (models) => set({ claudeModels: models, claudeCatalogConfirmedAt: models === CLAUDE_DRAFT_MODELS ? 0 : Date.now() }),
+    setClaudeModels: (models, configuredModel) => set({
+      claudeModels: models, claudeConfiguredModel: configuredModel,
+      claudeCatalogConfirmedAt: models === CLAUDE_DRAFT_MODELS ? 0 : Date.now(),
+    }),
     codexModels: [],
     draftActive: false,
     hiddenWorkspaces: readHiddenWorkspaces(storage),
