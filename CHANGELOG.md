@@ -22,6 +22,8 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 - A late background notification is still recognised after many other tasks finish, so its follow-up turn is shown.
 - Background task titles and output hints no longer rescan the whole transcript on every new message.
 
+Thanks to @gaou-piou for the background agent badge (#96) and the running stack (#102).
+
 ## [0.0.111] - 2026-11-24
 
 ### Added
