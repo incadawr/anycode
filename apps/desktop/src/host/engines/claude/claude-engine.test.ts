@@ -41,7 +41,7 @@ import { ClaudeModelCatalog } from "./models.js";
 import { findClaudePreset } from "./presets.js";
 import { ClaudeClientError } from "./claude-client.js";
 import { CLAUDE_INIT_HANDSHAKE_TIMEOUT_MS, CLAUDE_TEARDOWN_TOTAL_BUDGET_MS } from "../../../shared/claude-timeouts.js";
-import type { ClaudeStreamMessage } from "./protocol.js";
+import type { ClaudeResultMessage, ClaudeStreamMessage } from "./protocol.js";
 
 const FIXTURES_DIR = fileURLToPath(new URL("./contract/fixtures/", import.meta.url));
 
@@ -278,6 +278,12 @@ function pendingNotifications(engine: ClaudeEngine): unknown[] {
 function compactBoundary(trigger: "manual" | "auto"): ClaudeStreamMessage {
   const real = remapSession(bareFrames("w0-29-manual-compact.jsonl")).find((frame) => frame.type === "system" && (frame as { subtype?: string }).subtype === "compact_boundary")!;
   return { ...real, compact_metadata: { ...(real.compact_metadata as object), trigger } } as unknown as ClaudeStreamMessage;
+}
+
+function manualCompactResult(): ClaudeResultMessage {
+  return remapSession(bareFrames("w0-29-manual-compact.jsonl")).find(
+    (frame): frame is ClaudeResultMessage => frame.type === "result" && frame.local_command === "compact",
+  )!;
 }
 
 function engineFlag(engine: ClaudeEngine, name: "nativeArmed" | "unmatchedNotification"): boolean {
@@ -3926,6 +3932,8 @@ describe("ClaudeEngine — the CLI's own background agents", () => {
       h.send({ type: "user_message", requestId: "second", text: "second turn" });
       await h.waitUntil(() => h.received.slice(beforeTurn).some(m => m.type === "agent_event" && m.event.type === "subagent_end" && m.event.toolCallId === toolCallId));
       await h.session["currentTurn"];
+      expect(h.received.slice(beforeTurn).find(m => m.type === "agent_event" && m.event.type === "subagent_end" && m.event.toolCallId === toolCallId))
+        .toMatchObject({ turnId: "detached-subagent" });
       apply(live, beforeTurn);
       expect(live.getState().liveClaudeAgents.has(toolCallId)).toBe(false);
 
@@ -4154,7 +4162,7 @@ describe("ClaudeEngine — the CLI's own background agents", () => {
     await engine.dispose("session-close");
   });
 
-  it("a notification replayed during /compact is consumed", async () => {
+  it("a notification replay buffered after the compaction init is consumed", async () => {
     // Defensive, synthetic: no capture shows the CLI replaying a notification
     // inside a compaction. Were it to, that turn has consumed the run.
     const transport = new FakeTransport({ frames: parentTurn, contextUsage: { totalTokens: 1, maxTokens: 2 } });
@@ -4166,13 +4174,13 @@ describe("ClaudeEngine — the CLI's own background agents", () => {
     for (const frame of idleAgentFrames) transport.push(frame);
     await vi.waitFor(() => expect(pendingNotifications(engine)).toHaveLength(1));
 
+    const init = reportTurn.find((frame) => frame.type === "system" && frame.subtype === "init")!;
     const replay = { type: "user", isReplay: true, message: { role: "user", content: "<task-notification>done</task-notification>" }, origin: { kind: "task-notification", producer: "session-task", runId: "0mwkq1xid-ee3842c6" } } as unknown as ClaudeStreamMessage;
-    for (const frame of [replay, resultFrame157("completed")]) transport.enqueue(frame);
+    for (const frame of [init, replay, manualCompactResult()]) transport.enqueue(frame);
     await collect(engine.compactNow({ signal: new AbortController().signal }));
     expect(pendingNotifications(engine)).toEqual([]);
 
     // A later turn the engine did not ask for is foreign, not adopted.
-    const init = reportTurn.find((frame) => frame.type === "system" && (frame as { subtype?: string }).subtype === "init")!;
     for (const frame of [init, foreignAssistantFrame("later", "LATER"), foreignResultFrame("later")]) transport.push(frame);
     for (const frame of ownerFrames("two")) transport.enqueue(frame);
     const events = await collect(engine.runTurn("second", { signal: new AbortController().signal }));
@@ -4212,7 +4220,7 @@ describe("ClaudeEngine — the CLI's own background agents", () => {
     await engine.dispose("session-close");
   });
 
-  it("a tagged result after the compaction began is the compaction's own result", async () => {
+  it("a tagged result without local_command can end compaction after the manual boundary", async () => {
     // Defensive, synthetic (no capture of a notification turn folding the compaction): the
     // frame that opens a manual compaction is real (w0-29, CLI 2.1.332: `compact_boundary`
     // with `trigger: "manual"`). Were the CLI to fold the compaction into a notification
@@ -4807,7 +4815,7 @@ describe("Claude notification-driven turns (5370 review follow-ups)", () => {
     } finally { await engine.dispose("session-close"); }
   });
 
-  it("adopts a buffered notification answer before using the actual manual compaction result", async () => {
+  it("adopts a report answer after the manual boundary and uses the compaction result for the verdict", async () => {
     const transport = new FakeTransport({ frames: [backgroundBash("a"), ...ownerFrames("initial")], contextUsage: { totalTokens: 1, maxTokens: 2 } });
     const engine = engineWith(transport);
     const native: Promise<AgentEvent[]>[] = [];
@@ -4815,13 +4823,68 @@ describe("Claude notification-driven turns (5370 review follow-ups)", () => {
     try {
       const options = { signal: new AbortController().signal };
       await collect(engine.runTurn("launch", options));
-      for (const frame of [notified("a"), init, foreignAssistantFrame("a", "ANSWER DURING COMPACTION"), tagged("a", "run-a"),
-        { ...resultFrame157("completed"), subtype: "error_during_execution" } as ClaudeStreamMessage]) transport.enqueue(frame);
+      const reportResult = { ...tagged("a", "run-a"), local_command: null, is_error: true, subtype: "error_during_execution" } as ClaudeStreamMessage;
+      for (const frame of [notified("a"), compactBoundary("manual"), init, foreignAssistantFrame("a", "ANSWER DURING COMPACTION"),
+        reportResult, manualCompactResult()]) transport.enqueue(frame);
       expect(await collect(engine.compactNow(options))).toContainEqual(
-        expect.objectContaining({ type: "compaction_end", ok: false, error: "error_during_execution" }),
+        expect.objectContaining({ type: "compaction_end", ok: true }),
       );
       expect(native).toHaveLength(1);
-      expect(JSON.stringify(await native[0])).toContain("ANSWER DURING COMPACTION");
+      expect(await native[0]).toContainEqual(expect.objectContaining({ type: "text_delta", text: "ANSWER DURING COMPACTION" }));
+      expect(pending(engine)).toEqual([]);
+    } finally { await engine.dispose("session-close"); }
+  });
+
+  it("ends compaction on a tagged local_command error before the manual boundary", async () => {
+    const transport = new FakeTransport({ frames: [backgroundBash("a"), ...ownerFrames("initial")] });
+    const engine = engineWith(transport);
+    try {
+      const options = { signal: new AbortController().signal };
+      await collect(engine.runTurn("launch", options));
+      transport.enqueue(notified("a"));
+      transport.enqueue({ ...manualCompactResult(), origin: { kind: "task-notification", producer: "session-task", runId: "run-a" },
+        is_error: true, subtype: "error_during_execution" });
+      expect(await collectWithin(engine.compactNow(options))).toContainEqual(
+        expect.objectContaining({ type: "compaction_end", ok: false, error: "error_during_execution" }),
+      );
+      expect(pending(engine)).toEqual([]);
+    } finally { await engine.dispose("session-close"); }
+  });
+
+  it("a compaction replay and matching result leave an unrelated run-id-less notification pending", async () => {
+    const transport = new FakeTransport({ frames: [backgroundBash("a"), backgroundBash("b"), ...ownerFrames("initial")] });
+    const engine = engineWith(transport);
+    const native: Promise<AgentEvent[]>[] = [];
+    engine.onNativeTurn = turn => native.push(collect(turn));
+    try {
+      const options = { signal: new AbortController().signal };
+      await collect(engine.runTurn("launch", options));
+      const origin = { kind: "task-notification", producer: "session-task", runId: "run-a" };
+      for (const frame of [notified("a"), { ...notified("b"), run_id: undefined } as ClaudeStreamMessage,
+        echo(report, { origin }), compactBoundary("manual"), { ...manualCompactResult(), origin }]) transport.enqueue(frame);
+      expect(await collect(engine.compactNow(options))).toContainEqual(expect.objectContaining({ type: "compaction_end", ok: true }));
+      expect(pending(engine)).toEqual([{ taskId: "b" }]);
+
+      for (const frame of [init, foreignAssistantFrame("b", "UNRELATED REPORT"), tagged("b", "run-b")]) transport.push(frame);
+      await vi.waitFor(() => expect(native).toHaveLength(1));
+      expect(await native[0]).toContainEqual(expect.objectContaining({ type: "text_delta", text: "UNRELATED REPORT" }));
+      expect(pending(engine)).toEqual([]);
+    } finally { await engine.dispose("session-close"); }
+  });
+
+  it("adopts a report for a subagent-owned Monitor event", async () => {
+    const monitor = { ...backgroundBash("watch"), task_type: "monitor", owned_by_subagent: true } as ClaudeStreamMessage;
+    const transport = new FakeTransport({ frames: [monitor, ...ownerFrames("initial")] });
+    const engine = engineWith(transport);
+    const native: Promise<AgentEvent[]>[] = [];
+    engine.onNativeTurn = turn => native.push(collect(turn));
+    try {
+      await collect(engine.runTurn("launch", { signal: new AbortController().signal }));
+      const event = { ...notified("watch"), status: "event" } as ClaudeStreamMessage;
+      for (const frame of [event, init, foreignAssistantFrame("watch", "MONITOR REPORT"), tagged("watch", "run-watch")]) transport.push(frame);
+      await vi.waitFor(() => expect(native).toHaveLength(1));
+      expect(await native[0]).toContainEqual(expect.objectContaining({ type: "text_delta", text: "MONITOR REPORT" }));
+      expect(pending(engine)).toEqual([]);
     } finally { await engine.dispose("session-close"); }
   });
 

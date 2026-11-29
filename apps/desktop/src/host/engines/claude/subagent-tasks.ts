@@ -299,15 +299,17 @@ export class ClaudeSubagentTasks {
   }
 
   /**
-   * A task starts with the owner turn only when the frame arrived inside one and its parent, if it names one, is a task this tracker
-   * holds attached to that turn (or one the census never saw, because a frame was missed). A settled parent is not held any more, and
-   * a detached one belongs to no turn: no turn shows the card, a later owner turn must not adopt its frames, so it is born detached.
+   * Inside an owner turn, a child follows its tracked parent's routing. If
+   * there is no parent card, only a settled parent in the census detaches it.
    */
   private bornDetached(fields: Record<string, unknown>, outsideTurn: boolean): boolean {
     if (outsideTurn) return true;
     const parentTaskId = text(fields.parent_task_id);
-    if (parentTaskId === undefined || !this.census.has(parentTaskId)) return false;
-    return this.tasks.get(parentTaskId)?.detached !== false;
+    if (parentTaskId === undefined) return false;
+    const tracked = this.tasks.get(parentTaskId);
+    if (tracked !== undefined) return tracked.detached;
+    const parent = this.census.get(parentTaskId);
+    return parent?.kind === "agent" && !parent.running;
   }
 
   /** Forgets a live task, keeping what a SendMessage resume of it needs. */
@@ -387,9 +389,6 @@ export class ClaudeSubagentTasks {
     }
     this.retiredCards.delete(taskId);
     const seen = this.history.get(taskId);
-    // The CLI restarts a settled agent under its own first call (its own background command ended): no owner input did, so no
-    // turn carries the new run. A SendMessage resume names a new call, and a repeated start of a live task is no restart.
-    const restartedByCli = running === undefined && seen !== undefined && toolCallId === seen.agentCall;
     const runId = text(fields.run_id);
     const agentCall = seen?.agentCall ?? toolCallId;
     const baseToolUses = seen?.toolUses ?? 0;
@@ -405,7 +404,7 @@ export class ClaudeSubagentTasks {
       baseToolUses,
       ...(seen === undefined ? {} : { resumedAt: Date.now() }),
       backgrounded: fields.is_backgrounded !== false,
-      detached: this.bornDetached(fields, outsideTurn) || restartedByCli,
+      detached: this.bornDetached(fields, outsideTurn),
       responses: new Set(),
       toolUses: new Set(),
       toolCalls: 0,

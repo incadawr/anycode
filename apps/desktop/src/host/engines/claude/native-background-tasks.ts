@@ -154,11 +154,13 @@ export class ClaudeNativeBackgroundTasks {
   takeTurnlessCompletion(frame: ClaudeStreamMessage): boolean {
     if (frame.type !== "system" || frame.subtype !== "task_notification") return false;
     const fields = frame as Record<string, unknown>;
-    const stopped = terminalStatus(fields.status) === "stopped";
+    const status = terminalStatus(fields.status);
+    const stopped = status === "stopped";
     const run = this.notificationRun(fields);
     if (!run) return stopped;
+    if (run.subagentOwned && status === undefined) return false;
     const turnless = run.foreground === true || run.subagentOwned === true;
-    if (turnless && terminalStatus(fields.status)) {
+    if (turnless && status !== undefined) {
       if (typeof frame.task_id === "string" && this.current.get(frame.task_id) === run) this.foreground.delete(frame.task_id);
       delete run.foreground;
       delete run.subagentOwned;

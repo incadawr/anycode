@@ -1149,12 +1149,17 @@ export class ClaudeEngine implements SessionEngine {
    * Only when no entry carries that run (an older CLI without `run_id`) does it
    * fall back to the armed, else the oldest, entry without a run id.
    */
-  private consumeNotificationRun(runId: unknown): void {
-    if (typeof runId !== "string" || !runId) return;
+  private consumeNotificationRun(runId: unknown): boolean {
+    if (typeof runId !== "string" || !runId) return false;
     const named = this.pendingNotifications.find(entry => entry.runId === runId);
-    if (named) { this.removeNotification(named); return; }
+    if (named) {
+      this.removeNotification(named);
+      return true;
+    }
     const fallback = this.armedNotification?.runId === undefined && this.armedNotification ? this.armedNotification : this.pendingNotifications.find(entry => entry.runId === undefined);
-    if (fallback) this.removeNotification(fallback);
+    if (!fallback) return false;
+    this.removeNotification(fallback);
+    return true;
   }
 
   /** A turn the idle classifier saw end settles its own notification. */
@@ -1165,14 +1170,16 @@ export class ClaudeEngine implements SessionEngine {
     this.armedNotification = null;
   }
 
-  /** A notification the CLI fed into a turn as a replayed user frame has been consumed by that turn. */
-  private observeNotificationReplay(frame: ClaudeStreamMessage): void {
+  /** Consumes a replayed notification and returns its run id when the replay names one. */
+  private observeNotificationReplay(frame: ClaudeStreamMessage): string | undefined {
     if (frame.type !== "user" || frame.isReplay !== true) return;
     const origin = (frame as Record<string, unknown>).origin;
     const fields = origin && typeof origin === "object" ? origin as Record<string, unknown> : undefined;
     if (fields?.kind !== "task-notification") return;
-    if (typeof fields.runId === "string" && fields.runId) this.consumeNotificationRun(fields.runId);
-    else this.consumeNotification();
+    if (typeof fields.runId === "string" && fields.runId) {
+      return this.consumeNotificationRun(fields.runId) ? fields.runId : undefined;
+    }
+    this.consumeNotification();
   }
 
   /** Nothing in flight can start a turn any more: the CLI that would run it is gone. */
@@ -2527,8 +2534,13 @@ export class ClaudeEngine implements SessionEngine {
     let abortObserved = false;
     let cancelledBeforeSend = false;
     let notificationFrames: ClaudeStreamMessage[] | null = this.nativeArmed ? [] : null;
-    // The manual compaction began (its `compact_boundary`, w0-29): from here a tagged result is the compaction's own.
+    // The manual boundary is the fallback for results without local_command.
     let compactionBegan = false;
+    const replayedRuns = new Set<string>();
+    const observeCompactionReplay = (frame: ClaudeStreamMessage): void => {
+      const runId = this.observeNotificationReplay(frame);
+      if (runId !== undefined) replayedRuns.add(runId);
+    };
     let settle: SettleDeadline | null = null;
     const cancelSettle = (): void => settle?.cancel();
 
@@ -2649,17 +2661,15 @@ export class ClaudeEngine implements SessionEngine {
           continue;
         }
         const taggedRun = taskNotificationRunId(frame);
-        if (taggedRun !== undefined && !(frame.type === "result" && compactionBegan)) {
+        // w0-29 identifies the compaction by local_command, even if its result
+        // arrives before a manual boundary. Older results use the boundary and tag.
+        if (frame.type === "result" && ("local_command" in frame
+          ? frame.local_command !== "compact"
+          : taggedRun !== undefined && !compactionBegan)) {
           for (const candidate of notificationFrames ?? []) this.absorbIdleFrame(candidate);
           notificationFrames = null;
           this.absorbIdleFrame(frame);
           continue;
-        }
-        // After the compaction began, a tagged result is the compaction's own: defensive, no capture shows the CLI folding the
-        // compaction into a notification turn. It consumes its run, if a notification noted it, and ends the compaction below.
-        if (taggedRun !== undefined) {
-          if (this.pendingNotifications.some(entry => entry.runId === taggedRun || entry.runId === undefined)) this.settleNotificationResult(frame);
-          this.nativeArmed = false;
         }
         // An init can belong to either turn. Keep its payload until the
         // tagged result identifies an autonomous answer.
@@ -2670,11 +2680,19 @@ export class ClaudeEngine implements SessionEngine {
           else notificationFrames = null;
         }
         // A replayed notification the idle path would count is counted here too, unless a held turn replays it later.
-        if (notificationFrames === null) this.observeNotificationReplay(frame);
+        if (notificationFrames === null) observeCompactionReplay(frame);
         if (frame.type === "system") {
           continue; // init re-emit or status ping — state, not compaction outcome
         }
         if (frame.type === "result") {
+          for (const candidate of notificationFrames ?? []) observeCompactionReplay(candidate);
+          if (taggedRun !== undefined) {
+            // A replay for this run already settled it. A second lookup could
+            // consume an unrelated older-CLI notification without a run id.
+            if (!replayedRuns.has(taggedRun)) this.consumeNotificationRun(taggedRun);
+            this.armedNotification = null;
+            this.nativeArmed = false;
+          }
           terminal = true;
           // cross-review F7: cost IS session state — a manual compaction runs
           // a REAL summarization model call, and its `total_cost_usd`/`usage`

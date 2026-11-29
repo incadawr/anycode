@@ -432,6 +432,15 @@ describe("ClaudeSubagentTasks — tasks born detached", () => {
     expect(tasks.onFrame(system("task_started", { task_id: "c", run_id: "rc", tool_use_id: "toolu_c", parent_task_id: "p", task_type: "local_agent", is_backgrounded: false }))).toHaveLength(1);
   });
 
+  it("a task whose live parent is known only to the census stays with the owner turn", () => {
+    const detached: AgentEvent[] = [];
+    const tasks = new ClaudeSubagentTasks(event => detached.push(event));
+    tasks.onFrame(system("background_tasks_changed", { tasks: [{ task_id: "p", run_id: "rp", task_type: "local_agent" }] }));
+    const child = system("task_started", { task_id: "c", run_id: "rc", tool_use_id: "toolu_c", parent_task_id: "p", task_type: "local_agent", is_backgrounded: false });
+    expect(tasks.onFrame(child)).toMatchObject([{ type: "subagent_start", toolCallId: "toolu_c" }]);
+    expect(detached).toEqual([]);
+  });
+
   it("a restart whose parent already settled is born detached", () => {
     const detached: AgentEvent[] = [];
     const tasks = new ClaudeSubagentTasks((event) => detached.push(event));
@@ -482,19 +491,24 @@ describe("ClaudeSubagentTasks — tasks born detached", () => {
     expect(detached).toMatchObject([{ type: "subagent_start", toolCallId: "toolu_c" }]);
   });
 
-  it("a restart of a settled agent under its own first call is born detached, a SendMessage resume is not", () => {
+  it("a restart of a settled agent stays with the owner turn, and goes to the detached sink when idle", () => {
     const detached: AgentEvent[] = [];
     const tasks = new ClaudeSubagentTasks((event) => detached.push(event));
-    const start = (run: string, call: string) => tasks.onFrame(system("task_started", { task_id: "a", run_id: run, tool_use_id: call, task_type: "local_agent", is_backgrounded: true }));
+    const start = (run: string, call: string, outsideTurn = false) => tasks.onFrame(
+      system("task_started", { task_id: "a", run_id: run, tool_use_id: call, task_type: "local_agent", is_backgrounded: true }),
+      { detached: outsideTurn },
+    );
     start("r1", "toolu_a");
-    tasks.detachLive();
     tasks.onFrame(system("task_notification", { task_id: "a", run_id: "r1", status: "completed" }));
-    detached.length = 0;
-    expect(start("r2", "toolu_a")).toEqual([]);
-    expect(detached).toMatchObject([{ type: "subagent_start", toolCallId: "toolu_a" }]);
+    expect(start("r2", "toolu_a")).toMatchObject([{ type: "subagent_start", toolCallId: "toolu_a" }]);
+    expect(detached).toEqual([]);
+
     tasks.onFrame(system("task_notification", { task_id: "a", run_id: "r2", status: "completed" }));
+    expect(start("r3", "toolu_a", true)).toEqual([]);
+    expect(detached).toMatchObject([{ type: "subagent_start", toolCallId: "toolu_a" }]);
+    tasks.onFrame(system("task_notification", { task_id: "a", run_id: "r3", status: "completed" }));
     detached.length = 0;
-    expect(start("r3", "toolu_resume")).toMatchObject([{ type: "subagent_start", toolCallId: "toolu_resume" }]);
+    expect(start("r4", "toolu_resume")).toMatchObject([{ type: "subagent_start", toolCallId: "toolu_resume" }]);
     expect(detached).toEqual([]);
   });
 
