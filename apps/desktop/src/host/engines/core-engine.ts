@@ -36,7 +36,7 @@ export interface CoreEngineOptions {
    *
    * Additive-optional: no subscriber => behavior byte-identical.
    */
-  onReasoningEffortSet?: (effort: ReasoningEffort | undefined) => void;
+  onReasoningEffortSet?: (effort: ReasoningEffort | undefined, requireSaved?: boolean) => void;
 }
 
 /**
@@ -88,15 +88,16 @@ export class CoreEngine implements SessionEngine {
   }
 
   setReasoningEffort(effort: ReasoningEffort | undefined): void {
-    this.options.config.reasoningEffort = effort;
     this.options.onReasoningEffortSet?.(effort);
+    this.options.config.reasoningEffort = effort;
   }
 
-  setSelectedReasoningEffort(effort: ReasoningEffort): void {
-    this.options.config.reasoningEffort = this.options.resolveSelectedEffort
+  setSelectedReasoningEffort(effort: ReasoningEffort, requireSaved?: boolean): void {
+    const effective = this.options.resolveSelectedEffort
       ? this.options.resolveSelectedEffort(effort)
       : effort === "off" ? undefined : effort;
-    this.options.onReasoningEffortSet?.(effort);
+    this.options.onReasoningEffortSet?.(effort, requireSaved);
+    this.options.config.reasoningEffort = effective;
   }
 
   async *runTurn(input: string, options: RunTurnOptions): AsyncGenerator<AgentEvent> {

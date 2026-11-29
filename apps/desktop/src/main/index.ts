@@ -2949,6 +2949,7 @@ void app.whenReady().then(async () => {
     engineSwitchEnabled: () => bootEnv.ANYCODE_ENGINE_SWITCH_ENABLED === "1",
     shouldRefreshRuntimeIdentity: (sessionId: string) =>
       bootEnv.ANYCODE_ENGINE_SWITCH_ENABLED === "1" || (persistence?.loadRuntimeSession(sessionId)?.revision ?? 0) > 0,
+    readSessionSelection: (sessionId) => persistence!.getRootSession(sessionId),
     refreshRuntimeIdentity: async (sessionId: string) => {
       const row = await persistence?.getRootSession(sessionId);
       if (!row) throw new Error("Session is missing");
@@ -3219,7 +3220,6 @@ void app.whenReady().then(async () => {
     // row together with the new pin, so the row answers the posture the
     // re-bound host actually boots (the core resume boot reads its model off
     // the fork env, which after the rebind IS this connection's model).
-    readConnectionModel: (id) => connectionById(currentSettings(), id)?.model,
     // GitHub #33: the re-bind writes the target connection's model itself,
     // through the SAME settings writer the renderer's connection-update channel
     // uses (`handleConnectionUpdate` — one settings.json writer, so the write

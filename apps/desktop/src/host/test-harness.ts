@@ -446,6 +446,8 @@ export interface HarnessOptions {
    * Omitted -> seam absent (legacy, vocabulary taken at face value).
    */
   effortResolution?: SessionOptions["effortResolution"];
+  model?: string;
+  savePendingCoreSelection?: SessionOptions["savePendingCoreSelection"];
   /**
    * Slice P7.15 (F14): mid-session model-switch callback threaded to Session.
    * Omitted -> `set_model` is a silent no-op (byte-identical to pre-P7.15 for
@@ -814,7 +816,7 @@ export function createHarness(options: HarnessOptions): Harness {
     fs: toolFs,
     workspace: "/workspace",
     projectRoot: "/workspace",
-    model: "scripted-model",
+    model: options.model ?? "scripted-model",
     sessionId: "test-session",
     bootHistory: options.bootHistory,
     bootTurnErrors: options.bootTurnErrors,
@@ -870,6 +872,7 @@ export function createHarness(options: HarnessOptions): Harness {
     ...(options.availableEffortLevels !== undefined ? { availableEffortLevels: options.availableEffortLevels } : {}),
     ...(options.selectedEffort !== undefined ? { selectedEffort: options.selectedEffort } : {}),
     ...(options.effortResolution !== undefined ? { effortResolution: options.effortResolution } : {}),
+    ...(options.savePendingCoreSelection !== undefined ? { savePendingCoreSelection: options.savePendingCoreSelection } : {}),
     ...(options.worktreeExitNoticePending !== undefined
       ? { worktreeExitNoticePending: options.worktreeExitNoticePending }
       : {}),

@@ -833,7 +833,7 @@ describe("session effort configuration and status", () => {
       const accepted = await h.session.communicationSetEffort({ effort: "max" });
       expect(accepted.ok).toBe(true);
       expect(setSelected).toHaveBeenCalledTimes(1);
-      expect(setSelected).toHaveBeenCalledWith("max");
+      expect(setSelected).toHaveBeenCalledWith("max", true);
 
       // A value the provider did not advertise never reaches core's setter.
       const refused = await h.session.communicationSetEffort({ effort: "turbo" });
@@ -875,6 +875,41 @@ describe("session effort configuration and status", () => {
         reason: "invalid_effort",
         detail: 'engine=core; model="scripted-model"; effort="high"; allowed=["medium"]; reason=not_advertised',
       });
+    } finally { h.close(); }
+  });
+
+  it("rejects a queued model that disappears during a turn and lets the turn finish", async () => {
+    let available = true;
+    const h = createHarness({
+      steps: [toolStep("c1", "Write", { file_path: "/workspace/a.txt", content: "NEW" }), textStep("done")],
+      reasoningSupported: true,
+      availableEffortLevels: ["high"],
+      selectedEffort: "high",
+      switchModel: id => ({ model: id, reasoningEffort: "high" }),
+      effortResolution: {
+        levels: model => {
+          if (model === "queued-model" && !available) throw new Error("Queued route disappeared");
+          return ["high"];
+        },
+        effective: () => "high",
+      },
+    });
+    try {
+      h.send({ type: "ui_ready" });
+      await h.waitFor(isHostReady);
+      expect(await h.session.communicationSetEffort({ effort: "high" })).toMatchObject({ ok: true });
+      h.send({ type: "user_message", requestId: "r1", text: "write it" });
+      const ask = await h.waitFor(isPermissionRequest);
+      h.send({ type: "set_model", model: "queued-model" });
+      await h.flush();
+      expect(h.session.communicationStatus().model).toBe("queued-model");
+      available = false;
+      h.send({ type: "set_reasoning_effort", effort: "high" });
+      await h.flush();
+      await h.waitUntil(() => h.received.some(message => message.type === "agent_event" && message.event.type === "engine_notice" && message.event.message === "Queued route disappeared"));
+      expect(h.session.communicationStatus()).toMatchObject({ model: "scripted-model", appliedEffort: "high" });
+      h.send({ type: "permission_response", requestId: ask.requestId, behavior: "deny" });
+      await h.waitFor(isLoopEnd);
     } finally { h.close(); }
   });
 

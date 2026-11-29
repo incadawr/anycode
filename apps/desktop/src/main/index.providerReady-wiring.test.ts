@@ -25,6 +25,7 @@
  * profile, exactly like index.appVersion-wiring.test.ts (see that file for
  * why main/index.ts can only ever be exercised this way).
  */
+import { EventEmitter } from "node:events";
 import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -66,15 +67,14 @@ const { ipcHandlers } = vi.hoisted(() => ({
  * Fake `UtilityProcess` returned by the mocked `utilityProcess.fork` — real
  * enough for `TabHostManager.spawnTabHost`/`deliverTabPort` to run their real
  * code (`.on`/`.once`/`.postMessage`/`.kill`) without ever spawning a real
- * process. No test here drives spawn/exit/message events; the handlers just
- * need somewhere harmless to register.
+ * process. The rebind path simulates the host shutdown and commit messages.
  */
-class FakeHostProcess {
+class FakeHostProcess extends EventEmitter {
   pid = 4242;
-  postMessage = vi.fn();
+  postMessage = vi.fn((message: { type: string }) => {
+    if (message.type === "shutdown") queueMicrotask(() => this.emit("exit", 0));
+  });
   kill = vi.fn();
-  on = vi.fn(() => this);
-  once = vi.fn(() => this);
 }
 
 /**
@@ -145,7 +145,13 @@ vi.mock("electron", () => ({
     showItemInFolder: vi.fn(),
   },
   utilityProcess: {
-    fork: vi.fn(() => new FakeHostProcess()),
+    fork: vi.fn((_entry, _args, options: { env?: NodeJS.ProcessEnv }) => {
+      const host = new FakeHostProcess();
+      if (options.env?.ANYCODE_CORE_RESUME_FORK_MODEL === "rebind") {
+        queueMicrotask(() => host.emit("message", { type: "core_rebind_committed" }));
+      }
+      return host;
+    }),
   },
   ipcMain: {
     handle: (channel: string, listener: IpcHandler): void => {
@@ -426,23 +432,11 @@ describe("main/index.ts — custom:* readiness-gate wiring (FX4)", () => {
       throw new Error(`resume of a live-but-dead pin was refused: ${JSON.stringify(res)}`);
     }
 
-    // Drive the escape's first hop: the rebind channel is wired and its guard
-    // chain runs against the real registry. Accept `busy` (the fake
-    // utilityProcess.fork host never reaches a running-port state) or `ok` —
-    // either proves the channel is live; `unknown_tab`/`connection_missing`
-    // would mean the escape is unreachable. The respawned host's full history
-    // replay needs a real host — out of scope (owner live smoke).
+    // The real IPC rebind can reach the configured replacement and finish
+    // once the simulated destination host acknowledges the database commit.
     const rebind = await waitForHandler(TAB_REBIND_CHANNEL);
-    const r2 = (await rebind({}, {
-      tabId: (res as { tabId: string }).tabId,
-      connectionId: "conn-live",
-    })) as { ok: boolean; reason?: string };
-    if (r2.ok) {
-      // ok:true — the rebind fully completed against the real registry.
-    } else {
-      expect(r2.reason).not.toBe("unknown_tab");
-      expect(r2.reason).not.toBe("connection_missing");
-    }
+    expect(await rebind({}, { tabId: res.tabId, connectionId: "conn-live" }))
+      .toEqual({ ok: true, connectionId: "conn-live" });
 
     // The OLD pin survived untouched: re-read settings.json from disk —
     // re-pin/rebind never rewrote settings (only the session row's pin

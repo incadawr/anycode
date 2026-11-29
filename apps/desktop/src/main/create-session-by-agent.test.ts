@@ -1180,6 +1180,28 @@ describe("create_session — effort preparation before publication", () => {
     expect(sequence).toEqual(["effort-configured", "registered"]);
     expect(r.operations).toEqual(["get_session_status", "set_session_effort"]);
   });
+
+  it("keeps successful settings responses in the status fallback during crash respawn", async () => {
+    const initial = { ...IDLE_STATUS, engine: "core", model: "deepseek-flash", effort: "low", appliedEffort: "low" };
+    const selected = { ...initial, effort: "high", appliedEffort: "high", supportedEfforts: ["low", "high"], effortPending: false };
+    const r = rig({
+      respond: (operation) => {
+        if (operation === "set_session_effort") return { result: { ok: true, status: selected } };
+        if (operation === "set_session_model") return { result: { ok: true, status: { model: "live-model" } } };
+        return { result: initial };
+      },
+    });
+    const result = await createSessionForAgent({ workspace: "/ws", engine: "core", effort: "high" }, r.deps());
+    if (!result.ok) throw new Error(`Session creation failed: ${result.reason}`);
+    expect(r.manager.communicationStatusDetails(result.sessionId)).toMatchObject({ model: selected.model, effort: "high", appliedEffort: "high" });
+    await r.manager.communicationRequest(result.sessionId, "set_session_model", { model: "live-model" });
+
+    r.hosts[0]!.emit("exit", 1);
+    await vi.waitFor(() => expect(r.forkArgs[1]).toEqual(["--resume", result.sessionId]));
+    expect(r.manager.communicationStatusDetails(result.sessionId)).toMatchObject({
+      model: "live-model", effort: "high", appliedEffort: "high", supportedEfforts: ["low", "high"], effortPending: false,
+    });
+  }, 5000);
 });
 
 describe("create_session — Codex account", () => {

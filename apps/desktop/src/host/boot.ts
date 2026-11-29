@@ -76,7 +76,7 @@ import type {
 import { isSessionProfileRestrictions } from "../shared/child-sessions.js";
 import { BROWSER_ACCESS_HOST_MESSAGE_TYPE } from "../shared/browser-access.js";
 import { NETWORK_HINT_HOST_MESSAGE_TYPE } from "../shared/network-hints.js";
-import { SECRET_ENV_KEYS, connectionById, type ModelCapabilitiesDto, type ProviderConnection } from "../shared/settings.js";
+import { SECRET_ENV_KEYS, connectionById, type AnycodeSettings, type ModelCapabilitiesDto, type ProviderConnection } from "../shared/settings.js";
 import { defaultSettingsPath, loadSettings } from "../settings/files.js";
 import { CREDENTIAL_REQUEST_TYPE, type CredentialRequest, type CredentialResponse } from "../shared/credentials.js";
 import type {
@@ -562,7 +562,13 @@ export async function seedAlwaysAllowRules(
 
 // ── boot-time read of live per-model capabilities from settings.json ──
 
-export type ConnectionModelSettings = Pick<ProviderConnection, "modelOverrides" | "reasoningEffort" | "modelCapabilities" | "pricing" | "modelRoutes">;
+export type ConnectionModelSettings = Pick<ProviderConnection, "modelOverrides" | "reasoningEffort" | "modelCapabilities" | "pricing" | "modelRoutes" | "model" | "models" | "visibleModels"> & { customModels?: string[] };
+
+function connectionModelSettings(settings: AnycodeSettings, connection: ProviderConnection): ConnectionModelSettings {
+  const { model, models, visibleModels, pricing, modelOverrides, reasoningEffort, modelCapabilities, modelRoutes } = connection;
+  const customModels = settings.provider.custom?.find(provider => provider.id === connection.providerId)?.models;
+  return { model, models, visibleModels, customModels, pricing, modelOverrides, reasoningEffort, modelCapabilities, modelRoutes };
+}
 
 /** null means unreadable: keep the previous snapshot until the next safe boundary. */
 export function readConnectionModelSettingsSync(
@@ -575,8 +581,7 @@ export function readConnectionModelSettingsSync(
     if (parsed.status === "corrupt") return null;
     const found = connectionById(parsed.settings, connectionId);
     if (found === undefined) return undefined;
-    const connection = migrateModelOverrides(found);
-    return { pricing: connection.pricing, modelOverrides: connection.modelOverrides, reasoningEffort: connection.reasoningEffort, modelCapabilities: connection.modelCapabilities, modelRoutes: connection.modelRoutes };
+    return connectionModelSettings(parsed.settings, migrateModelOverrides(found));
   } catch {
     return null;
   }
@@ -591,7 +596,7 @@ export async function readConnectionModelSettings(
   try {
     const { settings } = await loadSettings(settingsPath);
     const connection = connectionById(settings, connectionId);
-    return connection === undefined ? undefined : { pricing: connection.pricing, modelOverrides: connection.modelOverrides, reasoningEffort: connection.reasoningEffort, modelCapabilities: connection.modelCapabilities, modelRoutes: connection.modelRoutes };
+    return connection === undefined ? undefined : connectionModelSettings(settings, connection);
   } catch {
     return undefined;
   }

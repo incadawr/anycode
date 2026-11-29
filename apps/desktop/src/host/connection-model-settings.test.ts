@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { openCodeGoCatalogEntry, resolveEffortLevels, resolveMaxOutputTokens, resolveReasoningEffort, type ReasoningEffort } from "@anycode/core";
-import { createConnectionModelSettings, nearestSupportedEffort } from "./connection-model-settings.js";
+import { connectionOffersModel, createConnectionModelSettings, goCatalogLookup, nearestSupportedEffort } from "./connection-model-settings.js";
 import { findCatalogEntry } from "@anycode/core/catalog";
 import { createHarness } from "./test-harness.js";
 
@@ -11,6 +11,50 @@ const connection = {
   },
 };
 const make = () => createConnectionModelSettings({ connection, liveCapabilitiesFor: () => undefined });
+
+it("reads one Go route snapshot per session status calculation", () => {
+  const catalog = findCatalogEntry("opencode")!;
+  const readConnection = vi.fn(() => undefined);
+  const settings = createConnectionModelSettings({
+    catalogEntry: catalog, catalogEntryFor: goCatalogLookup(catalog, true, readConnection),
+    liveCapabilitiesFor: () => undefined,
+  });
+  const h = createHarness({
+    steps: [], model: "gpt-6-luna", reasoningSupported: true, selectedEffort: "high",
+    effortResolution: {
+      levels: settings.availableEffortLevels,
+      effective: settings.effective,
+      withRouteSnapshot: settings.withRouteSnapshot,
+    },
+  });
+  try {
+    readConnection.mockClear();
+    expect(h.session.communicationStatus()).toMatchObject({ effort: "high", supportedEfforts: expect.arrayContaining(["low", "high"]) });
+    expect(readConnection).toHaveBeenCalledTimes(1);
+    h.session.communicationStatus();
+    expect(readConnection).toHaveBeenCalledTimes(2);
+  } finally { h.close(); }
+});
+
+it.each(["configured", "fetched"] as const)("retains the saved budget-only xhigh encoding with %s tiers", (source) => {
+  const effortLevels: ReasoningEffort[] = ["xhigh", "max"];
+  const settings = createConnectionModelSettings({
+    transport: "anthropic-messages",
+    connection: source === "configured" ? { modelOverrides: { custom: { effortLevels } } } : undefined,
+    liveCapabilitiesFor: () => source === "fetched" ? { reasoning: true, effortLevels } : undefined,
+  });
+  expect(settings.availableEffortLevels("custom")).toEqual(["high", "max"]);
+  expect(settings.normalize("custom", "xhigh")).toBe("high");
+  expect(settings.effective("custom", "high")).toBe("high");
+});
+
+it("excludes declared custom Anthropic minimal from the request vocabulary", () => {
+  const settings = createConnectionModelSettings({
+    transport: "anthropic-messages", envEffortLevels: ["minimal"], liveCapabilitiesFor: () => undefined,
+  });
+  expect(settings.availableEffortLevels("custom")).toEqual([]);
+  expect(settings.effective("custom", "minimal")).toBeUndefined();
+});
 
 it("clamps a connection-wide output cap on Go model switches and snapshot refresh", async () => {
   const { readFile } = await import("node:fs/promises");
@@ -197,6 +241,41 @@ it("retains the last pricing snapshot on an unreadable read and refreshes on rec
   expect(settings.pricingSnapshot()).toEqual({ fallback: undefined, models: { a: { input: 3, cachedInput: 0, output: 4 } } });
 });
 
+
+it("requires a live Go route even when the saved model matches the fork default", () => {
+  expect(connectionOffersModel("gemini-4-argon", "gemini-4-argon", undefined, findCatalogEntry("opencode"), "opencode")).toBe(false);
+});
+
+it("offers a declared off tier when the transport omits effort", () => {
+  const settings = createConnectionModelSettings({
+    envEffortLevels: ["off", "medium"], transport: "openai-chat-completions",
+    liveCapabilitiesFor: () => undefined,
+  });
+  expect(settings.availableEffortLevels("custom-model")).toEqual(["off", "medium"]);
+});
+
+it("keeps an empty intersection with Go's live effort levels", () => {
+  const catalog = findCatalogEntry("opencode")!;
+  const settings = createConnectionModelSettings({
+    catalogEntry: catalog, catalogEntryFor: id => openCodeGoCatalogEntry(catalog, id, undefined),
+    envEffortLevels: ["medium"], transport: "openai-chat-completions", liveCapabilitiesFor: () => undefined,
+  });
+  expect(settings.availableEffortLevels("deepseek-v4.1-flash")).toEqual([]);
+  expect(settings.effective("deepseek-v4.1-flash", "medium")).toBeUndefined();
+});
+
+it("offers distinct budget-only tiers or an explicitly declared wire enum", () => {
+  const options = {
+    connection: { modelOverrides: { custom: { effortLevels: ["high", "xhigh"] as ReasoningEffort[] } } },
+    transport: "anthropic-messages" as const,
+    liveCapabilitiesFor: () => undefined,
+  };
+  const budgetOnly = createConnectionModelSettings(options);
+  expect(budgetOnly.availableEffortLevels("custom")).toEqual(["high"]);
+  expect(budgetOnly.normalize("custom", "xhigh")).toBe("high");
+  const explicitEnum = createConnectionModelSettings({ ...options, envEffortLevels: ["high", "xhigh"] });
+  expect(explicitEnum.availableEffortLevels("custom")).toEqual(["high", "xhigh"]);
+});
 
 describe("nearest supported effort", () => {
   it.each([

@@ -249,12 +249,20 @@ describe("reasoningRequestOptions", () => {
   // (Kimi) puts on the wire.
   it("a declared vocabulary does not change the catalog providers' mapping", () => {
     const declared = ["low", "medium", "high", "xhigh", "max"] as const;
-    for (const providerName of ["Anthropic", "Z.AI (GLM)", "DeepSeek", "Kimi (kimi.com subscription)"]) {
+    for (const providerName of ["Anthropic", "DeepSeek", "Z.AI (GLM)", "Kimi (kimi.com subscription)"]) {
       for (const level of declared) {
         const withDeclaration = reasoningRequestOptions({ ...baseRequest, maxOutputTokens: 512, reasoningEffort: level }, providerName, undefined, undefined, undefined, declared);
         const without = reasoningRequestOptions({ ...baseRequest, maxOutputTokens: 512, reasoningEffort: level }, providerName);
         expect(withDeclaration).toEqual(without);
       }
+    }
+  });
+
+  it("keeps the GLM effort mapping when a declaration names unsupported tiers", () => {
+    for (const effort of ["medium", "xhigh"] as const) {
+      const request = { ...baseRequest, reasoningEffort: effort };
+      expect(reasoningRequestOptions(request, "Z.AI (GLM)").providerOptions?.anthropic.effort).toBe("high");
+      expect(reasoningRequestOptions(request, "Z.AI (GLM)", undefined, undefined, "glm-5.3", ["low", effort]).providerOptions?.anthropic.effort).toBe("high");
     }
   });
 });

@@ -1,3 +1,4 @@
+import { readConnectionModelSettingsSync } from "./boot.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { release } from "node:os";
@@ -21,7 +22,7 @@ import { listConnectionTargets } from "./list-connections.js";
 import { persistedCoreMode } from "./engine-switch-runtime.js";
 import { buildCoreLaunchOptions } from "./engine-launch-options.js";
 import { buildCheckpointService } from "./checkpoints.js";
-import { createConnectionModelSettings } from "./connection-model-settings.js";
+import { connectionOffersModel, createConnectionModelSettings, goCatalogLookup, parseCoreEffort } from "./connection-model-settings.js";
 import { createCoreRuntimeMedia } from "./core-runtime-services.js";
 import { createCoreRuntimeControls } from "./core-runtime-controls.js";
 import { createCoreRuntimeComposition, loadCoreRuntimeExtensions, registerCoreBrowserTools, registerCoreTaskTools } from "./core-runtime-composition.js";
@@ -84,20 +85,22 @@ export function createProductionCoreResolver(ctx:ProductionCoreResolverContext):
         const entry = getBuiltinCatalog().providers.find(item => item.id === envConfig.providerId) ?? matchCatalogEntryByBaseUrl(getBuiltinCatalog(), envConfig.baseUrl);
         const resolveApiKey = ctx.resolveApiKey;
         const connectionId = ctx.connectionId;
-        const readConnection = () => {
-          try { const parsed = parseSettings(JSON.parse(readFileSync(settingsPath ?? defaultSettingsPath(),"utf8"))); return parsed.status === "ok" ? parsed.settings.provider.connections.find(connection => connection.id === connectionId) : null; }
-          catch { return null; }
-        };
-        const modelSettings = createConnectionModelSettings({connection:readConnection() ?? undefined,readConnection,catalogEntry:entry,
+        const readConnection = () => readConnectionModelSettingsSync(connectionId, settingsPath);
+        const transport = envConfig.providerTransport ?? entry?.defaultTransport ?? "anthropic-messages";
+        const modelSettings = createConnectionModelSettings({connection:readConnection() ?? undefined,readConnection,catalogEntry:entry,transport,
+          catalogEntryFor:goCatalogLookup(entry,envConfig.automaticModelRouting,readConnection),
           envReasoningEffort:envConfig.reasoningEffort,envReasoningEffortModel:sourceEnv.ANYCODE_REASONING_EFFORT_MODEL,envReasoningEffortFromSettings:!!sourceEnv.ANYCODE_REASONING_EFFORT_MODEL,
+          envEffortLevels:envConfig.effortLevels,
           envContextWindow:envConfig.contextWindowTokens,envContextWindowModel:envConfig.contextWindowModel,envContextWindowFromSettings:sourceEnv.ANYCODE_CONTEXT_WINDOW_FROM_SETTINGS === "1",liveCapabilitiesFor:id => readConnection()?.modelCapabilities?.[id]});
         const portFor = (id: string) => {
           const connection = readConnection();
-          if (id !== model && !connection?.models?.includes(id) && !modelSettings.entryFor(id)?.models.some(row => row.id === id)) throw new Error("The selected model is unavailable on this connection");
+          if (!connectionOffersModel(id, model, connection, entry, envConfig.automaticModelRouting ? envConfig.providerId : undefined)) throw new Error("The selected model is unavailable on this connection");
           const endpointFor = (targetModel: string) => {
             const latest = readConnection();
-            const endpoint = applyAutomaticModelRoute({ transport: envConfig.providerTransport ?? entry?.defaultTransport ?? "anthropic-messages", baseUrl: envConfig.baseUrl, apiKey: envConfig.apiKey, model:targetModel, providerId: envConfig.providerId, automaticModelRouting:envConfig.automaticModelRouting,
+            const declaredEffortLevels = envConfig.effortLevels;
+            const endpoint = applyAutomaticModelRoute({ transport, baseUrl: envConfig.baseUrl, apiKey: envConfig.apiKey, model:targetModel, providerId: envConfig.providerId, automaticModelRouting:envConfig.automaticModelRouting,
             providerName:entry?.name,
+            ...(declaredEffortLevels !== undefined ? { declaredEffortLevels } : {}),
             reasoningHistory:envConfig.reasoningHistory, reasoningCompactorModel:envConfig.reasoningCompactorModel, ...(resolveApiKey ? { resolveApiKey } : {}) }, latest?.modelRoutes);
             return { ...endpoint, ...modelReplayPolicy(latest ?? undefined,targetModel,endpoint.baseUrl,sourceEnv.ANYCODE_PRESERVE_REASONING_FROM_SETTINGS === "1" ? undefined : envConfig.preserveReasoning) };
           };
@@ -108,9 +111,15 @@ export function createProductionCoreResolver(ctx:ProductionCoreResolverContext):
         const candidateDbPath = envConfig.dbPath ?? join(home,".anycode","anycode.sqlite");
         const candidateCheckpoints = buildCheckpointService({exec,fs,store:database,workspace,sessionId,
           checkpointsRoot:candidateDbPath === ":memory:" ? join(home,".anycode","checkpoints") : join(dirname(candidateDbPath),"checkpoints")});
+        const runtimeState = database.loadRuntimeSession(sessionId);
+        const saved = (await database.getSessionById(sessionId))?.coreReasoningEffort;
+        const previousCore = runtimeState?.segments.findLast(segment => segment.engine === "core" &&
+          segment.connectionId === connectionId && segment.selected.model === model);
+        const initialEffort = (saved?.connectionId === connectionId && saved.model === model ? saved.effort : undefined) ??
+          parseCoreEffort(previousCore?.selected.effort);
         const config: AgentLoopConfig = { modelPort, registry, hooks,
           permissionEngine: new RuleAwarePermissionEngine(new SafeCommandPermissionEngine(new ModePermissionEngine()), rules), permissionBroker: broker,
-          ...planExit, mode: persistedCoreMode(database.loadRuntimeSession(sessionId)), cwd: workspace, ports: { fs, exec, gitRead:new NodeGitReadAdapter(exec), http: new NodeHttpAdapter(), todos: new InMemoryTodoStore() },
+          ...planExit, mode: persistedCoreMode(runtimeState), cwd: workspace, ports: { fs, exec, gitRead:new NodeGitReadAdapter(exec), http: new NodeHttpAdapter(), todos: new InMemoryTodoStore() },
           sessionSubagents: routing.port, tasks, history: new ConversationHistory({ sink: candidateHistorySink }),
           ...(candidateCheckpoints ? {checkpoints:candidateCheckpoints} : {}),
           systemPrompt: buildSystemPrompt({ toolNames: registry.list(), env: { workingDirectory: workspace, platform, date: new Date().toISOString().slice(0, 10), modelId: model } }),
@@ -144,6 +153,15 @@ export function createProductionCoreResolver(ctx:ProductionCoreResolverContext):
         const webSearchTool = webSearch ? createWebSearchTool(webSearch) : undefined;
         if (webSearchTool) registry.register(webSearchTool);
         const controls = createCoreRuntimeControls({config,model,settings:modelSettings,modelPortFor:portFor,maxOutputTokens:envConfig.maxOutputTokens,
+          initialEffort, saveSelection: (model, effort, requireSaved) => {
+            try {
+              const saved = database.saveCoreSessionSelection(sessionId, { model, effort, connectionId });
+              if (!saved && requireSaved) throw new Error("Core session is unavailable");
+            } catch (error) {
+              if (requireSaved) throw error;
+              console.error("[host] Core selection write failed", error);
+            }
+          },
           imageInputFor,imageFallbackAvailable:media.recognizerConfigured,
           systemPromptFor:id => {candidateModel=id;media.recompute();return promptFor(id);},
           createLoop:config => composition.loop(config,{...(webSearchTool ? {webSearchTool} : {}),
@@ -168,7 +186,8 @@ export function createProductionCoreResolver(ctx:ProductionCoreResolverContext):
             pinnedConnection: { connectionId: connectionId, providerId: envConfig.providerId ?? "custom" },
             modelSettingsConnectionId: connectionId,
             ...controls.presentation,
-          }; runtime.callbacks = {...runtime.callbacks,...controls.callbacks}; candidate = runtime; }, cleanup: async () => { routing.cleanup(); await tasks.disposeAll(); await manager.dispose(); } };
+          }; runtime.callbacks = {...runtime.callbacks,...controls.callbacks,
+              savePendingCoreSelection: choice => database.saveCorePendingSelection(sessionId, choice === null ? null : { ...choice, connectionId })}; candidate = runtime; }, cleanup: async () => { routing.cleanup(); await tasks.disposeAll(); await manager.dispose(); } };
       } catch (error) { routing.cleanup(); await tasks.disposeAll(); await manager.dispose(); throw error; }
       };
 }

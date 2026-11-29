@@ -42,7 +42,7 @@ import {
 } from "./tab-ipc.js";
 import type { HistoryItem } from "@anycode/core";
 import type { SessionMeta } from "@anycode/core";
-import type { TabHostManager } from "./tabs.js";
+import type { TabHost, TabHostManager } from "./tabs.js";
 
 /** Fake TabHostManager honouring only the surface handleCreate's "new" branch touches. */
 function makeManager(
@@ -81,6 +81,9 @@ function makeManager(
     createTabAwaitingInitialSpawn,
     deliverTabPort,
     sessionOpenInTab,
+    completeCoreRebind: vi.fn(async () => true),
+    publishPreparedTab: vi.fn(() => true),
+    abortPreparedTab: vi.fn(async () => true),
   } as unknown as TabHostManager;
   return { manager, canSpawn, atCapacity, createTab, createTabAwaitingInitialSpawn, deliverTabPort };
 }
@@ -722,8 +725,12 @@ describe("handleCreate — connection pinning + resume matrix (W10)", () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
-  it("resume: a DEAD stored pin + a valid replacement re-pins the session, then resumes on it (W10-FIX F1)", async () => {
+  it.each(["committed", "failed", "missing workspace"] as const)("resume: a replacement Core connection with %s", async (outcome) => {
+    const committed = outcome === "committed";
     const { manager, createTab } = makeManager();
+    if (outcome === "missing workspace") {
+      createTab.mockReturnValueOnce({ ok: true, tab: { tabId: "tab-1", workspace: "/project", missingWorkspace: true } as TabHost });
+    }
     const { dialog } = makeDialog({ canceled: false, filePaths: [] });
     const touchSession = vi.fn(async () => {});
     const persistence: TabIpcDeps["persistence"] = {
@@ -745,15 +752,25 @@ describe("handleCreate — connection pinning + resume matrix (W10)", () => {
         : { ok: false as const, connectionId: m.connectionId ?? "" },
     );
     const deps: TabIpcDeps = { manager, persistence, dialog, resolveResumePin };
-    const res = await handleCreate(deps, {
+    let finish!: (result: boolean) => void;
+    vi.mocked(manager.completeCoreRebind).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const result = handleCreate(deps, {
       kind: "resume",
       sessionId: "s-resume",
       replacementConnectionId: "conn-new",
     });
-    expect(res).toEqual({ ok: true, tabId: "tab-1", workspace: "/project" });
-    // The session was re-pinned to the replacement BEFORE the spawn.
-    expect(touchSession).toHaveBeenCalledWith("s-resume", { connectionId: "conn-new" });
-    expect(createTab).toHaveBeenCalledWith(expect.objectContaining({ resume: true, connectionId: "conn-new" }));
+    await vi.waitFor(() => expect(manager.completeCoreRebind).toHaveBeenCalled(), { timeout: 1000 });
+    expect(manager.publishPreparedTab).not.toHaveBeenCalled();
+    expect(manager.deliverTabPort).not.toHaveBeenCalled();
+    finish(committed);
+    expect(await result).toEqual(committed
+      ? { ok: true, tabId: "tab-1", workspace: "/project" }
+      : outcome === "missing workspace"
+        ? { ok: false, reason: "folder_not_found", workspace: "/project" }
+        : { ok: false, reason: "not_ready" });
+    expect(committed ? manager.publishPreparedTab : manager.abortPreparedTab).toHaveBeenCalledWith("tab-1");
+    expect(touchSession).not.toHaveBeenCalled();
+    expect(createTab).toHaveBeenCalledWith(expect.objectContaining({ resume: true, connectionId: "conn-new", resumeForkModel: "rebind", deferPublication: true }));
   });
 
   it("resume: a LIVE stored pin IGNORES a supplied replacement — never retarget a healthy pin (W10-FIX F1)", async () => {
@@ -820,12 +837,10 @@ describe("handleCreate — connection pinning + resume matrix (W10)", () => {
     expect(createTab).not.toHaveBeenCalled();
   });
 
-  it("resume: a DEAD pin + a valid replacement whose touchSession REJECTS releases the replacement reservation — no leak (M5)", async () => {
+  it("resume: a DEAD pin + a valid replacement whose preparation rejects releases the replacement reservation — no leak (M5)", async () => {
     const { manager, createTab } = makeManager();
     const { dialog } = makeDialog({ canceled: false, filePaths: [] });
-    const touchSession = vi.fn(async () => {
-      throw new Error("sqlite write failed");
-    });
+    const primeMcpSecrets = vi.fn(async () => { throw new Error("secret preparation failed"); });
     const persistence: TabIpcDeps["persistence"] = {
       getChildSession: async () => null,
       getSessionById: async () => null,
@@ -836,7 +851,7 @@ describe("handleCreate — connection pinning + resume matrix (W10)", () => {
       loadHistory: async () => [],
       getRootSession: async () => resumeMeta({ connectionId: "conn-dead" }),
       listRootSessions: async () => [],
-      touchSession,
+      touchSession: async () => {},
     };
     const release = vi.fn();
     const resolveResumePin = vi.fn(async (m: { connectionId?: string }) =>
@@ -844,13 +859,13 @@ describe("handleCreate — connection pinning + resume matrix (W10)", () => {
         ? { ok: true as const, connectionId: "conn-new", release }
         : { ok: false as const, connectionId: m.connectionId ?? "" },
     );
-    const deps: TabIpcDeps = { manager, persistence, dialog, resolveResumePin };
+    const deps: TabIpcDeps = { manager, persistence, dialog, resolveResumePin, primeMcpSecrets };
 
     await expect(
       handleCreate(deps, { kind: "resume", sessionId: "s-resume", replacementConnectionId: "conn-new" }),
-    ).rejects.toThrow("sqlite write failed");
+    ).rejects.toThrow("secret preparation failed");
 
-    // The replacement's reservation must be released even though touchSession
+    // The replacement's reservation must be released even though preparation
     // rejected before createTab ever ran — otherwise it stays connectionInUse
     // forever (until an app restart).
     expect(release).toHaveBeenCalledOnce();
@@ -2150,7 +2165,6 @@ function makeRebindDeps(
   over: {
     connectionExists?: (id: string) => boolean;
     ensureConnectionEnv?: (id: string) => Promise<void>;
-    readConnectionModel?: (id: string) => string | undefined;
     /** GitHub #33: the main-side writer for the target connection's model (absent = no writer wired). */
     writeConnectionModel?: (id: string, model: string) => Promise<boolean>;
     /** GitHub #33: how many live children the fake manager reports for the tab. */
@@ -2165,7 +2179,6 @@ function makeRebindDeps(
     dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) } as DialogLike,
     ...(over.connectionExists !== undefined ? { connectionExists: over.connectionExists } : {}),
     ...(over.ensureConnectionEnv !== undefined ? { ensureConnectionEnv: over.ensureConnectionEnv } : {}),
-    ...(over.readConnectionModel !== undefined ? { readConnectionModel: over.readConnectionModel } : {}),
     ...(over.writeConnectionModel !== undefined ? { writeConnectionModel: over.writeConnectionModel } : {}),
   };
   return { deps, touchSession, getTab, rebindTab, runningChildCount };
@@ -2183,21 +2196,20 @@ describe("handleTabRebind — cut-2 (§D6 fail-closed order)", () => {
     expect(rebindTab).toHaveBeenCalledTimes(1);
   });
 
-  it("happy path: primes the env, re-pins the session row with the target's model, then rebinds the tab", async () => {
+  it("happy path: primes the env and leaves the actual destination selection to the booting host", async () => {
     const order: string[] = [];
     const { deps, touchSession, rebindTab } = makeRebindDeps(runningCoreTab(), {
       connectionExists: (id) => id === "conn-new",
       ensureConnectionEnv: async (id) => {
         order.push(`ensure:${id}`);
       },
-      readConnectionModel: (id) => (id === "conn-new" ? "glm-5.3" : undefined),
     });
 
     const res = await handleTabRebind(deps, { tabId: "tab-1", connectionId: "conn-new" });
 
     expect(res).toEqual({ ok: true, connectionId: "conn-new" });
     expect(order).toEqual(["ensure:conn-new"]);
-    expect(touchSession).toHaveBeenCalledWith("session-1", { connectionId: "conn-new", model: "glm-5.3" });
+    expect(touchSession).not.toHaveBeenCalled();
     expect(rebindTab).toHaveBeenCalledWith(expect.objectContaining({ tabId: "tab-1" }), "conn-new", undefined, { cancelChildren: false });
   });
 
@@ -2320,41 +2332,6 @@ describe("handleTabRebind — cut-2 (§D6 fail-closed order)", () => {
     expect(touchSession).not.toHaveBeenCalled();
   });
 
-  it("without a readConnectionModel seam the pin is still written, the model column is left as-is", async () => {
-    const { deps, touchSession } = makeRebindDeps(runningCoreTab(), {
-      connectionExists: () => true,
-      ensureConnectionEnv: async () => {},
-    });
-
-    const res = await handleTabRebind(deps, { tabId: "tab-1", connectionId: "conn-new" });
-
-    expect(res).toEqual({ ok: true, connectionId: "conn-new" });
-    expect(touchSession).toHaveBeenCalledWith("session-1", { connectionId: "conn-new" });
-  });
-
-  it("rebind re-pins the row and NEVER touches the old connection's config", async () => {
-    const { deps, touchSession, rebindTab } = makeRebindDeps(runningCoreTab(), {
-      connectionExists: (id) => id === "conn-new",
-      ensureConnectionEnv: async () => {},
-      readConnectionModel: () => "m2",
-    });
-
-    const res = await handleTabRebind(deps, { tabId: "tab-1", connectionId: "conn-new" });
-
-    expect(res).toEqual({ ok: true, connectionId: "conn-new" });
-    // The rebind's durable footprint is EXACTLY one touchSession — pin + model
-    // atomically, never a pin-only write followed by a model write (no window
-    // where the row and the env disagree about the account).
-    expect(touchSession).toHaveBeenCalledTimes(1);
-    expect(touchSession).toHaveBeenCalledWith("session-1", { connectionId: "conn-new", model: "m2" });
-    expect(rebindTab).toHaveBeenCalledWith(expect.objectContaining({ tabId: "tab-1" }), "conn-new", undefined, { cancelChildren: false });
-    // contract: TabIpcDeps has NO seam that writes settings/connections
-    // — "conn-old" must appear in NO write. The old connection survives the
-    // switch configured and intact; only the session row's pin moved.
-    const writeCalls = touchSession.mock.calls.map((c) => JSON.stringify(c));
-    expect(writeCalls.every((s) => !s.includes("conn-old"))).toBe(true);
-  });
-
   it("a refused rebind writes NOTHING (the old pin stays)", async () => {
     const { deps, touchSession, rebindTab } = makeRebindDeps(runningCoreTab(), {
       connectionExists: () => true,
@@ -2414,7 +2391,7 @@ describe("handleTabRebind — GitHub #33: running children are never cancelled s
     // The consent travels all the way to the manager, which is the authority
     // that drains — the handler never decides the drain itself.
     expect(rebindTab).toHaveBeenCalledWith(expect.objectContaining({ tabId: "tab-1" }), "conn-new", undefined, { cancelChildren: true });
-    expect(touchSession).toHaveBeenCalledWith("session-1", { connectionId: "conn-new" });
+    expect(touchSession).not.toHaveBeenCalled();
   });
 
   it("a dryRun answers children_running WITHOUT priming an env, rebinding, or touching the session row", async () => {
@@ -2941,15 +2918,14 @@ describe("handleCreate — re-pin matrix (dead pin → replacement, old connecti
     });
 
     expect(res.ok).toBe(true);
-    expect(persistence.touchSession).toHaveBeenCalledWith("s-resume", { connectionId: "conn-new" });
+    expect(persistence.touchSession).not.toHaveBeenCalled();
     expect(createTab).toHaveBeenCalledWith(expect.objectContaining({ resume: true, connectionId: "conn-new" }));
     // contract: the ONLY connection ids the read-only seam ever saw
     // are the dead pin and the replacement — nothing else is even consulted,
-    // and `connectionExists` is a pure read (no settings-write seam exists in
-    // TabIpcDeps: the re-pin's entire durable footprint is one touchSession).
+    // and `connectionExists` is a pure read.
     const seenIds = connectionExists.mock.calls.map((c) => c[0]);
     expect(seenIds.every((id) => id === "conn-dead" || id === "conn-new")).toBe(true);
-    expect(touchSession).toHaveBeenCalledTimes(1);
+    expect(touchSession).not.toHaveBeenCalled();
   });
 
   // "live pin + replacement IGNORES the replacement" is already pinned by the

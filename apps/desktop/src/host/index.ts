@@ -284,17 +284,13 @@ import {
   mapChildRunStatusToNotification,
   matchCatalogEntryByBaseUrl,
   parseImageInputModelOverride,
-  resolveEffortLevels,
   resolveImageInput,
   type ImageModalityLookup,
   resolveIncludeUsage,
   applyAutomaticModelRoute,
-  openCodeGoCatalogEntry,
   resolveMaxOutputTokens,
   resolveProviderHeaders,
   clampSubagentMaxOutputTokens,
-  resolveReasoningEffort,
-  resolveChildReasoningEffort,
   runWrapUp,
   SUBAGENT_WRAPUP_MODEL_TIMEOUT_MS,
   // supervisor idle-watchdog defaults (see
@@ -400,6 +396,7 @@ import {
   WORKTREE_CLEANUP_ENV,
   WORKTREE_TRANSITION_MESSAGE_TYPE,
   type WorktreeCleanupIntent as WireWorktreeCleanupIntent,
+  type WorktreeTransitionMessage,
 } from "../shared/worktrees.js";
 import {
   buildResolveApiKey,
@@ -411,7 +408,6 @@ import {
   isChildSessionBoot,
   parseHostArgs,
   parseHostArgsForFailure,
-  readConnectionModelCapabilities,
   readConnectionModelSettingsSync,
   resolveChildMaxTurns,
   resolveEngineDraftPresetId,
@@ -477,7 +473,7 @@ function hostProfileHome(): string {
 }
 import { buildCheckpointService } from "./checkpoints.js";
 import { GitBridge, isManagedWorktreeBranchLocked } from "./git-bridge.js";
-import { createConnectionModelSettings } from "./connection-model-settings.js";
+import { connectionOffersModel, createConnectionModelSettings, goCatalogLookup, parseCoreEffort } from "./connection-model-settings.js";
 import { buildCoreRuntime, buildCodexRuntime, buildClaudeRuntime, persistedCoreMode } from "./engine-switch-runtime.js";
 import { createProductionCoreResolver } from "./core-switch-resolver.js";
 import { createCoreRuntimeComposition, loadCoreRuntimeExtensions, registerCoreBrowserTools, registerCoreTaskTools } from "./core-runtime-composition.js";
@@ -3217,10 +3213,7 @@ async function boot(): Promise<void> {
     // object the loop/ContextManager/subagents/titling all capture by reference
     // (through the `modelPort` decorator below, which forwards every call to
     // it), so a setPort between turns is instantly visible to every holder.
-    // a child session rides out a short network outage. The
-    // session meta resolves AFTER this factory is first used, so the flag
-    // starts argv-only and is widened (with a port rebuild) once it is known.
-    let childRetryBoot = args.child !== undefined;
+    // A child session rides out a short network outage.
     // main sessions honor ANYCODE_MAX_RETRIES / ANYCODE_NETWORK_RETRY_BUDGET_MS
     // (filled from settings.tools by host-env); children keep the budget policy.
     // every port this host builds carries the desktop waiter, so a
@@ -3230,15 +3223,50 @@ async function boot(): Promise<void> {
       ...(envConfig.networkRetryBudgetMs !== undefined ? { networkRetryBudgetMs: envConfig.networkRetryBudgetMs } : {}),
       ...(envConfig.networkWaitMaxMs !== undefined ? { networkWaitMaxMs: envConfig.networkWaitMaxMs } : {}),
     };
-    const routingConnectionId = process.env[ENV_CONNECTION_ID]?.trim() || process.env.ANYCODE_MODEL_SETTINGS_CONNECTION_ID?.trim();
-    let routeSnapshot = readConnectionModelSettingsSync(routingConnectionId, settingsPathOverride?.trim() || undefined)?.modelRoutes;
-    const goBoot = envConfig.automaticModelRouting && envConfig.providerId
-      ? resolveGoBootModel(envConfig.providerId, envConfig.model, routeSnapshot)
+    const forkConnectionId = process.env[ENV_CONNECTION_ID]?.trim() || undefined;
+    const routingConnectionId = forkConnectionId || process.env.ANYCODE_MODEL_SETTINGS_CONNECTION_ID?.trim();
+    const resumeForkModel = process.env.ANYCODE_CORE_RESUME_FORK_MODEL;
+    const useForkModel = resumeForkModel === "import" || resumeForkModel === "rebind";
+    const dbPath = envConfig.dbPath ?? join(hostProfileHome(), ".anycode", "anycode.sqlite");
+    persistence = new SqlitePersistenceAdapter(dbPath);
+    const goProviderId = envConfig.automaticModelRouting ? envConfig.providerId : undefined;
+    const forkRoutingSettings = readConnectionModelSettingsSync(routingConnectionId, settingsPathOverride?.trim() || undefined);
+    const initialGoBoot = goProviderId ? resolveGoBootModel(goProviderId, envConfig.model, forkRoutingSettings?.modelRoutes) : undefined;
+    const resolvedSession = await resolveBootSession(persistence, {
+      args, workspace, model: initialGoBoot?.model ?? envConfig.model,
+      ...(forkConnectionId !== undefined ? { connectionId: forkConnectionId } : {}),
+    });
+    let sessionMeta = resolvedSession.sessionMeta;
+    const { initialHistory, resumedMissing } = resolvedSession;
+    const liveCapsConnectionId = routingConnectionId || sessionMeta.connectionId;
+    const readModelSettings = () => readConnectionModelSettingsSync(liveCapsConnectionId, settingsPathOverride?.trim() || undefined);
+    const initialModelSettings = readModelSettings();
+    let routeSnapshot = initialModelSettings?.modelRoutes;
+    const defaultModel = process.env.ANYCODE_CORE_RESUME_DEFAULT_MODEL?.trim() || envConfig.model;
+    const rebind = resumeForkModel === "rebind";
+    const restoreCoreSelection = args.resume && !resumedMissing && resumeForkModel !== "import" &&
+      (sessionMeta.engineId ?? "core") === "core" &&
+      (rebind || !forkConnectionId || sessionMeta.connectionId === undefined || sessionMeta.connectionId === forkConnectionId);
+    let unavailableSavedModel = false;
+    let modelNotice: string | undefined;
+    if (restoreCoreSelection && !rebind) {
+      if (connectionOffersModel(sessionMeta.model, defaultModel, initialModelSettings, catalogEntry, goProviderId)) {
+        envConfig.model = sessionMeta.model;
+      } else {
+        unavailableSavedModel = true;
+        modelNotice = `Saved model ${sessionMeta.model} is unavailable on this connection. Using the connection's default model.`;
+        envConfig.model = defaultModel;
+      }
+    }
+    const goBoot = goProviderId
+      ? restoreCoreSelection ? resolveGoBootModel(goProviderId, envConfig.model, routeSnapshot) : initialGoBoot
       : undefined;
     if (goBoot) envConfig.model = goBoot.model;
+    const childRetryBoot = isChildSessionBoot(args, sessionMeta);
     const modelPortFactory = (m: string): ModelPort => {
-      const current = readConnectionModelSettingsSync(routingConnectionId, settingsPathOverride?.trim() || undefined);
+      const current = readModelSettings();
       if (current) routeSnapshot = current.modelRoutes;
+      const declaredEffortLevels = envConfig.effortLevels;
       const endpoint = applyAutomaticModelRoute(
         {
           transport: providerTransport,
@@ -3253,7 +3281,7 @@ async function boot(): Promise<void> {
           // selected level; without it the endpoint gets distinct thinking
           // budgets and no field it never advertised. Conditional, so an
           // undeclared connection keeps today's request bytes.
-          ...(envConfig.effortLevels !== undefined ? { declaredEffortLevels: envConfig.effortLevels } : {}),
+          ...(declaredEffortLevels !== undefined ? { declaredEffortLevels } : {}),
           ...(resolveApiKey !== undefined ? { resolveApiKey } : {}),
           ...(includeUsage ? { includeUsage: true } : {}),
           ...(sessionHeaders !== undefined ? { headers: sessionHeaders } : {}),
@@ -3276,7 +3304,7 @@ async function boot(): Promise<void> {
       if (endpoint.automaticModelRouting) {
         endpoint.includeUsage = resolveIncludeUsage(endpoint.transport, envConfig.includeUsage);
         endpoint.resolveEndpointForModel = modelId => {
-          const latest = readConnectionModelSettingsSync(routingConnectionId, settingsPathOverride?.trim() || undefined);
+          const latest = readModelSettings();
           if (latest) routeSnapshot = latest.modelRoutes;
           const target = applyAutomaticModelRoute({ ...endpoint, model: modelId }, routeSnapshot);
           target.includeUsage = resolveIncludeUsage(target.transport, envConfig.includeUsage);
@@ -3387,22 +3415,6 @@ async function boot(): Promise<void> {
     const subagentBudget = adaptiveTurnBudget ? createSubagentBudgetPort(defaultTurnBudgetHistoryPath()) : undefined;
 
 
-    // session from argv — create (`--session`) or load (`--resume`, mirror of
-    // cli/main.ts:239-259; the initial history is NOT re-appended to the sink).
-    const dbPath = envConfig.dbPath ?? join(hostProfileHome(), ".anycode", "anycode.sqlite");
-    persistence = new SqlitePersistenceAdapter(dbPath);
-    const forkConnectionId = process.env[ENV_CONNECTION_ID];
-    const resolvedSession = await resolveBootSession(persistence, {
-      args,
-      workspace,
-      model: envConfig.model,
-      // W10: pin the fork's provider connection onto a NEW session (main
-      // stamped it into the fork env). A resumed existing session ignores it and
-      // keeps its own stored pin (resolveBootSession invariant).
-      ...(forkConnectionId !== undefined && forkConnectionId.trim() !== "" ? { connectionId: forkConnectionId } : {}),
-    });
-    let sessionMeta = resolvedSession.sessionMeta;
-    const { initialHistory, resumedMissing } = resolvedSession;
     const registry = await createNativeBootRegistry(
       fsAdapter,
       hostSettingsPathOverride() ?? defaultSettingsPath(),
@@ -3415,10 +3427,6 @@ async function boot(): Promise<void> {
     // the fork env, so this only fills a bare/legacy boot (dev harness) where it
     // is absent; `??=` never overrides main's value.
     applySessionToolEnv(process.env, sessionMeta.id, workspace);
-    if (!childRetryBoot && isChildSessionBoot(args, sessionMeta)) {
-      childRetryBoot = true;
-      switchableModelPort.setPort(modelPortFactory(envConfig.model));
-    }
     if (sessionMeta.worktreeTransition !== undefined) {
       const pending = sessionMeta.worktreeTransition;
       if (hasDurableTransitionResult(initialHistory, pending.kind, pending.origin, pending.toolCallId)) {
@@ -3519,41 +3527,27 @@ async function boot(): Promise<void> {
     const projectRoot = sessionMeta.projectRoot ?? sessionMeta.workspace;
     rolesProjectRoot = projectRoot;
     refreshRolesSettings();
-    // live capabilities for models the catalog does not know,
-    // read fail-soft from settings.json (main persists them on the connection).
-    // The fork env's connection id wins over the session row's pin: on a
-    // rebind main respawns the host with the NEW connection in the env
-    // BEFORE it re-pins the row (tab-ipc handleTabRebind), so the row still
-    // names the old connection at boot. Main stamps the env from
-    // `tab.connectionId` on every spawn, so it is the connection whose
-    // credentials this host actually talks to; the row pin is the fallback.
-    const liveCapsConnectionId = forkConnectionId?.trim() ||
-      process.env.ANYCODE_MODEL_SETTINGS_CONNECTION_ID?.trim() || sessionMeta.connectionId;
-    const liveCapsMap = await readConnectionModelCapabilities(
-      liveCapsConnectionId,
-      settingsPathOverride !== undefined && settingsPathOverride.trim() !== "" ? settingsPathOverride : undefined,
-    );
-    const readModelSettings = () => readConnectionModelSettingsSync(liveCapsConnectionId, settingsPathOverride?.trim() || undefined);
-    const initialModelSettings = readModelSettings();
     const connectionModelSettings = createConnectionModelSettings({
       connection: initialModelSettings ?? undefined,
       ...(liveCapsConnectionId ? { readConnection: readModelSettings } : {}),
       initialReadSucceeded: Boolean(liveCapsConnectionId) && initialModelSettings !== null,
       catalogEntry,
-      ...(envConfig.automaticModelRouting && catalogEntry ? { catalogEntryFor: (id: string) => openCodeGoCatalogEntry(catalogEntry, id, readModelSettings()?.modelRoutes ?? routeSnapshot) } : {}),
+      transport: providerTransport,
+      catalogEntryFor: goCatalogLookup(catalogEntry, envConfig.automaticModelRouting, readModelSettings),
       envContextWindow: envConfig.contextWindowTokens,
       envContextWindowFromSettings: process.env.ANYCODE_CONTEXT_WINDOW_FROM_SETTINGS === "1",
       envContextWindowModel: envConfig.contextWindowModel,
       envReasoningEffort: envConfig.reasoningEffort,
       envReasoningEffortModel: process.env.ANYCODE_REASONING_EFFORT_MODEL?.trim() || undefined,
       envReasoningEffortFromSettings: Boolean(process.env.ANYCODE_REASONING_EFFORT_MODEL?.trim()),
-      liveCapabilitiesFor: (id) => liveCapsMap !== undefined && Object.hasOwn(liveCapsMap, id) ? liveCapsMap[id] : undefined,
+      envEffortLevels: envConfig.effortLevels,
+      liveCapabilitiesFor: (id) => initialModelSettings?.modelCapabilities?.[id],
     });
     const currentPricingRaw = () => pricingSnapshotWithKeyDefault(connectionModelSettings.hasReadConnection() ? JSON.stringify(connectionModelSettings.pricingSnapshot()) : process.env.ANYCODE_CONNECTION_PRICING, catalogEntry, envConfig.apiKey);
     let turnPricingRaw = currentPricingRaw();
     const entryFor = (id: string) => connectionModelSettings.entryFor(id);
     const liveCapsFor = (id: string): LiveModelCapabilities | undefined => connectionModelSettings.capabilitiesFor(id);
-    const effortLevelsFor = (id: string) => envConfig.effortLevels ?? connectionModelSettings.effortLevelsFor(id);
+    const effortLevelsFor = connectionModelSettings.effortLevelsFor;
     const gitForWorkspace = (cwd: string, operationSignal?: AbortSignal) =>
       new NodeGitAdapter({
         exec: execAdapter,
@@ -3700,22 +3694,50 @@ async function boot(): Promise<void> {
     if (sessionPeersPort && !isChildSession) {
       for (const tool of createSessionPeerTools(() => peerAuthority())) registry.register(tool);
     }
-    const resolveSessionEffort = isChildSession ? resolveChildReasoningEffort : resolveReasoningEffort;
-    const runtimeState = persistence.loadRuntimeSession(sessionMeta.id);
-    const runtimeEffort = runtimeState?.segments.find(segment => segment.id === runtimeState.activeSegmentId)?.selected.effort;
-    const restoredEffort = (["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const).find(tier => tier === runtimeEffort);
-    const bootSelectedEffort = restoredEffort ?? connectionModelSettings.effortFor(envConfig.model);
-    const priorEffort = process.env.ANYCODE_SWITCH_PRIOR_EFFORT;
-    const switchFallback = (["off", "low", "medium", "high", "xhigh", "max"] as const).find((tier) => tier === priorEffort);
-    const bootCandidate = bootSelectedEffort ?? resolveSessionEffort(envConfig.model, entryFor(envConfig.model), undefined, liveCapsFor(envConfig.model), effortLevelsFor(envConfig.model)) ?? switchFallback ?? "off";
-    const normalizedBootEffort = isChildSession ? bootCandidate : connectionModelSettings.normalize(envConfig.model, bootCandidate);
-    const bootAdjustment = !isChildSession && (bootSelectedEffort !== undefined || switchFallback !== undefined) && normalizedBootEffort !== bootCandidate
+    const resolveSessionEffort = isChildSession ? connectionModelSettings.childEffective : connectionModelSettings.effective;
+    const runtimeState = restoreCoreSelection ? persistence.loadRuntimeSession(sessionMeta.id) : null;
+    const runtimeSelection = runtimeState?.segments.find(segment => segment.id === runtimeState.activeSegmentId &&
+      segment.engine === "core" && (rebind || segment.connectionId === undefined || segment.connectionId === liveCapsConnectionId))?.selected;
+    const storedSelection = sessionMeta.coreReasoningEffort;
+    // The row also captures v37 writes from sessions with engine switching disabled.
+    const restoredEffort = !restoreCoreSelection || rebind || unavailableSavedModel ? undefined
+      : (storedSelection?.model === envConfig.model && storedSelection.connectionId === liveCapsConnectionId ? storedSelection.effort : undefined) ??
+        (runtimeSelection?.model === envConfig.model ? parseCoreEffort(runtimeSelection.effort) : undefined);
+    const carriedEffort = parseCoreEffort(process.env.ANYCODE_SWITCH_PRIOR_EFFORT) ??
+      (rebind ? storedSelection?.effort ?? parseCoreEffort(runtimeSelection?.effort) : undefined);
+    const configuredEffort = connectionModelSettings.effortFor(envConfig.model);
+    const catalogEffort = resolveSessionEffort(envConfig.model, undefined) ?? "off";
+    const bootCandidate = restoredEffort ?? carriedEffort ?? configuredEffort ?? catalogEffort;
+    const bootEffortLevels = connectionModelSettings.availableEffortLevels(envConfig.model);
+    const rejectedCarry = restoredEffort === undefined && carriedEffort !== undefined &&
+      bootEffortLevels !== undefined && !bootEffortLevels.includes(carriedEffort);
+    const normalizedBootEffort = isChildSession ? bootCandidate
+      : connectionModelSettings.normalize(envConfig.model, rejectedCarry ? configuredEffort ?? catalogEffort : bootCandidate);
+    const bootAdjustment = !isChildSession && (restoredEffort !== undefined || carriedEffort !== undefined || configuredEffort !== undefined) && normalizedBootEffort !== bootCandidate
       ? { from: bootCandidate, to: normalizedBootEffort } : undefined;
-    const bootReasoningEffort = resolveSessionEffort(envConfig.model, entryFor(envConfig.model), normalizedBootEffort, liveCapsFor(envConfig.model), effortLevelsFor(envConfig.model));
+    const bootReasoningEffort = resolveSessionEffort(envConfig.model, normalizedBootEffort);
     // Preserve child selections even when the current model maps or suppresses them.
     selectedEffort = normalizedBootEffort;
     connectionModelSettings.remember(envConfig.model, selectedEffort);
-    const bootEffortLevels = resolveEffortLevels(envConfig.model, entryFor(envConfig.model), liveCapsFor(envConfig.model), effortLevelsFor(envConfig.model));
+    const saveCoreSelection = (model: string, effort: ReasoningEffort, requireSaved = false, commitRebind = false) => {
+      try {
+        if (persistence!.saveCoreSessionSelection(sessionMeta.id, { model, effort, connectionId: liveCapsConnectionId }, commitRebind)) {
+          unavailableSavedModel = false;
+          return true;
+        } else if (requireSaved) {
+          throw new Error("Core session is unavailable");
+        }
+      } catch (error) {
+        if (requireSaved) throw error;
+        console.error("[host] Core selection write failed", error);
+      }
+      return false;
+    };
+    if (args.resume && useForkModel) {
+      const saved = saveCoreSelection(envConfig.model, normalizedBootEffort, false, rebind);
+      if (rebind) process.parentPort.postMessage(saved
+        ? { type: "core_rebind_committed", model: envConfig.model } : { type: "core_rebind_failed" });
+    }
     // (F6): the same catalog + env overrides the three boot
     // resolutions above read, packaged once so an Agent-tool `model` override
     // re-resolves the child's ceiling/effort/window for ITS model instead of
@@ -4579,6 +4601,7 @@ async function boot(): Promise<void> {
         if (isChildSession) connectionModelSettings.refresh();
         else selectedTier = connectionModelSettings.switchEffort(currentModel, id, selectedTier, effortExplicit);
         const effortAdjustment = isChildSession ? undefined : connectionModelSettings.takeAdjustment();
+        if (id !== currentModel || (!unavailableSavedModel && selectedTier !== selectedEffort)) saveCoreSelection(id, selectedTier);
         // (§0b): Session hands its OWN preserved user-selected tier
         // here, so this is the second (and only other) writer that keeps the
         // host cell faithful — without it a tier selected before a switch
@@ -4615,7 +4638,7 @@ async function boot(): Promise<void> {
           (modelId, applied) =>
             console.warn(`[host] ${modelId} max output tokens: no ceiling declared for this model in the provider catalog, using default ${applied}`),
         ));
-        const resolvedEffort = resolveSessionEffort(id, entryFor(id), selectedTier, liveCapsFor(id), effortLevelsFor(id));
+        const resolvedEffort = resolveSessionEffort(id, selectedTier);
         config.reasoningEffort = resolvedEffort;
         liveContextWindow = contextWindow;
         // slice C (plan §9): a model switch can flip sighted<->blind,
@@ -4634,12 +4657,7 @@ async function boot(): Promise<void> {
         if (previous !== id) loop.invalidateProviderAnchor();
         loop.setTodoReminderEvery(envConfig.todoReminderEvery ?? catalogEntry?.models.find((m) => m.id === id)?.todoReminderEvery);
         config.context = { ...config.context, contextWindowTokens: contextWindow };
-        const availableEffortLevels = resolveEffortLevels(id, entryFor(id), liveCapsFor(id), effortLevelsFor(id));
-        if (persistence) {
-          void persistence.touchSession(sessionId, { model: id }).catch((error) => {
-            console.error(`[host] touchSession(model) failed: ${describeError(error)}`);
-          });
-        }
+        const availableEffortLevels = connectionModelSettings.availableEffortLevels(id);
         console.log(`[host] model switched: ${previous} -> ${id}`);
         const usage = loop.contextInfo();
         return {
@@ -4654,14 +4672,15 @@ async function boot(): Promise<void> {
       };
     const coreLaunchOptions = buildCoreLaunchOptions({ loop, config }, {
       switchModelImpl,
-      resolveSelectedEffort: (effort) => resolveSessionEffort(currentModel, entryFor(currentModel), effort, liveCapsFor(currentModel), effortLevelsFor(currentModel)),
+      resolveSelectedEffort: (effort) => resolveSessionEffort(currentModel, effort),
       onBeforeTurn: async () => {
         if (connectionModelSettings.refresh()) session?.refreshModelSettings();
         turnPricingRaw = currentPricingRaw();
         await refreshExtensionProfiles();
       },
       // Preserve the selected tier independently of the model-effective tier.
-      onReasoningEffortSet: (effort) => {
+      onReasoningEffortSet: (effort, requireSaved) => {
+        saveCoreSelection(currentModel, effort ?? "off", requireSaved);
         selectedEffort = effort ?? "off";
         connectionModelSettings.remember(currentModel, selectedEffort);
       },
@@ -4866,7 +4885,7 @@ async function boot(): Promise<void> {
             projectRoot: transition.projectRoot,
             ...(transition.kind === "enter_worktree" ? { worktree: transition.worktree } : {}),
             ...(wireCleanup !== undefined ? { cleanup: wireCleanup } : {}),
-          });
+          } satisfies WorktreeTransitionMessage);
         } catch (error) {
           recoverCommittedTransition(error);
         }
@@ -4880,13 +4899,16 @@ async function boot(): Promise<void> {
       // `set_session_effort` validation can describe the SELECTED model (a
       // queued change included) exactly as core will resolve it.
       effortResolution: {
-        levels: (id) => resolveEffortLevels(id, entryFor(id), liveCapsFor(id), effortLevelsFor(id)),
-        effective: (id, tier) => resolveSessionEffort(id, entryFor(id), tier, liveCapsFor(id), effortLevelsFor(id)),
+        levels: connectionModelSettings.availableEffortLevels,
+        effective: resolveSessionEffort,
+        withRouteSnapshot: connectionModelSettings.withRouteSnapshot,
       },
       // Slice P7.15 (F14): the user-selected effort tier, threaded so Session can
       // re-resolve effort against the NEW model on a switch (mirror of the CLI's
       // selectedReasoningEffort seed). set_reasoning_effort keeps it in sync.
       selectedEffort,
+      savePendingCoreSelection: (choice) => persistence!.saveCorePendingSelection(sessionId, choice === null ? null : { ...choice, connectionId: liveCapsConnectionId }),
+      preserveStoredCoreSelection: () => unavailableSavedModel,
       sessionId,
       bootHistory,
       bootTurnErrors: await loadTurnErrors(sessionId),
@@ -5029,6 +5051,26 @@ async function boot(): Promise<void> {
     // connection this session is not running on — the classifier is OFF and
     // the user SEES that (engine_notice renders like every other config
     // warning), never a silent fallback to the session's own connection.
+    if (modelNotice) session.emitAgentEvent({ type: "engine_notice", level: "warning", message: modelNotice });
+    const pendingSelection = sessionMeta.corePendingSelection;
+    if (pendingSelection && !rebind) {
+      const sameConnection = pendingSelection.connectionId === liveCapsConnectionId;
+      const baselineMatches = pendingSelection.baseModel !== undefined
+        ? pendingSelection.baseModel === sessionMeta.model && pendingSelection.baseEffort === storedSelection?.effort
+        : pendingSelection.model !== undefined;
+      const pendingModelAvailable = pendingSelection.model === undefined
+        ? pendingSelection.sourceModel === envConfig.model && !unavailableSavedModel
+        : connectionOffersModel(pendingSelection.model, defaultModel, initialModelSettings, catalogEntry, goProviderId);
+      if (restoreCoreSelection && sameConnection && baselineMatches && pendingModelAvailable) {
+        session.restorePendingCoreSelection(pendingSelection);
+      } else {
+        if (restoreCoreSelection && sameConnection && !pendingModelAvailable && pendingSelection.model !== undefined) {
+          session.emitAgentEvent({ type: "engine_notice", level: "warning", message: `Queued model ${pendingSelection.model} is unavailable on this connection.` });
+        }
+        try { persistence.saveCorePendingSelection(sessionId, null); }
+        catch (error) { console.error("[host] queued Core selection clear failed", error); }
+      }
+    }
     if (goBoot?.notice) session.emitAgentEvent({ type: "engine_notice", level: "warning", message: goBoot.notice });
     if (modelClassifierOffNotice !== undefined) {
       session.emitAgentEvent({ type: "engine_notice", level: "warning", message: modelClassifierOffNotice });

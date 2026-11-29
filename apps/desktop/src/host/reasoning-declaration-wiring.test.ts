@@ -22,7 +22,7 @@ import { describe, expect, it } from "vitest";
 const here = dirname(fileURLToPath(import.meta.url));
 const indexSource = readFileSync(resolve(here, "index.ts"), "utf8");
 
-const SPREAD = "...(envConfig.effortLevels !== undefined ? { declaredEffortLevels: envConfig.effortLevels } : {}),";
+const SPREAD = "...(declaredEffortLevels !== undefined ? { declaredEffortLevels } : {}),";
 
 describe("host/index.ts — declared effort vocabulary wiring", () => {
   it("forwards the declaration conditionally, exactly once", () => {
@@ -43,6 +43,6 @@ describe("host/index.ts — declared effort vocabulary wiring", () => {
     // No defaulted/empty array and no unconditional assignment: an undeclared
     // connection must stay byte-identical (no `output_config.effort` at all).
     expect(indexSource).not.toContain("declaredEffortLevels: []");
-    expect(indexSource.split("declaredEffortLevels").length - 1).toBe(1);
+    expect(indexSource).toContain("const declaredEffortLevels = envConfig.effortLevels;");
   });
 });

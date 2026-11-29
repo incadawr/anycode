@@ -1,4 +1,4 @@
-import { AgentLoop, SwitchableModelPort, createMediaProjectionPort, resolveEffortLevels, resolveMaxOutputTokens, resolveReasoningEffort, type AgentLoopConfig, type ModelPort, type ReasoningEffort } from "@anycode/core";
+import { AgentLoop, SwitchableModelPort, createMediaProjectionPort, resolveMaxOutputTokens, type AgentLoopConfig, type ModelPort, type ReasoningEffort } from "@anycode/core";
 import { createConnectionModelSettings } from "./connection-model-settings.js";
 import type { CoreEngineOptions } from "./engines/core-engine.js";
 import type { SwitchRuntime } from "./session.js";
@@ -13,17 +13,19 @@ export function createCoreRuntimeControls(deps: {
   imageFallbackAvailable?(): boolean;
   systemPromptFor(model: string): string;
   initialEffort?: ReasoningEffort;
+  saveSelection?(model: string, effort: ReasoningEffort, requireSaved?: boolean): void;
   maxOutputTokens?: number;
   onRefresh?(): void;
   createLoop?(config:AgentLoopConfig):AgentLoop;
 }) {
   const { config, settings } = deps;
   let model = deps.model;
-  let selected = settings.normalize(model,deps.initialEffort ?? settings.effortFor(model) ?? resolveReasoningEffort(model,settings.entryFor(model),undefined,settings.capabilitiesFor(model),settings.effortLevelsFor(model)) ?? "off");
+  let selected = settings.normalize(model,deps.initialEffort ?? settings.effortFor(model) ?? settings.effective(model, undefined) ?? "off");
+  settings.remember(model, selected);
   const port = new SwitchableModelPort(config.modelPort);
   config.modelPort = createMediaProjectionPort(port, () => deps.imageInputFor(model));
-  const effective = (id: string, tier: ReasoningEffort) => resolveReasoningEffort(id,settings.entryFor(id),tier,settings.capabilitiesFor(id),settings.effortLevelsFor(id));
-  const levels = (id: string) => resolveEffortLevels(id,settings.entryFor(id),settings.capabilitiesFor(id),settings.effortLevelsFor(id));
+  const effective = settings.effective;
+  const levels = settings.availableEffortLevels;
   const budget = () => {
     config.context = {...config.context,contextWindowTokens:settings.contextFor(model).tokens};
     config.maxOutputTokens = resolveMaxOutputTokens(model,settings.entryFor(model),deps.maxOutputTokens);
@@ -35,12 +37,18 @@ export function createCoreRuntimeControls(deps: {
   const options: CoreEngineOptions = {
     config,loop,
     resolveSelectedEffort: effort => effective(model,effort),
-    onReasoningEffortSet: effort => { selected = effort ?? "off"; settings.remember(model,selected); },
+    onReasoningEffortSet: (effort, requireSaved) => {
+      deps.saveSelection?.(model, effort ?? "off", requireSaved);
+      selected = effort ?? "off";
+      settings.remember(model, selected);
+    },
     onBeforeTurn: async () => { if (settings.refresh()) deps.onRefresh?.(); },
     switchModelImpl(id,effort,explicit) {
       // Resolve before mutating the running model, so an unavailable model is a no-op.
       const next = deps.modelPortFor(id);
-      selected = settings.switchEffort(model,id,effort,explicit);
+      const nextEffort = settings.switchEffort(model,id,effort,explicit);
+      if (id !== model || nextEffort !== selected) deps.saveSelection?.(id, nextEffort);
+      selected = nextEffort;
       const previousModel = model;
       port.setPort(next);
       model = id;
@@ -56,7 +64,7 @@ export function createCoreRuntimeControls(deps: {
   return {
     selectedEffort:() => selected,
     options,
-    callbacks: {effortResolution:{levels,effective}} satisfies SwitchRuntime["callbacks"],
+    callbacks: {effortResolution:{levels,effective,withRouteSnapshot:settings.withRouteSnapshot}} satisfies SwitchRuntime["callbacks"],
     presentation: {imageInputEnabled:() => deps.imageInputFor(model),imageFallbackAvailable:deps.imageFallbackAvailable ?? (() => false),contextWindowAssumed:() => settings.contextFor(model).source === "assumed"} satisfies SwitchRuntime["presentation"],
   };
 }

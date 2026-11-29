@@ -840,7 +840,7 @@ export interface SwitchRuntime {
   /** The background task manager the new runtime's tools start commands on (core); replaces the boot one on commit. */
   tasks?: SessionOptions["tasks"];
   onOrchestrateChanged?: SessionOptions["onOrchestrateChanged"];
-  callbacks?: Pick<SessionOptions, "persistence" | "usageAudit" | "effortResolution" | "saveTurnError" | "saveContextUsage" | "reportProviderHealth" | "reportProviderQuota" | "refineTitle" | "restoreHistoryAndTurnErrors" | "currentTurnErrorIds" | "compactionRecords" | "orchestratorRouteCheck" | "applyRecognizerConfig" | "checkpoints">;
+  callbacks?: Pick<SessionOptions, "persistence" | "usageAudit" | "effortResolution" | "savePendingCoreSelection" | "saveTurnError" | "saveContextUsage" | "reportProviderHealth" | "reportProviderQuota" | "refineTitle" | "restoreHistoryAndTurnErrors" | "currentTurnErrorIds" | "compactionRecords" | "orchestratorRouteCheck" | "applyRecognizerConfig" | "checkpoints">;
 }
 
 export interface SessionOptions {
@@ -1235,8 +1235,11 @@ export interface SessionOptions {
     /** `resolveEffortLevels(model)` — undefined when the model has no reasoning support. */
     levels(model: string): ReasoningEffort[] | undefined;
     /** `resolveReasoningEffort(model, tier)` — what the engine would actually send, if anything. */
-    effective(model: string, tier: ReasoningEffort | undefined): ReasoningEffort | undefined;
+    effective(model: string, tier: ReasoningEffort | undefined, vocabulary?: { levels: ReasoningEffort[] | undefined }): ReasoningEffort | undefined;
+    withRouteSnapshot?<T>(read: () => T): T;
   };
+  savePendingCoreSelection?(choice: { model?: string; effort?: ReasoningEffort; sourceModel?: string } | null): void;
+  preserveStoredCoreSelection?(): boolean;
   /**
    * Slice P7.15 (F14): the user-selected effort tier at boot (mirror of the CLI's
    * selectedReasoningEffort seed). Tracked across a model switch so switching to
@@ -1465,6 +1468,8 @@ export class Session {
   private availableEffortLevels: ReasoningEffort[] | undefined;
   private bootEffortAdjustment: { from: ReasoningEffort; to: ReasoningEffort } | undefined;
   private effortResolution: SessionOptions["effortResolution"];
+  private savePendingCoreSelection: SessionOptions["savePendingCoreSelection"];
+  private preserveStoredCoreSelection: SessionOptions["preserveStoredCoreSelection"];
   /** Slice P7.15 (F14): the user-selected effort tier, persisted across a model switch. */
   private selectedEffort: ReasoningEffort;
   /**
@@ -2043,6 +2048,8 @@ export class Session {
     this.availableEffortLevels = options.availableEffortLevels;
     this.bootEffortAdjustment = options.bootEffortAdjustment;
     this.effortResolution = options.effortResolution;
+    this.savePendingCoreSelection = options.savePendingCoreSelection;
+    this.preserveStoredCoreSelection = options.preserveStoredCoreSelection;
     this.selectedEffort = options.selectedEffort ?? this.engine.reasoningEffort() ?? "off";
     this.sendPreviewArtifacts = options.postPreviewArtifacts;
     this.child = options.child;
@@ -2126,7 +2133,7 @@ export class Session {
       ? {model:value.model,mode:value.activePresetId,...(value.effort !== undefined ? {effort:value.effort} : {}),...(value.fast !== undefined ? {fast:value.fast} : {})}
       : {model:this.model,mode:this.engine.mode(),effort:this.selectedEffort};
     const overlay = this.orchestrate ? this.runtimeOrchestrationSettings(this.engine,this.preOrchestrateMode ?? "plan") : {};
-    try { this.runtimeHistory.settings({...settings(selected),...overlay},{...settings(applied),...overlay}); }
+    try { this.runtimeHistory.settings({...settings(selected),...overlay},{...settings(applied),...overlay},this.preserveStoredCoreSelection?.()); }
     catch (error) { if (checked) throw error; console.error("[host] runtime settings write failed",error); }
   }
 
@@ -2425,19 +2432,26 @@ export class Session {
         supportedEfforts,
       };
     }
-    const supportedEfforts = normalizeEffortLevels(this.availableEffortLevels ?? []);
+    const readCoreStatus = () => this.coreSessionEffortState();
+    const withSnapshot = this.effortResolution?.withRouteSnapshot;
+    return withSnapshot ? withSnapshot(readCoreStatus) : readCoreStatus();
+  }
+
+  private coreSessionEffortState() {
     /**
      * Core: the SELECTED pair is resolved against the SELECTED model's own
      * capabilities, not reported as remembered. Core deliberately keeps the
      * user's tier when a model does not support it (a switch to a lower-effort
      * model must not discard the choice), so the remembered tier is NOT what
      * the next request carries: `resolveReasoningEffort` may drop it entirely.
-     * `off` therefore survives only where the model's semantics really know it,
-     * and a queued model change reports the QUEUED model's vocabulary.
+     * The vocabulary includes `off` when the model can disable reasoning
+     * explicitly or uses omission for that tier. A queued change uses the queued model's vocabulary.
      */
+    const pendingLevels = this.pendingCoreEffortLevels();
     const model = this.pendingModel ?? this.model;
-    const levels = this.coreEffortLevelsFor(model);
-    const effective = this.coreEffectiveEffortFor(model, this.pendingEffort ?? this.selectedEffort);
+    const levels = this.pendingModel === undefined ? this.coreEffortLevelsFor(model) : pendingLevels ?? undefined;
+    const vocabulary = { levels };
+    const effective = this.coreEffectiveEffortFor(model, this.pendingEffort ?? this.selectedEffort, vocabulary);
     return {
       model,
       effort: effective,
@@ -2445,7 +2459,7 @@ export class Session {
       // The engine's OWN applied value — never the remembered tier standing in
       // for one the engine is not using.
       appliedEffort: this.engine.reasoningEffort() ?? null,
-      supportedEfforts: this.coreApplicableEffortLevels(model, levels),
+      supportedEfforts: this.coreApplicableEffortLevels(model, vocabulary),
     };
   }
 
@@ -2459,24 +2473,22 @@ export class Session {
 
   /**
    * The levels that can actually be applied on `model`: the declared vocabulary
-   * minus anything the engine's own resolver would silently drop. `off` is the
-   * important case — it belongs to the legacy four only as a NAME, and is
-   * honoured solely by a model that declares explicit-off semantics.
+   * minus anything the engine's own resolver would silently drop.
    */
-  private coreApplicableEffortLevels(model: string, levels: ReasoningEffort[] | undefined): string[] {
-    const declared = normalizeEffortLevels(levels ?? []);
+  private coreApplicableEffortLevels(model: string, vocabulary: { levels: ReasoningEffort[] | undefined }): string[] {
+    const declared = normalizeEffortLevels(vocabulary.levels ?? []);
     if (this.effortResolution === undefined) return declared;
     const resolution = this.effortResolution;
     // The vocabulary is core's own literal list, so the cast names exactly what
     // the resolver itself accepts.
-    return declared.filter((level) => resolution.effective(model, level as ReasoningEffort) !== undefined);
+    return declared.filter((level) => resolution.effective(model, level as ReasoningEffort, vocabulary) !== undefined);
   }
 
   /** What the next turn on `model` will actually carry for the selected tier — `null` when nothing is carried. */
-  private coreEffectiveEffortFor(model: string, tier: ReasoningEffort | undefined): string | null {
-    if (this.effortResolution !== undefined) return this.effortResolution.effective(model, tier) ?? null;
+  private coreEffectiveEffortFor(model: string, tier: ReasoningEffort | undefined, vocabulary?: { levels: ReasoningEffort[] | undefined }): string | null {
+    if (this.effortResolution !== undefined) return this.effortResolution.effective(model, tier, vocabulary) ?? null;
     if (tier === undefined) return null;
-    return this.coreEffortLevelsFor(model)?.includes(tier) === true ? tier : null;
+    return (vocabulary ? vocabulary.levels : this.coreEffortLevelsFor(model))?.includes(tier) === true ? tier : null;
   }
 
   /** Select the Codex speed before a newly created session is published. */
@@ -2525,7 +2537,8 @@ export class Session {
     if (this.engine.id === "core") {
       // Membership was just proven against the provider-declared levels, so the
       // string IS one of core's own literals here.
-      this.applyReasoningEffort(validation.effort as ReasoningEffort);
+      try { this.applyReasoningEffort(validation.effort as ReasoningEffort, undefined, true); }
+      catch (error) { return { ok: false, reason: "not_ready", detail: describeError(error) }; }
       return { ok: true, status: this.communicationStatus() };
     }
 
@@ -3593,6 +3606,7 @@ export class Session {
             }
             this.relocating = true;
             if (this.onWorkspaceTransition === undefined) throw new Error("workspace transition handoff is unavailable");
+            if (this.engine.id === "core") this.applyPendingModelSelection();
             await this.onWorkspaceTransition(result.transition);
           })
           .catch((error) => {
@@ -3648,17 +3662,20 @@ export class Session {
           });
         }
         break;
-      case "set_reasoning_effort":
+      case "set_reasoning_effort": {
         if (this.postureBlocked()) { this.outbound.sendDirect({ type: "mode_change_rejected", reason: "Session posture unavailable" }); break; }
-        // Validate against the model's declared effort levels (when known) so a
-        // stale renderer can't request an unsupported tier; "off" always allowed.
+        // The picker may still be showing the running model while a switch is
+        // queued. Accept either model's tiers and normalize when the switch runs.
+        const pendingLevels = this.pendingCoreEffortLevels();
+        if (pendingLevels === null) break;
         if (
           this.engine.capabilities.supportsReasoningEffort &&
-          (message.effort === "off" || this.reasoningSupported) &&
-          (this.availableEffortLevels === undefined || this.availableEffortLevels.includes(message.effort))
+          (pendingLevels?.includes(message.effort) || (this.availableEffortLevels?.includes(message.effort) ??
+            (message.effort === "off" || this.reasoningSupported)))
         ) {
-          if (!this.busy) {
-            this.applyReasoningEffort(message.effort, message.requestId);
+          if (!this.busy || this.relocating) {
+            try { this.applyReasoningEffort(message.effort, message.requestId); }
+            catch (error) { this.reportModelSwitchFailure(error); }
             break;
           }
           // the CORE engine queues a mid-turn pick instead of
@@ -3667,11 +3684,15 @@ export class Session {
           // engine keeps its own between-turns discipline (its effort picker
           // is `set_engine_effort`, not this message).
           if (this.engine.id === "core") {
-            this.pendingEffort = message.effort;
-            this.pendingEffortRequestId = message.requestId;
+            try {
+              this.savePendingCoreSelection?.({ model: this.pendingModel, effort: message.effort, sourceModel: this.model });
+              this.pendingEffort = message.effort;
+              this.pendingEffortRequestId = message.requestId;
+            } catch (error) { this.reportModelSwitchFailure(error); }
           }
         }
         break;
+      }
       case "set_model": {
         if (this.postureBlocked()) { this.outbound.sendDirect({ type: "mode_change_rejected", reason: "Session posture unavailable" }); break; }
         // Slice P7.15 (F14, design §2.1): mid-session model switch. Mirror of
@@ -3708,10 +3729,14 @@ export class Session {
         // an accepted user_message sees busy=true; it is applied at that
         // turn's boundary, never to the running turn. A foreign engine (or a
         // core-shaped test double) keeps the historical silent drop.
-        if (this.busy) {
+        if (this.busy && !this.relocating) {
           if (this.engine.id === "core") {
-            this.pendingModel = id;
-            this.pendingModelRequestId = message.requestId;
+            try {
+              this.coreEffortLevelsFor(id);
+              this.savePendingCoreSelection?.({ model: id, effort: this.pendingEffort });
+              this.pendingModel = id;
+              this.pendingModelRequestId = message.requestId;
+            } catch (error) { this.reportModelSwitchFailure(error); }
           }
           break;
         }
@@ -3958,25 +3983,44 @@ export class Session {
     this.pendingEffortRequestId = undefined;
     this.pendingModel = undefined;
     this.pendingEffort = undefined;
-    if (model === undefined) {
-      if (effort !== undefined) {
-        this.applyReasoningEffort(effort, effortRequestId);
-      }
-      return;
-    }
+    if (model === undefined && effort === undefined) return;
     const previousEffort = this.selectedEffort;
-    if (effort !== undefined) {
-      // The user's SELECTED tier (not the currently effective one): the
-      // switch below re-resolves it against the new model's capabilities.
-      this.selectedEffort = effort;
-    }
     try {
-      if (!this.applyModelSwitch(model, effort !== undefined, modelRequestId, effortRequestId) && effort !== undefined) {
+      if (model !== undefined) {
+        if (effort !== undefined) this.selectedEffort = effort;
+        if (this.applyModelSwitch(model, effort !== undefined, modelRequestId, effortRequestId)) return;
+      }
+      if (effort !== undefined && this.coreEffortLevelsFor(this.model)?.includes(effort) !== false) {
         this.applyReasoningEffort(effort, effortRequestId);
       }
     } catch (error) {
       this.selectedEffort = previousEffort;
       this.reportModelSwitchFailure(error);
+    } finally {
+      this.clearStoredPendingCoreSelection();
+    }
+  }
+
+  restorePendingCoreSelection(choice: { model?: string; effort?: ReasoningEffort }): void {
+    this.pendingModel = choice.model;
+    this.pendingEffort = choice.effort;
+    this.applyPendingModelSelection();
+  }
+
+  private clearStoredPendingCoreSelection(): void {
+    try { this.savePendingCoreSelection?.(null); }
+    catch (error) { console.error("[host] queued Core selection clear failed", error); }
+  }
+
+  private pendingCoreEffortLevels(): ReasoningEffort[] | undefined | null {
+    if (this.pendingModel === undefined) return undefined;
+    try {
+      return this.coreEffortLevelsFor(this.pendingModel);
+    } catch (error) {
+      this.clearPendingModelSelection();
+      this.clearStoredPendingCoreSelection();
+      this.reportModelSwitchFailure(error);
+      return null;
     }
   }
 
@@ -4057,13 +4101,13 @@ export class Session {
   }
 
   /** the effort half of the same recipe — remembered as the user's SELECTED tier, applied to the engine, acked to the renderer. */
-  private applyReasoningEffort(effort: ReasoningEffort, requestId?: string): void {
+  private applyReasoningEffort(effort: ReasoningEffort, requestId?: string, requireSaved = false): void {
     // Slice P7.15 (F14): remember the user-selected tier so a later model
     // switch re-resolves effort against it (a non-reasoning model drops it,
     // but switching back restores it).
-    this.selectedEffort = effort;
-    if (this.engine.setSelectedReasoningEffort) this.engine.setSelectedReasoningEffort(effort);
+    if (this.engine.setSelectedReasoningEffort) this.engine.setSelectedReasoningEffort(effort, requireSaved);
     else this.engine.setReasoningEffort(effort === "off" ? undefined : effort);
+    this.selectedEffort = effort;
     this.persistRuntimeSettings();
     this.outbound.emit({
       type: "reasoning_effort_changed",
@@ -5031,10 +5075,12 @@ export class Session {
       this.pendingEngineEffort = undefined;
       this.inFlightEngineEffort = undefined;
       this.settingsGeneration++;
+      this.preserveStoredCoreSelection = undefined;
       if (nextRuntime?.callbacks) {
         this.persistence = nextRuntime.callbacks.persistence;
         this.usageAudit = nextRuntime.callbacks.usageAudit;
         this.effortResolution = nextRuntime.callbacks.effortResolution;
+        this.savePendingCoreSelection = nextRuntime.callbacks.savePendingCoreSelection;
         this.saveTurnError = nextRuntime.callbacks.saveTurnError;
         this.saveContextUsage = nextRuntime.callbacks.saveContextUsage;
         this.reportProviderHealth = nextRuntime.callbacks.reportProviderHealth;
@@ -5160,6 +5206,7 @@ export class Session {
       if (this.currentTurn === op) this.currentTurn = null;
       // a pick queued during the switch was made against the
       // PREVIOUS engine, so it must not be replayed onto the new one.
+      if (!committed && (this.pendingModel !== undefined || this.pendingEffort !== undefined)) this.clearStoredPendingCoreSelection();
       this.clearPendingModelSelection();
       this.busy = false;
       this.drainAgentInbox();
@@ -6520,6 +6567,9 @@ export class Session {
           this.relocating = true;
           try {
             if (this.onWorkspaceTransition === undefined) throw new Error("workspace transition handoff is unavailable");
+            // The terminal tool has finished. Commit a queued Core selection
+            // before main can start the replacement and load the session row.
+            if (this.engine.id === "core") this.applyPendingModelSelection();
             await this.onWorkspaceTransition(event.transition);
           } catch (error) {
             this.relocating = false;

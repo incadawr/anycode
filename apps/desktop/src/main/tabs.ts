@@ -746,6 +746,7 @@ export function guardedHostForwarder(stream: NodeJS.WriteStream, usable: boolean
 
 export interface TabHostManagerDeps {
   readSessionTitles?(id: string): import("../shared/tabs.js").TabTitleSnapshot;
+  readSessionSelection?(id: string): Promise<{ connectionId?: string; model: string } | null>;
   clearUnmaterializedSessionUserTitle?(id: string): void;
   shouldRefreshRuntimeIdentity?: (sessionId: string) => boolean;
   refreshRuntimeIdentity?: (sessionId: string) => Promise<{identity: Pick<TabHost,"engine" | "engineModel" | "enginePreset" | "modelOverride" | "connectionId" | "codexProfile">;release?: () => void} | undefined>;
@@ -1046,6 +1047,7 @@ export interface CreateTabParams {
   connectionId?: string;
   /** Per-fork ANYCODE_MODEL override (S4-1 arm 2): the imported-session model pick; see TabHost.modelOverride. */
   modelOverride?: string;
+  resumeForkModel?: "import" | "rebind";
   onDeferredInitialSpawn?: () => void;
   /**
    * GitHub #6: runs synchronously immediately BEFORE a deferred first fork
@@ -1127,6 +1129,11 @@ export interface ChildRunSummary {
 
 export class TabHostManager {
   private readonly tabs = new Map<string, TabHost>();
+  private readonly pendingCoreRebinds = new WeakMap<TabHost, {
+    priorEffort?: ReasoningEffort;
+    outcome: Promise<boolean>;
+    finish: (committed: boolean) => void;
+  }>();
   private readonly closingTabs = new Set<string>();
   /**
    * Tabs created with `deferPublication` (Sessions API session creation with an
@@ -1350,11 +1357,14 @@ export class TabHostManager {
       const onMessage = (raw: unknown) => {
         const message = raw as { type?: string; requestId?: string; result?: unknown; error?: string };
         if (message?.type !== "communication_response" || message.requestId !== requestId) return;
-        if (!message.error && tab.proc === proc && operation === "get_session_status" && message.result && typeof message.result === "object") {
-          const status = message.result as Record<string, unknown>;
+        const result = message.result as { ok?: boolean; status?: unknown } | undefined;
+        const status = operation === "get_session_status" ? result
+          : (operation === "set_session_effort" || operation === "set_session_model") && result?.ok === true ? result.status : undefined;
+        if (!message.error && tab.proc === proc && status && typeof status === "object") {
+          const fields = status as Record<string, unknown>;
           tab.lastCommunicationStatus = { ...tab.lastCommunicationStatus, ...Object.fromEntries(
             ["model", "effort", "steering", "supportedEfforts", "appliedEffort", "effortPending"]
-              .filter((key) => status[key] !== undefined).map((key) => [key, status[key]]),
+              .filter((key) => fields[key] !== undefined).map((key) => [key, fields[key]]),
           ) };
         }
         finish(message.error ? new Error(message.error) : undefined, message.result);
@@ -1377,7 +1387,7 @@ export class TabHostManager {
   communicationStatusDetails(sessionId: string): Record<string, unknown> {
     const tab = [...this.tabs.values()].find((t) => t.sessionId === sessionId);
     if (!tab) return {};
-    const model = tab.modelOverride ?? (!tab.initialResume ? tab.engineModel : null);
+    const model = tab.modelOverride ?? (tab.engine === "core" || !tab.initialResume ? tab.engineModel : null);
     const effort = tab.effortOverride ?? (!tab.initialResume ? tab.engineEffort : null);
     return { engine: tab.engine, ...(model != null ? { model } : {}),
       ...(effort != null ? { effort } : {}), ...tab.lastCommunicationStatus };
@@ -1397,7 +1407,7 @@ export class TabHostManager {
         !(tab.orchestrate === true || tab.permissionMode === "build" || tab.permissionMode === "edit" ||
           tab.permissionMode === "auto" || tab.permissionMode === "yolo"),
       title: this.deps.agentTitleOf?.(tab.sessionId),
-      model: tab.modelOverride ?? (!tab.initialResume ? tab.engineModel : undefined) ?? undefined,
+      model: tab.modelOverride ?? (tab.engine === "core" || !tab.initialResume ? tab.engineModel : undefined) ?? undefined,
       effort: tab.effortOverride ?? (!tab.initialResume ? tab.engineEffort : undefined) ?? undefined,
       engine: tab.engine, activity: tab.activityState ?? "idle" };
   }
@@ -1672,6 +1682,7 @@ export class TabHostManager {
     if (deferPublication) this.unpublishedTabs.add(tab.tabId);
     const spawn = this.spawnTabHost(tab, {
       firstSpawn: true,
+      resumeForkModel: params.resumeForkModel,
       initialSpawnAllowed: params.initialSpawnAllowed,
       onDeferredInitialSpawn: params.onDeferredInitialSpawn,
       beforeDeferredPortDelivery: params.beforeDeferredPortDelivery,
@@ -1818,6 +1829,7 @@ export class TabHostManager {
       });
     this.closingTabs.add(tabId);
     tab.state = "closing";
+    this.pendingCoreRebinds.get(tab)?.finish(false);
     let released = false;
     const release = async (): Promise<void> => {
       if (released) return;
@@ -1888,11 +1900,54 @@ export class TabHostManager {
     }
   }
 
-  /**
-   * Forks the host for a tab with the session-bearing argv (§3.5): first spawn
-   * of a new session uses `--session <id>`, a resume or ANY respawn uses
+  /** Reconcile an ambiguous acknowledgement after the destination host can no longer write. */
+  async completeCoreRebind(tab: TabHost): Promise<boolean | undefined> {
+    if (await this.pendingCoreRebinds.get(tab)?.outcome) return true;
+    if (tab.missingWorkspace) return false;
+    const writer = tab.proc;
+    await this.shutdownTabHost(tab);
+    if (this.quitting || this.closingTabs.has(tab.tabId) || this.tabs.get(tab.tabId) !== tab) return undefined;
+    if (writer && !this.observedExits.has(writer) && !await this.waitForObservedExit(writer, this.limits.exitDeadlineMs)) {
+      // Prepared-tab cleanup must retain the binding until this writer exits.
+      if (this.unpublishedTabs.has(tab.tabId)) tab.proc = writer;
+      tab.state = "crash_looped";
+      tab.hostFailure = hostFailure("spawn_refused");
+      return undefined;
+    }
+    let saved: { connectionId?: string; model: string } | null | undefined;
+    try {
+      saved = await this.deps.readSessionSelection?.(tab.sessionId);
+    } catch (error) {
+      this.logger.error(`[main] tab ${tab.tabId} could not read the committed rebind`, error);
+      tab.state = "crash_looped";
+      tab.hostFailure = hostFailure("spawn_refused");
+      return undefined;
+    }
+    if (!saved || saved.connectionId !== tab.connectionId) return false;
+    if (this.quitting || this.closingTabs.has(tab.tabId) || this.tabs.get(tab.tabId) !== tab) return true;
+    tab.engineModel = saved.model;
+    delete tab.lastCommunicationStatus;
+    tab.state = "running";
+    this.spawnTabHost(tab, { firstSpawn: false, identityRefreshed: true });
+    return true;
+  }
 
-   */
+  private beginCoreRebind(tab: TabHost, priorEffort?: ReasoningEffort): void {
+    if (this.pendingCoreRebinds.has(tab)) return;
+    let resolve!: (committed: boolean) => void;
+    const outcome = new Promise<boolean>(done => { resolve = done; });
+    const finish = (committed: boolean) => {
+      if (this.pendingCoreRebinds.get(tab)?.finish !== finish) return;
+      clearTimeout(timer);
+      this.pendingCoreRebinds.delete(tab);
+      resolve(committed);
+    };
+    const timer = setTimeout(() => finish(false), 30_000);
+    timer.unref();
+    this.pendingCoreRebinds.set(tab, { priorEffort, outcome, finish });
+  }
+
+  /** First spawn uses `--session <id>` for new sessions. Reopens and respawns use `--resume <id>`. */
   private spawnTabHost(
     tab: TabHost,
     opts: {
@@ -1900,18 +1955,27 @@ export class TabHostManager {
       initialSpawnAllowed?: () => boolean;
       identityRefreshed?: boolean;
       priorEffort?: ReasoningEffort;
+      resumeForkModel?: "import" | "rebind";
       onDeferredInitialSpawn?: () => void;
       onDeferredFinished?: () => void;
       beforeDeferredPortDelivery?: (tab: TabHost) => void;
     },
   ): void | false | "deferred" {
-    if (opts.firstSpawn && opts.initialSpawnAllowed?.() === false) return false;
+    if (opts.resumeForkModel === "rebind") this.beginCoreRebind(tab, opts.priorEffort);
+    const pendingRebind = this.pendingCoreRebinds.get(tab);
+    const resumeForkModel = pendingRebind ? "rebind" : opts.resumeForkModel;
+    const priorEffort = pendingRebind?.priorEffort ?? opts.priorEffort;
+    if (opts.firstSpawn && opts.initialSpawnAllowed?.() === false) {
+      pendingRebind?.finish(false);
+      return false;
+    }
     // GitHub #6: never fork into a cwd that does not exist — the host could not
     // boot, and the tab would sit in "Connecting to host…" with no error. The
     // tab stays (so the user can see which folder is gone and close it) and
     // `deliverTabPort` hands the renderer an error to show instead of a host.
     if (this.deps.workspaceMissing?.(tab.workspace)) {
       this.logger.error(`[main] tab ${tab.tabId} workspace folder is missing (${tab.workspace}); refusing to spawn`);
+      pendingRebind?.finish(false);
       tab.missingWorkspace = true;
       delete tab.hostFailure;
       tab.state = "crash_looped";
@@ -1933,7 +1997,7 @@ export class TabHostManager {
     // this very tab is creating has nothing to show a missing-folder error
     // against, so only it may be rolled back to keep the caller's draft.
     const newSession = !resume;
-    const refresh = resume && !opts.identityRefreshed && tab.childOf === undefined && this.deps.shouldRefreshRuntimeIdentity?.(tab.sessionId) !== false
+    const refresh = resume && resumeForkModel === undefined && !opts.identityRefreshed && tab.childOf === undefined && this.deps.shouldRefreshRuntimeIdentity?.(tab.sessionId) !== false
       ? this.deps.refreshRuntimeIdentity?.(tab.sessionId).then(result => {
           if (!result) return;
           try {
@@ -2051,6 +2115,7 @@ export class TabHostManager {
             opts.onDeferredFinished?.();
             return;
           }
+          pendingRebind?.finish(false);
           this.logger.error(`[main] tab ${tab.tabId} host environment refresh failed`, error);
           tab.state = "crash_looped";
           tab.hostFailure = hostFailure("spawn_refused");
@@ -2062,6 +2127,7 @@ export class TabHostManager {
         });
         return "deferred";
       }
+      pendingRebind?.finish(false);
       this.logger.error(
         `[main] tab ${tab.tabId} pinned to unavailable connection ${tab.connectionId ?? "?"}; refusing to spawn`,
       );
@@ -2118,14 +2184,15 @@ export class TabHostManager {
           // is stamped per-fork from `tab.connectionId` (never baked into the shared
           // base env — a legacy/unpinned tab must not inherit another tab's pin).
           ...baseEnv,
-          ...(opts.priorEffort !== undefined || baseEnv.ANYCODE_SWITCH_PRIOR_EFFORT !== undefined
-            ? { ANYCODE_SWITCH_PRIOR_EFFORT: opts.priorEffort ?? "" } : {}),
+          ...(priorEffort !== undefined || baseEnv.ANYCODE_SWITCH_PRIOR_EFFORT !== undefined
+            ? { ANYCODE_SWITCH_PRIOR_EFFORT: priorEffort ?? "" } : {}),
           ...(tab.connectionId !== undefined ? { [ENV_CONNECTION_ID]: tab.connectionId } : {}),
           // S4-1 arm 2 (W4-F1): an imported session's picked model, stamped over
           // the base env's ANYCODE_MODEL (the active connection's model). Per-fork
           // like ANYCODE_CONNECTION_ID above and rides every respawn (lives on the
           // tab). Absent for every non-import spawn ⇒ nothing stamped.
           ...(tab.modelOverride !== undefined ? { [ENV_MODEL]: tab.modelOverride } : {}),
+          ...(resume && tab.modelOverride !== undefined ? { ANYCODE_CORE_RESUME_DEFAULT_MODEL: baseEnv[ENV_MODEL] ?? "" } : {}),
           // Core children retain the selected tier; absent keeps
           // the absent-field behavior (nothing stamped).
           ...(tab.effortOverride !== undefined
@@ -2143,6 +2210,8 @@ export class TabHostManager {
           // Consumed and deleted by the host right after its MCP config load.
           ...mcpSecretsFork(this.deps.mcpSecretsEnv?.(tab.workspace)),
           ...(cleanup !== undefined ? { [WORKTREE_CLEANUP_ENV]: JSON.stringify(cleanup) } : {}),
+          ...(resumeForkModel !== undefined || baseEnv.ANYCODE_CORE_RESUME_FORK_MODEL !== undefined
+            ? { ANYCODE_CORE_RESUME_FORK_MODEL: resumeForkModel ?? "" } : {}),
           // A main-approved "trust once" for this workspace, this app run only.
           ...this.workspaceTrustOnceEnv(tab.workspace),
           ...this.browserFullAccessEnv(tab.tabId),
@@ -2154,6 +2223,7 @@ export class TabHostManager {
       this.deps.onFileActivityLifecycle?.(tab.tabId);
       tab.state = "crash_looped";
       tab.hostFailure = hostFailure("spawn_refused");
+      pendingRebind?.finish(false);
       this.logger.error(`[main] tab ${tab.tabId} host spawn failed`, error);
       this.deps.recordHostFailure?.(tab.sessionId, "host_crash_loop");
       this.notifyHostExited(tab.tabId);
@@ -2217,6 +2287,18 @@ export class TabHostManager {
     // GitHub #18: record the wire SHAPE (type/kind only) for the diagnostics
     // export. Never the payload — noteWireMessage reads those two fields.
     noteWireMessage(this.deps.diagnosticsRing, "in", message);
+    if (data.type === "core_rebind_committed" || data.type === "core_rebind_failed") {
+      const rebind = tab.proc === child ? this.pendingCoreRebinds.get(tab) : undefined;
+      if (rebind) {
+        const model = (message as { model?: unknown }).model;
+        if (data.type === "core_rebind_committed" && typeof model === "string") {
+          tab.engineModel = model;
+          delete tab.lastCommunicationStatus;
+        }
+        rebind.finish(data.type === "core_rebind_committed");
+      }
+      return;
+    }
     if (data.type === "orchestrate_changed") {
       const enabled = (message as { enabled?: unknown }).enabled;
       if (tab.proc === child && reportEngine(message) === tab.engine && typeof enabled === "boolean") tab.orchestrate = enabled;
@@ -4059,6 +4141,7 @@ export class TabHostManager {
       );
       return { ok: false, reason: "not_ready" };
     }
+    if (this.pendingCoreRebinds.has(tab)) return { ok: false, reason: "not_ready" };
     // GitHub #33: a rebind is as terminal for an in-flight child as a rehost is
     // (cut §0.6) — the parent is about to run on a different account entirely.
     // That is the mechanism's contract, but it is terminal for work the user
@@ -4078,19 +4161,29 @@ export class TabHostManager {
     const previousEffortOverride = tab.effortOverride;
     tab.connectionId = connectionId;
     // The target connection's own env model is the authority for the new host
-    // (core reads its model off the fork env on a resume boot); a stale per-fork
+    // for this rebind; a stale per-fork
     // override from an imported session must not follow the tab to another account.
     delete tab.modelOverride;
     delete tab.effortOverride;
     tab.initialResume = true;
     tab.rapidRespawns = 0;
     tab.state = "running";
-    const spawn = this.spawnTabHost(tab, { firstSpawn: false, priorEffort });
-    if (spawn === false) {
+    const spawn = this.spawnTabHost(tab, { firstSpawn: false, resumeForkModel: "rebind", priorEffort });
+    const committed = spawn === false ? false : await this.completeCoreRebind(tab);
+    if (committed === undefined) {
+      this.deliverTabPort(tab);
+      return { ok: false, reason: "not_ready" };
+    }
+    if (!committed) {
       tab.connectionId = previousConnectionId;
       tab.modelOverride = previousModelOverride;
       tab.effortOverride = previousEffortOverride;
-      return { ok: false, reason: "spawn_failed" };
+      if (spawn === false) return { ok: false, reason: "spawn_failed" };
+      if (!this.quitting && !this.closingTabs.has(tab.tabId) && this.tabs.get(tab.tabId) === tab) {
+        tab.state = "running";
+        if (this.spawnTabHost(tab, { firstSpawn: false }) !== false) this.deliverTabPort(tab);
+      }
+      return { ok: false, reason: "not_ready" };
     }
     this.deliverTabPort(tab);
     return { ok: true };
@@ -4295,6 +4388,7 @@ export class TabHostManager {
     tab.activitySnapshot = undefined;
 
     if (this.unpublishedTabs.has(tab.tabId)) {
+      this.pendingCoreRebinds.get(tab)?.finish(false);
       // A prepared host died before anyone could use it. There is nothing to
       // respawn: the creation attempt that owns this tab is still waiting on
       // its own readiness probe, and a respawn loop inside that window would
@@ -4349,6 +4443,7 @@ export class TabHostManager {
 
     // its host-exited banner and awaits the replacement port below.
     if (decision.action === "give_up") {
+      this.pendingCoreRebinds.get(tab)?.finish(false);
       tab.state = "crash_looped";
       tab.hostFailure = hostFailure(decision.reason, startupStderr, code);
       this.notifyHostExited(tab.tabId);
@@ -4502,6 +4597,7 @@ export class TabHostManager {
    * host stays tab-agnostic on the term channel — no tabId travels on it.
    */
   deliverTabPort(tab: TabHost): void {
+    if (this.pendingCoreRebinds.has(tab)) return;
     // A prepared tab has no renderer surface yet: delivering a port would
     // register a tab the application has not announced (and let the renderer
     // send a prompt before the session is configured).
@@ -4721,6 +4817,7 @@ export class TabHostManager {
     // `childrenByParentTab` and is swept by the drain below.
     this.closingTabs.add(tabId);
     tab.state = "closing";
+    this.pendingCoreRebinds.get(tab)?.finish(false);
     // GitHub #6: a close while the first fork is still parked in the env wait
     // must not leave that fork's awaiting caller hanging — report the same clean
     // refusal a dead deferred fork gets.
@@ -4754,6 +4851,7 @@ export class TabHostManager {
    */
   async shutdownAllTabHosts(): Promise<void> {
     this.quitting = true;
+    for (const tab of this.tabs.values()) this.pendingCoreRebinds.get(tab)?.finish(false);
     this.purgeChildSpawnWaiters();
     await Promise.allSettled([...this.tabs.values()].map(async tab => {
       const run = tab.childOf && this.childRuns.get(tab.childOf.requestId);

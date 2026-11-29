@@ -1422,7 +1422,7 @@ describe("CLI sessions/resume UX (design slice-4.4-cut.md §7)", () => {
     expect(await runCli({argv:["--resume","fixture","-p","hello"],env:makeTitleTestEnv(dbPath,home),home,cwd:workspace,input:new PassThrough(),output:new PassThrough(),errorOutput:new PassThrough(),modelPort:model})).toBe(0);
     expect(model.calls).toBe(1);
     const db = new DatabaseSync(dbPath,{readOnly:true});
-    try { expect(db.prepare("SELECT MAX(version) AS v FROM schema_migrations").get()).toMatchObject({v:36}); }
+    try { expect(db.prepare("SELECT MAX(version) AS v FROM schema_migrations").get()).toMatchObject({v:39}); }
     finally { db.close(); }
   });
 
@@ -1645,7 +1645,7 @@ describe("CLI sessions/resume UX (design slice-4.4-cut.md §7)", () => {
     const {workspace,dbPath,home} = setupTitleTestDirs();
     await createSyntheticRoot(dbPath,workspace,"core",{engineId:"core"});
     const db = new DatabaseSync(dbPath);
-    try { db.exec("ALTER TABLE sessions DROP COLUMN engine_id; ALTER TABLE sessions ADD COLUMN engine_id TEXT GENERATED ALWAYS AS ('core') VIRTUAL"); }
+    try { db.exec("DROP TRIGGER IF EXISTS sync_active_core_selection; DROP TRIGGER IF EXISTS sync_core_segment_selection; ALTER TABLE sessions DROP COLUMN engine_id; ALTER TABLE sessions ADD COLUMN engine_id TEXT GENERATED ALWAYS AS ('core') VIRTUAL"); }
     finally { db.close(); }
     const model = new CountingModelPort(); const mcp = vi.spyOn(McpManager.prototype,"start");
     try {

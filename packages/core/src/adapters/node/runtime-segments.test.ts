@@ -23,11 +23,39 @@ async function legacyDatabase() {
   await store.appendHistory("s",[{id:"original",createdAt:1,message:{role:"user",content:"available text"},turnId:"stable-turn"}]);
   await store.close();
   const db = new DatabaseSync(path);
-  db.exec("DROP TABLE runtime_inputs; DROP TABLE runtime_handoffs; DROP TABLE runtime_boundaries; DROP TABLE runtime_transcript; DROP TABLE runtime_segments; ALTER TABLE sessions DROP COLUMN active_runtime_segment; ALTER TABLE sessions DROP COLUMN runtime_revision; DELETE FROM schema_migrations WHERE version>=33");
+  db.exec("DROP TABLE runtime_inputs; DROP TABLE runtime_handoffs; DROP TABLE runtime_boundaries; DROP TABLE runtime_transcript; DROP TRIGGER IF EXISTS sync_core_segment_selection; DROP TABLE runtime_segments; ALTER TABLE sessions DROP COLUMN active_runtime_segment; ALTER TABLE sessions DROP COLUMN runtime_revision; ALTER TABLE sessions DROP COLUMN core_pending_selection_json; ALTER TABLE sessions DROP COLUMN core_reasoning_effort_json; DELETE FROM schema_migrations WHERE version>=33");
   db.close();
   return path;
 }
 describe("runtime segment schema", () => {
+  it("keeps confirmed Core picks and active segment writes in sync", async () => {
+    const store = new SqlitePersistenceAdapter(":memory:");
+    try {
+      await store.createSession({ id: "s", workspace: "/w", model: "old", mode: "build", connectionId: "old" });
+      const state = store.ensureRuntimeSession("s");
+      const choice = { connectionId: "new", model: "new-model", effort: "high" as const };
+      expect(store.saveCoreSessionSelection("s", choice, true)).toBe(true);
+      expect(await store.getSessionById("s")).toMatchObject({ model: choice.model, connectionId: "new", coreReasoningEffort: choice });
+      expect(store.loadRuntimeSession("s")?.segments[0]).toMatchObject({
+        connectionId: "new", selected: { model: choice.model, effort: "high" }, applied: { model: choice.model, effort: "high" },
+      });
+      const confirmed = { model: choice.model, mode: "build", effort: "low" };
+      store.updateRuntimeSettings("s", state.activeSegmentId, confirmed, confirmed);
+      expect((await store.getSessionById("s"))?.coreReasoningEffort).toEqual({ ...choice, effort: "low" });
+    } finally { await store.close(); }
+  });
+
+  it("treats absent or non-Core selection rows as no-ops", async () => {
+    const store = new SqlitePersistenceAdapter(":memory:");
+    try {
+      await store.createSession({ id: "s", workspace: "/w", model: "opus", mode: "build", engineId: "claude" });
+      const choice = { model: "core", effort: "high" as const };
+      expect(store.saveCoreSessionSelection("missing", choice)).toBe(false);
+      expect(store.saveCoreSessionSelection("s", choice)).toBe(false);
+      expect(await store.getSessionById("s")).toMatchObject({ model: "opus", engineId: "claude" });
+    } finally { await store.close(); }
+  });
+
   it("leaves flag-off history un-copied on migration and backfills only on explicit runtime access", async () => {
     const path = await legacyDatabase();
     const store = new SqlitePersistenceAdapter(path);
@@ -57,7 +85,7 @@ describe("runtime segment schema", () => {
     await store.saveCheckpoint({id:"owned",sessionId:"checkpoint-owned",commitHash:"hash",createdAt:1,reason:"auto",label:"owned watermark",historyJson:JSON.stringify(await store.loadHistory("checkpoint-owned"))});
     await store.close();
     const raw = new DatabaseSync(path);
-    raw.exec("DELETE FROM schema_migrations WHERE version>=35; DROP INDEX idx_runtime_transcript_turn; DROP INDEX idx_runtime_transcript_native_turn");
+    raw.exec("DROP TRIGGER IF EXISTS sync_active_core_selection; DROP TRIGGER IF EXISTS sync_core_segment_selection; ALTER TABLE sessions DROP COLUMN core_pending_selection_json; ALTER TABLE sessions DROP COLUMN core_reasoning_effort_json; DELETE FROM schema_migrations WHERE version>=35; DROP INDEX idx_runtime_transcript_turn; DROP INDEX idx_runtime_transcript_native_turn");
     raw.close();
     const upgraded = new SqlitePersistenceAdapter(path);
     await upgraded.getRootSession("s");
@@ -73,7 +101,7 @@ describe("runtime segment schema", () => {
     const store = new SqlitePersistenceAdapter(path);
     store.ensureRuntimeSession("s"); await store.close();
     const raw = new DatabaseSync(path);
-    raw.exec("DELETE FROM schema_migrations WHERE version>=35; DROP INDEX idx_runtime_transcript_turn; DROP INDEX idx_runtime_transcript_native_turn; CREATE TRIGGER upgrade_fault BEFORE DELETE ON runtime_transcript BEGIN SELECT RAISE(ABORT,'upgrade fault'); END");
+    raw.exec("DROP TRIGGER IF EXISTS sync_active_core_selection; DROP TRIGGER IF EXISTS sync_core_segment_selection; ALTER TABLE sessions DROP COLUMN core_pending_selection_json; ALTER TABLE sessions DROP COLUMN core_reasoning_effort_json; DELETE FROM schema_migrations WHERE version>=35; DROP INDEX idx_runtime_transcript_turn; DROP INDEX idx_runtime_transcript_native_turn; CREATE TRIGGER upgrade_fault BEFORE DELETE ON runtime_transcript BEGIN SELECT RAISE(ABORT,'upgrade fault'); END");
     const failed = new SqlitePersistenceAdapter(path);
     await expect(failed.getRootSession("s")).rejects.toThrow("upgrade fault");
     expect(raw.prepare("SELECT 1 FROM schema_migrations WHERE version=35").get()).toBeUndefined();

@@ -48,6 +48,7 @@ import {
 } from "../../types/compaction.js";
 import type { HistoryItem } from "../../types/history.js";
 import type { PermissionMode } from "../../types/permissions.js";
+import { z } from "zod";
 
 // ---------------------------------------------------------------------------
 // Schema v1 + migration runner
@@ -533,6 +534,39 @@ const MIGRATIONS: readonly Migration[] = [
       DELETE FROM session_user_titles WHERE session_id = OLD.id;
     END`,
   ] },
+  { version: 37, statements: ["ALTER TABLE sessions ADD COLUMN core_reasoning_effort_json TEXT"] },
+  { version: 38, statements: ["ALTER TABLE sessions ADD COLUMN core_pending_selection_json TEXT"] },
+  // Mirror confirmed model and effort between the v37 row and the active Core segment.
+  // A mode-only update leaves the confirmed choice alone.
+  { version: 39, statements: [
+    `CREATE TRIGGER sync_active_core_selection AFTER UPDATE OF selected_json ON runtime_segments
+      WHEN NEW.engine='core' AND json_extract(NEW.selected_json,'$.model') IS NOT NULL
+        AND (json_extract(NEW.selected_json,'$.model') IS NOT json_extract(OLD.selected_json,'$.model')
+          OR json_extract(NEW.selected_json,'$.effort') IS NOT json_extract(OLD.selected_json,'$.effort'))
+      BEGIN
+        UPDATE sessions SET model=json_extract(NEW.selected_json,'$.model'),
+          core_reasoning_effort_json=json_patch(json_object(
+            'model',json_extract(NEW.selected_json,'$.model'),
+            'effort',COALESCE(json_extract(NEW.selected_json,'$.effort'),'off')),
+            json_object('connectionId',COALESCE(NEW.connection_id,connection_id)))
+        WHERE id=NEW.session_id AND active_runtime_segment=NEW.segment_id
+          AND COALESCE(engine_id,'core')='core';
+      END`,
+    `CREATE TRIGGER sync_core_segment_selection AFTER UPDATE OF core_reasoning_effort_json ON sessions
+      WHEN COALESCE(NEW.engine_id,'core')='core' AND json_valid(NEW.core_reasoning_effort_json)
+      BEGIN
+        UPDATE runtime_segments SET
+          selected_json=json_set(selected_json,'$.model',NEW.model,'$.effort',json_extract(NEW.core_reasoning_effort_json,'$.effort')),
+          applied_json=json_set(applied_json,'$.model',NEW.model,'$.effort',json_extract(NEW.core_reasoning_effort_json,'$.effort'))
+        WHERE session_id=NEW.id AND segment_id=NEW.active_runtime_segment AND engine='core'
+          AND COALESCE(connection_id,NEW.connection_id) IS json_extract(NEW.core_reasoning_effort_json,'$.connectionId')
+          AND NEW.model=json_extract(NEW.core_reasoning_effort_json,'$.model')
+          AND json_extract(NEW.core_reasoning_effort_json,'$.effort') IS NOT NULL
+          AND (json_extract(selected_json,'$.model') IS NOT NEW.model
+            OR json_extract(selected_json,'$.effort') IS NOT json_extract(NEW.core_reasoning_effort_json,'$.effort'));
+      END`,
+    "UPDATE sessions SET core_reasoning_effort_json=core_reasoning_effort_json WHERE core_reasoning_effort_json IS NOT NULL",
+  ] },
 ];
 
 /**
@@ -694,6 +728,8 @@ interface SessionRow {
   id: string;
   workspace: string;
   model: string;
+  core_reasoning_effort_json: string | null;
+  core_pending_selection_json: string | null;
   mode: string;
   created_at: number;
   updated_at: number;
@@ -793,16 +829,36 @@ function rowToSessionWorktree(row: SessionRow): SessionWorktree | undefined {
   };
 }
 
+const coreReasoningEffortSchema = z.object({
+  effort: z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]),
+  model: z.string(),
+  connectionId: z.string().optional(),
+});
+
+function readCoreSelection<T>(raw: string | null, schema: z.ZodType<T>): T | undefined {
+  if (raw == null) return undefined;
+  try { return schema.safeParse(JSON.parse(raw)).data; }
+  catch { return undefined; }
+}
+
 function rowToSessionMeta(row: SessionRow): SessionMeta {
   const worktree = rowToSessionWorktree(row);
   const worktreeCleanup = rowToWorktreeCleanup(row);
   const worktreeTransition = rowToWorktreeTransition(row);
   const projectRoot = typeof row.project_root === "string" ? row.project_root : row.workspace;
+  const coreReasoningEffort = readCoreSelection(row.core_reasoning_effort_json, coreReasoningEffortSchema);
+  const corePendingSelection = readCoreSelection(row.core_pending_selection_json, coreReasoningEffortSchema.partial().extend({
+    sourceModel: z.string().optional(),
+    baseModel: z.string().optional(),
+    baseEffort: coreReasoningEffortSchema.shape.effort.optional(),
+  }));
   return {
     ...(row.codex_fast === 0 || row.codex_fast === 1 ? { codexFast: row.codex_fast === 1 } : {}),
     id: row.id,
     workspace: row.workspace,
     model: row.model,
+    ...(corePendingSelection !== undefined ? { corePendingSelection } : {}),
+    ...(coreReasoningEffort !== undefined ? { coreReasoningEffort } : {}),
     mode: row.mode as PermissionMode,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -1047,7 +1103,7 @@ const CLI_SUPPORTED_SESSION_COLUMNS = new Set([
   "engine_id", "external_session_ref", "project_root", "worktree_id", "worktree_path", "worktree_branch", "worktree_base_ref", "worktree_owned_by_anycode",
   "continuation_pending", "continuation_mode", "worktree_exit_notice_pending", "worktree_cleanup_path", "worktree_cleanup_mode", "worktree_cleanup_owned_by_anycode",
   "worktree_cleanup_branch", "worktree_transition_json", "connection_id", "codex_profile_id", "codex_fast", "parent_session_id", "spawn_tool_call_id",
-  "next_image_ref", "pending_child_reports_json", "context_usage_json",
+  "next_image_ref", "pending_child_reports_json", "context_usage_json", "core_reasoning_effort_json", "core_pending_selection_json",
 ]);
 
 function assertCliSchemaCompatible(db: DatabaseSync): void {
@@ -1251,16 +1307,33 @@ export class SqlitePersistenceAdapter implements PersistencePort, CheckpointStor
   }
 
   /** Full replacements clear unsupported settings. Retired runtime writers are rejected. */
-  updateRuntimeSettings(sessionId: string, segmentId: string, selected: import("../../ports/runtime-segments.js").RuntimeSettings, applied: import("../../ports/runtime-segments.js").RuntimeSettings): void {
+  updateRuntimeSettings(sessionId: string, segmentId: string, selected: import("../../ports/runtime-segments.js").RuntimeSettings, applied: import("../../ports/runtime-segments.js").RuntimeSettings, preserveCoreSelection = false): void {
     this.transaction(db => {
-      const row = db.prepare("SELECT active_runtime_segment FROM sessions WHERE id=?").get(sessionId);
+      const row = db.prepare("SELECT active_runtime_segment, connection_id, core_reasoning_effort_json FROM sessions WHERE id=?").get(sessionId);
       if (row?.active_runtime_segment !== segmentId) throw new Error("Stale runtime settings writer");
-      const segment = db.prepare("SELECT engine FROM runtime_segments WHERE session_id=? AND segment_id=?").get(sessionId,segmentId);
+      const segment = db.prepare("SELECT engine, connection_id, selected_json, applied_json FROM runtime_segments WHERE session_id=? AND segment_id=?").get(sessionId,segmentId);
       if (!segment) throw new Error("Missing runtime segment");
       selected = checkedRuntimeSettings(selected,String(segment.engine));
       applied = checkedRuntimeSettings(applied,String(segment.engine));
+      if (segment.engine === "core" && preserveCoreSelection) {
+        const keepSelection = (settings: typeof selected, json: string) => {
+          const previous = checkedRuntimeSettings(JSON.parse(json), "core");
+          return { ...settings, model: previous.model, effort: previous.effort };
+        };
+        db.prepare("UPDATE runtime_segments SET selected_json=?,applied_json=? WHERE session_id=? AND segment_id=?").run(
+          JSON.stringify(keepSelection(selected, segment.selected_json as string)),
+          JSON.stringify(keepSelection(applied, segment.applied_json as string)), sessionId, segmentId);
+        db.prepare("UPDATE sessions SET mode=?,updated_at=? WHERE id=?").run(selected.mode, Date.now(), sessionId);
+        return;
+      }
       db.prepare("UPDATE runtime_segments SET selected_json=?,applied_json=? WHERE session_id=? AND segment_id=?").run(JSON.stringify(selected),JSON.stringify(applied),sessionId,segmentId);
-      db.prepare("UPDATE sessions SET model=?,mode=?,codex_fast=?,updated_at=? WHERE id=?").run(selected.model,selected.mode,selected.fast === undefined ? null : selected.fast ? 1 : 0,Date.now(),sessionId);
+      const core = segment.engine === "core";
+      const saved = readCoreSelection(row.core_reasoning_effort_json as string | null, coreReasoningEffortSchema);
+      const choice = coreReasoningEffortSchema.safeParse({ ...selected, effort: selected.effort ?? "off", connectionId: row.connection_id ?? segment.connection_id ?? saved?.connectionId });
+      db.prepare(`UPDATE sessions SET model=?,mode=?,codex_fast=?,updated_at=?,
+        core_reasoning_effort_json=COALESCE(?,core_reasoning_effort_json) WHERE id=?`).run(
+        selected.model, selected.mode, selected.fast === undefined ? null : selected.fast ? 1 : 0, Date.now(),
+        core && choice.success ? JSON.stringify(choice.data) : null, sessionId);
     },"immediate");
   }
 
@@ -1426,9 +1499,13 @@ export class SqlitePersistenceAdapter implements PersistencePort, CheckpointStor
       db.prepare("INSERT INTO runtime_handoffs VALUES(?,?,?,?)").run(sessionId,next.id,record.handoff.id,JSON.stringify(record.handoff));
       // Context belongs only to the new segment. The canonical display rows above remain intact.
       db.prepare("DELETE FROM history_items WHERE session_id=? AND COALESCE(json_extract(data,'$.kind'),'')!='turn_error'").run(sessionId);
+      const coreSelection = coreReasoningEffortSchema.safeParse({ effort: next.selected.effort ?? "off",
+        model: next.selected.model, connectionId: next.connectionId ?? source.connection_id ?? undefined });
       const changed = db.prepare(`UPDATE sessions SET engine_id=?,model=?,mode=?,external_session_ref=?,connection_id=COALESCE(?,connection_id),codex_profile_id=?,codex_fast=NULL,
-        active_runtime_segment=?,runtime_revision=runtime_revision+1,updated_at=? WHERE id=? AND runtime_revision=? AND active_runtime_segment=?`).run(
-        next.engine,next.selected.model,next.applied.mode,next.nativeRef ?? null,next.connectionId ?? null,next.profileId ?? null,next.id,next.startedAt,sessionId,record.expectedRevision,record.sourceSegmentId);
+        core_reasoning_effort_json=CASE WHEN ?='core' THEN ? ELSE core_reasoning_effort_json END,
+        core_pending_selection_json=NULL,active_runtime_segment=?,runtime_revision=runtime_revision+1,updated_at=? WHERE id=? AND runtime_revision=? AND active_runtime_segment=?`).run(
+        next.engine,next.selected.model,next.applied.mode,next.nativeRef ?? null,next.connectionId ?? null,next.profileId ?? null,
+        next.engine,coreSelection.success ? JSON.stringify(coreSelection.data) : null,next.id,next.startedAt,sessionId,record.expectedRevision,record.sourceSegmentId);
       if (changed.changes !== 1) throw new Error("Source runtime revision changed");
     },"immediate");
   }
@@ -1523,8 +1600,8 @@ export class SqlitePersistenceAdapter implements PersistencePort, CheckpointStor
          continuation_pending, continuation_mode, worktree_cleanup_path, worktree_cleanup_mode, worktree_cleanup_owned_by_anycode,
          worktree_cleanup_branch,
          worktree_transition_json, worktree_exit_notice_pending, connection_id, codex_profile_id,
-         parent_session_id, spawn_tool_call_id
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         parent_session_id, spawn_tool_call_id, core_reasoning_effort_json, core_pending_selection_json
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       full.id,
       full.workspace,
@@ -1553,6 +1630,8 @@ export class SqlitePersistenceAdapter implements PersistencePort, CheckpointStor
       full.codexProfileId ?? null,
       nonEmptyOrNull(full.parentSessionId),
       nonEmptyOrNull(full.spawnToolCallId),
+      full.coreReasoningEffort === undefined ? null : JSON.stringify(full.coreReasoningEffort),
+      full.corePendingSelection === undefined ? null : JSON.stringify(full.corePendingSelection),
     );
     // Return the same backward-compatible projection as get/list.
     return rowToSessionMeta(
@@ -1867,6 +1946,36 @@ export class SqlitePersistenceAdapter implements PersistencePort, CheckpointStor
   }
 
   async touchSession(id: string, patch?: SessionMetaPatch): Promise<void> {
+    this.updateSession(id, patch);
+  }
+
+  /** Commit the selection before the host acknowledges it or starts another model call. */
+  saveCoreSessionSelection(id: string, choice: NonNullable<SessionMeta["coreReasoningEffort"]>, rebind = false): boolean {
+    return this.transaction(db => {
+      if (!this.updateSession(id, { model: choice.model, connectionId: rebind ? choice.connectionId : undefined, coreReasoningEffort: choice, corePendingSelection: rebind ? null : undefined }, true)) return false;
+      db.prepare(`UPDATE runtime_segments SET connection_id=COALESCE(?,connection_id),
+        selected_json=json_set(selected_json,'$.model',?,'$.effort',?),
+        applied_json=json_set(applied_json,'$.model',?,'$.effort',?)
+        WHERE session_id=? AND engine='core' AND segment_id=(SELECT active_runtime_segment FROM sessions WHERE id=?)`).run(
+        choice.connectionId ?? null, choice.model, choice.effort, choice.model, choice.effort, id, id);
+      return true;
+    }, "immediate");
+  }
+
+  saveCorePendingSelection(id: string, choice: SessionMeta["corePendingSelection"] | null): void {
+    if (choice == null) {
+      this.updateSession(id, { corePendingSelection: null }, true);
+      return;
+    }
+    this.transaction(db => {
+      const row = db.prepare("SELECT model,core_reasoning_effort_json FROM sessions WHERE id=?").get(id);
+      if (!row) return;
+      const confirmed = readCoreSelection(row.core_reasoning_effort_json as string | null, coreReasoningEffortSchema);
+      this.updateSession(id, { corePendingSelection: { ...choice, baseModel: String(row.model), baseEffort: confirmed?.effort } }, true);
+    }, "immediate");
+  }
+
+  private updateSession(id: string, patch?: SessionMetaPatch, coreOnly = false): boolean {
     const db = this.open();
     const sets: string[] = ["updated_at = ?"];
     const params: (string | number | null)[] = [Date.now()];
@@ -1885,6 +1994,14 @@ export class SqlitePersistenceAdapter implements PersistencePort, CheckpointStor
     if (patch?.model !== undefined) {
       sets.push("model = ?");
       params.push(patch.model);
+    }
+    if (patch?.corePendingSelection !== undefined) {
+      sets.push("core_pending_selection_json = ?");
+      params.push(patch.corePendingSelection === null ? null : JSON.stringify(patch.corePendingSelection));
+    }
+    if (patch?.coreReasoningEffort !== undefined) {
+      sets.push("core_reasoning_effort_json = ?");
+      params.push(patch.coreReasoningEffort === null ? null : JSON.stringify(patch.coreReasoningEffort));
     }
     if (patch?.engineId !== undefined) {
       sets.push("engine_id = ?");
@@ -1957,7 +2074,8 @@ export class SqlitePersistenceAdapter implements PersistencePort, CheckpointStor
       params.push(patch.codexProfileId);
     }
     params.push(id);
-    db.prepare(`UPDATE sessions SET ${sets.join(", ")} WHERE id = ?`).run(...params);
+    const result = db.prepare(`UPDATE sessions SET ${sets.join(", ")} WHERE id = ?${coreOnly ? " AND COALESCE(engine_id, 'core') = 'core'" : ""}`).run(...params);
+    return result.changes === 1;
   }
 
   async claimWorktree(id: string, target: string, patch: SessionMetaPatch): Promise<boolean> {

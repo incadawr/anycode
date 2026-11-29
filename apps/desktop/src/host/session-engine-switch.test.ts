@@ -163,6 +163,35 @@ function seededHistory(): HistoryItem[] {
 }
 
 describe("Session — engine switch", () => {
+  it("clears a durable Core picker change discarded by an aborted engine switch", async () => {
+    let failSwitch!: () => void;
+    let entered!: () => void;
+    const factoryEntered = new Promise<void>(resolve => { entered = resolve; });
+    const savePendingCoreSelection = vi.fn();
+    const h = createHarness({
+      steps: [], availableEffortLevels: ["low", "high"], reasoningSupported: true,
+      savePendingCoreSelection,
+      switchEngineFactory: () => new Promise((_, reject) => {
+        failSwitch = () => reject(new Error("candidate unavailable"));
+        entered();
+      }),
+    });
+    try {
+      h.send({ type: "ui_ready" });
+      await h.waitFor(isHostReady);
+      h.send({ type: "engine_switch_request", requestId: "switch", engine: "codex", model: "test-model" });
+      await factoryEntered;
+      h.send({ type: "set_reasoning_effort", effort: "high" });
+      await vi.waitFor(() => expect(savePendingCoreSelection).toHaveBeenLastCalledWith(expect.objectContaining({ effort: "high" })), { timeout: 1000 });
+      failSwitch();
+      await h.waitFor(isEngineSwitchFailed);
+      expect(savePendingCoreSelection).toHaveBeenLastCalledWith(null);
+    } finally {
+      failSwitch?.();
+      h.close();
+    }
+  });
+
   it.each(["success", "failure"] as const)("drains an authenticated next-turn message after switch %s", async outcome => {
     const old = new SwitchableFakeEngine(seededHistory());
     const next = new NextFakeEngine();

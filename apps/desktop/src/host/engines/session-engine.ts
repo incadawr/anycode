@@ -107,7 +107,7 @@ export interface SessionEngine {
   setMode?(mode: PermissionMode): void;
   reasoningEffort(): ReasoningEffort | undefined;
   setReasoningEffort(effort: ReasoningEffort | undefined): void;
-  setSelectedReasoningEffort?(effort: ReasoningEffort): void;
+  setSelectedReasoningEffort?(effort: ReasoningEffort, requireSaved?: boolean): void;
   switchModel?(id: string, effort: ReasoningEffort, effortExplicit?: boolean): ModelSwitchResult;
   todoReminderSnapshot?(): { count: number; threshold: number } | null;
   runTurn(input: string, options: RunTurnOptions): AsyncIterable<AgentEvent>;

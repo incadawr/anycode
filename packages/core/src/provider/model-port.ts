@@ -333,8 +333,7 @@ export function reasoningRequestOptions(
     // silently upgrading it to `high`. z.ai documents no separate
     // budget for `low`; `budget_tokens` is a ceiling on thinking output, not a
     // floor, so reusing `high`'s 16_000 as `low`'s cap is conservative and
-    // cannot under-serve `low`'s lighter reasoning. `medium` has no documented
-    // GLM equivalent and still collapses to `high`.
+    // cannot under-serve `low`'s lighter reasoning.
     const glmEffort = effort === "max" ? "max" : effort === "low" ? "low" : "high";
     // @ai-sdk/anthropic serializes enabled thinking as
     // `max_tokens = maxOutputTokens + thinking.budget_tokens`. The catalog's
@@ -509,6 +508,26 @@ export function reasoningRequestOptions(
       },
     },
   };
+}
+
+/** The canonical tier represented by the provider request, including legacy remaps. */
+export function reasoningEffortOnWire(
+  effort: ReasoningEffort, model: string, transport: ProviderTransport,
+  providerName?: string, declaredEffortLevels?: readonly ReasoningEffort[],
+): ReasoningEffort | undefined {
+  if (effort === "off") return effort;
+  const { providerOptions: options, maxOutputTokens } = reasoningRequestOptions({ messages: [], tools: [], reasoningEffort: effort },
+    providerName, transport, undefined, model, declaredEffortLevels);
+  if (options === undefined || (maxOutputTokens !== undefined && !Number.isFinite(maxOutputTokens))) return undefined;
+  if ("openai" in options) return options.openai.reasoningEffort === effort ? effort : undefined;
+  if ("openaiCompatible" in options) return options.openaiCompatible.reasoningEffort === effort ? effort : undefined;
+  const { thinking, effort: wireEffort } = options.anthropic;
+  // The Anthropic SDK effort enum starts at low.
+  if (wireEffort === "minimal") return undefined;
+  if (wireEffort === effort || wireEffort === "high") return wireEffort;
+  if (thinking?.type !== "enabled" || !Number.isFinite(thinking.budgetTokens)) return undefined;
+  return providerName === undefined && effort === "xhigh" && thinking.budgetTokens === REASONING_BUDGET_TOKENS.high
+    ? "high" : effort;
 }
 
 /** Sentinel distinguishing "no retry pending" from `undefined`/falsy retryable errors. */

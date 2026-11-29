@@ -1,3 +1,4 @@
+import { runtimeResumeIdentity } from "./runtime-resume.js";
 import { createChildLayoutStore } from "../renderer/src/child-layout.js";
 import { NodeGitAdapter } from "@anycode/core/node-git";
 import * as childCleanup from "./child-worktree-cleanup.js";
@@ -311,12 +312,17 @@ function childRunEvents(host: FakeHost): ChildRunEvent[] {
  * child-session suites below; a test that wants to simulate an UNEXPECTED
  * crash instead just emits `"exit"` directly, bypassing this responder.
  */
-function shutdownableForkRig(): ForkRig {
+function shutdownableForkRig(acknowledgeRebind = true): ForkRig {
   const hosts: FakeHost[] = [];
-  const fork: HostForkFn = () => {
+  const fork: HostForkFn = (_entry, _args, options) => {
     const host = new FakeHost();
     hosts.push(host);
-    queueMicrotask(() => host.emit("spawn"));
+    queueMicrotask(() => {
+      host.emit("spawn");
+      if (acknowledgeRebind && options.env?.ANYCODE_CORE_RESUME_FORK_MODEL === "rebind") {
+        host.emit("message", { type: "core_rebind_committed" });
+      }
+    });
     host.postMessage.mockImplementation((msg: unknown) => {
       if ((msg as { type?: unknown }).type === "shutdown") {
         queueMicrotask(() => host.emit("exit", 0));
@@ -1371,15 +1377,37 @@ describe("TabHostManager — imported-session model override (codex-profiles S4-
       env: () => ({ PATH: "/base", ANYCODE_MODEL: "base-m" }),
       logger: silentLogger,
     });
-    const created = manager.createTab({ workspace: "/ws", sessionId: "s1", resume: true, modelOverride: "pick-x" });
+    const created = manager.createTab({ workspace: "/ws", sessionId: "s1", resume: true, modelOverride: "pick-x", resumeForkModel: "import" });
     expect(created.ok).toBe(true);
     // Respawn (sub-healthy exit still respawns below the per-tab cap): the override
     // lives on the tab object, so the picked model rides every fork.
     hosts[0]!.emit("exit", 1);
     expect(envs).toEqual([
-      { PATH: "/base", ANYCODE_MODEL: "pick-x", ANYCODE_SESSION_ID: "s1", ANYCODE_SESSION_WORKSPACE: "/ws" },
-      { PATH: "/base", ANYCODE_MODEL: "pick-x", ANYCODE_SESSION_ID: "s1", ANYCODE_SESSION_WORKSPACE: "/ws" },
+      { PATH: "/base", ANYCODE_MODEL: "pick-x", ANYCODE_CORE_RESUME_DEFAULT_MODEL: "base-m", ANYCODE_CORE_RESUME_FORK_MODEL: "import", ANYCODE_SESSION_ID: "s1", ANYCODE_SESSION_WORKSPACE: "/ws" },
+      { PATH: "/base", ANYCODE_MODEL: "pick-x", ANYCODE_CORE_RESUME_DEFAULT_MODEL: "base-m", ANYCODE_SESSION_ID: "s1", ANYCODE_SESSION_WORKSPACE: "/ws" },
     ]);
+  });
+
+  it("launch-resumes a saved Core choice without treating it as an import and lists its model while down", () => {
+    const { fork, hosts } = liveForkRig();
+    const recordFork = vi.fn(fork);
+    const manager = new TabHostManager({
+      fork: recordFork, hostEntry: "/fake/host.js", createChannel: fakeChannel,
+      getWindow: () => windowRig().window, env: () => ({ ANYCODE_MODEL: "base-m" }), logger: silentLogger,
+      limits: { maxRapidRespawns: 0 },
+    });
+    const row = { model: "saved-m", mode: "plan" as const, coreReasoningEffort: { model: "saved-m", effort: "high" } };
+    const created = manager.createTab({ workspace: "/ws", sessionId: "s1", resume: true, ...runtimeResumeIdentity(row) });
+    if (!created.ok) throw new Error("create failed");
+    const [, args, { env }] = recordFork.mock.calls[0]!;
+    expect(args).toEqual(["--resume", "s1"]);
+    expect(env.ANYCODE_CORE_RESUME_FORK_MODEL).toBeUndefined();
+    expect(env.ANYCODE_MODEL).toBe("base-m");
+    expect(row.coreReasoningEffort.effort).toBe("high");
+    expect(manager.peerHost(created.tab.tabId)?.model).toBe("saved-m");
+    hosts[0]!.emit("exit", 1);
+    expect(created.tab.proc).toBeNull();
+    expect(manager.communicationStatusDetails("s1").model).toBe("saved-m");
   });
 
   it("omits any ANYCODE_MODEL override for a tab with no modelOverride (base env's model untouched)", () => {
@@ -5518,7 +5546,7 @@ describe("TabHostManager — rebindTab (cut-2)", () => {
   });
 
   it("rebinds: shuts the old host down, mutates the pin, re-spawns on the resume path, delivers a port", async () => {
-    const { fork, hosts } = liveForkRig();
+    const { fork, hosts } = shutdownableForkRig();
     const { window, posted } = windowRig();
     const manager = rebindManager(
       fork,
@@ -5545,7 +5573,7 @@ describe("TabHostManager — rebindTab (cut-2)", () => {
     const oldProc = tab!.proc;
     expect(hosts).toHaveLength(1);
 
-    const res = await atHostExitDeadline(() => manager.rebindTab(tab!, "conn-new"));
+    const res = await manager.rebindTab(tab!, "conn-new");
 
     expect(res).toEqual({ ok: true });
     // A second host was forked and took over the tab.
@@ -5743,7 +5771,10 @@ describe("TabHostManager — rebindTab (cut-2)", () => {
     const fork: HostForkFn = (_entry, _args, options) => {
       envs.push(options?.env ?? {});
       const host = new FakeHost();
-      queueMicrotask(() => host.emit("spawn"));
+      queueMicrotask(() => {
+        host.emit("spawn");
+        if (options.env?.ANYCODE_CORE_RESUME_FORK_MODEL === "rebind") host.emit("message", { type: "core_rebind_committed" });
+      });
       return host as unknown as UtilityProcess;
     };
     const { window } = windowRig();
@@ -5759,11 +5790,14 @@ describe("TabHostManager — rebindTab (cut-2)", () => {
   it("the re-spawn's argv runs --resume with the SAME session id (history survives by construction)", async () => {
     const seenArgs: string[][] = [];
     const hosts: FakeHost[] = [];
-    const fork: HostForkFn = (_entry, args) => {
+    const fork: HostForkFn = (_entry, args, options) => {
       seenArgs.push([...args]);
       const host = new FakeHost();
       hosts.push(host);
-      queueMicrotask(() => host.emit("spawn"));
+      queueMicrotask(() => {
+        host.emit("spawn");
+        if (options.env?.ANYCODE_CORE_RESUME_FORK_MODEL === "rebind") host.emit("message", { type: "core_rebind_committed" });
+      });
       return host as unknown as UtilityProcess;
     };
     const { window } = windowRig();
@@ -7887,7 +7921,7 @@ describe("deferred host spawns during a settings refresh", () => {
     expect(created.tab.proc).not.toBeNull();
   });
 
-  it.each(["rejects", "resolves"] as const)("ignores a superseded deferred rebind when its refresh %s", async (outcome) => {
+  it.each(["rejects", "resolves"] as const)("ignores a closed tab’s deferred rebind when its refresh %s", async (outcome) => {
     const rig = shutdownableForkRig();
     const { window, hostExited } = windowRig();
     let blocked = false;
@@ -7900,23 +7934,22 @@ describe("deferred host spawns during a settings refresh", () => {
       waitForHostEnv: () => blocked ? pending : undefined,
       recordHostFailure,
     });
+    manager.createTab({ workspace: "/ws", sessionId: "control", resume: false });
     const created = manager.createTab({ workspace: "/ws", sessionId: "superseded", connectionId: "old", resume: false });
     if (!created.ok) throw new Error("create failed");
-    const post = rig.hosts[0]!.postMessage.getMockImplementation()!;
-    rig.hosts[0]!.postMessage.mockImplementation((message: unknown) => { blocked = true; return post(message); });
-    expect(await manager.rebindTab(created.tab, "first")).toEqual({ ok: true });
-    expect(created.tab.proc).toBeNull();
+    const post = rig.hosts[1]!.postMessage.getMockImplementation()!;
+    rig.hosts[1]!.postMessage.mockImplementation((message: unknown) => { blocked = true; return post(message); });
+    const rebind = manager.rebindTab(created.tab, "first");
+    await waitForCi(() => expect(created.tab.proc).toBeNull());
+    await manager.closeTab(created.tab.tabId);
+    expect(await rebind).toEqual({ ok: false, reason: "not_ready" });
     blocked = false;
-    expect(await manager.rebindTab(created.tab, "second")).toEqual({ ok: true });
-    const liveHost = created.tab.proc;
-    expect(rig.hosts).toHaveLength(2);
     hostExited.length = 0;
     recordHostFailure.mockClear();
     if (outcome === "rejects") reject(new Error("old refresh failed"));
     else resolve();
     await flush();
-    expect(created.tab.state).toBe("running");
-    expect(created.tab.proc).toBe(liveHost);
+    expect(manager.getTab(created.tab.tabId)).toBeUndefined();
     expect(rig.hosts).toHaveLength(2);
     expect(hostExited).toEqual([]);
     expect(recordHostFailure).not.toHaveBeenCalled();
@@ -7943,7 +7976,7 @@ describe("deferred host spawns during a settings refresh", () => {
     phase = "admit";
     const replacement = manager.rebindTab(created.tab, "new");
     phase = "pending";
-    expect(await replacement).toEqual({ ok: true });
+    await waitForCi(() => expect(created.tab.connectionId).toBe("new"));
     expect(created.tab.proc).toBeNull();
     const deliveries = window.posted.length;
     phase = "old";
@@ -7959,6 +7992,7 @@ describe("deferred host spawns during a settings refresh", () => {
     expect(failures).not.toHaveBeenCalled();
     phase = "ready";
     releaseB();
+    expect(await replacement).toEqual({ ok: true });
     await waitForCi(() => expect(rig.hosts).toHaveLength(1));
     expect(created.tab.proc).toBe(rig.hosts[0]);
     expect(created.tab.connectionId).toBe("new");
@@ -8020,8 +8054,8 @@ it("starts a child after a paused settings refresh", async () => {
 });
 
 
-it("refuses overlapping rebinds during refresh and persists the live connection", async () => {
-  const rig = shutdownableForkRig();
+it("waits for a durable rebind across deferred env preparation and a host crash", async () => {
+  const rig = shutdownableForkRig(false);
   let blocked = false;
   let release!: () => void;
   const pending = new Promise<void>((resolve) => { release = resolve; });
@@ -8035,17 +8069,108 @@ it("refuses overlapping rebinds during refresh and persists the live connection"
   rig.hosts[0]!.postMessage.mockImplementation((message: unknown) => { blocked = true; return post(message); });
   const touchSession = vi.fn(async () => {});
   const deps = { manager, connectionExists: () => true, persistence: { touchSession } } as unknown as TabIpcDeps;
-  const firstPending = handleTabRebind(deps, { tabId: created.tab.tabId, connectionId: "new" });
+  const firstPending = handleTabRebind(deps, { tabId: created.tab.tabId, connectionId: "new", priorEffort: "high" });
   const secondPending = handleTabRebind(deps, { tabId: created.tab.tabId, connectionId: "other" });
   expect(await secondPending).toEqual({ ok: false, reason: "not_ready" });
-  expect(await firstPending).toEqual({ ok: true, connectionId: "new" });
+  const settled = vi.fn();
+  void firstPending.then(settled);
+  await flush();
+  expect(settled).not.toHaveBeenCalled();
   expect(await handleTabRebind(deps, { tabId: created.tab.tabId, connectionId: "other" })).toEqual({ ok: false, reason: "not_ready" });
   blocked = false;
   release();
   await waitForCi(() => expect(rig.hosts).toHaveLength(2));
   expect(envs[1]?.ANYCODE_CONNECTION_ID).toBe("new");
-  expect(touchSession).toHaveBeenCalledOnce();
-  expect(touchSession).toHaveBeenCalledWith("rebind-race", { connectionId: "new" });
+  expect(touchSession).not.toHaveBeenCalled();
+  rig.hosts[1]!.emit("exit", 1);
+  await waitForCi(() => expect(rig.hosts).toHaveLength(3));
+  expect(envs[2]).toMatchObject({ ANYCODE_CONNECTION_ID: "new", ANYCODE_CORE_RESUME_FORK_MODEL: "rebind", ANYCODE_SWITCH_PRIOR_EFFORT: "high" });
+  expect(settled).not.toHaveBeenCalled();
+  rig.hosts[2]!.emit("message", { type: "core_rebind_committed", model: "new-model" });
+  expect(await firstPending).toEqual({ ok: true, connectionId: "new" });
+  expect(manager.peerHost(created.tab.tabId)?.model).toBe("new-model");
+  rig.hosts[2]!.emit("exit", 1);
+  await waitForCi(() => expect(rig.hosts).toHaveLength(4));
+  expect(envs[3]?.ANYCODE_CORE_RESUME_FORK_MODEL).toBeUndefined();
+});
+
+it.each(["live rebind", "deleted pin replacement"] as const)("recovers a committed %s when the host exits before acknowledging it", async (transition) => {
+  const rig = shutdownableForkRig(false);
+  const envs: Array<NodeJS.ProcessEnv | undefined> = [];
+  let committed = false;
+  const readSessionSelection = vi.fn(async () => ({ connectionId: committed ? "new" : "old", model: "saved" }));
+  const manager = childManager((entry, args, opts) => { envs.push(opts.env); return rig.fork(entry, args, opts); }, windowRig().window, {
+    limits: { maxRapidRespawns: 0 },
+    env: () => ({ ANYCODE_MODEL: "default" }),
+    readSessionSelection,
+  });
+  const sessionId = "rebind-ack-lost";
+  let outcome: Promise<unknown>;
+  if (transition === "live rebind") {
+    const created = manager.createTab({ workspace: "/ws", sessionId, connectionId: "old", resume: false });
+    if (!created.ok) throw new Error("create failed");
+    outcome = manager.rebindTab(created.tab, "new");
+  } else {
+    const deps = {
+      manager,
+      persistence: { getRootSession: async () => ({ id: sessionId, workspace: "/ws", model: "old-model", mode: "build", connectionId: "old" }) },
+      resolveResumePin: async (row: { connectionId: string }) => row.connectionId === "new"
+        ? { ok: true, connectionId: "new", release: () => {} } : { ok: false, connectionId: "old" },
+    } as unknown as TabIpcDeps;
+    outcome = handleCreate(deps, { kind: "resume", sessionId, replacementConnectionId: "new" });
+  }
+  const dest = transition === "live rebind" ? 1 : 0;
+  await waitForCi(() => expect(envs[dest]?.ANYCODE_CORE_RESUME_FORK_MODEL).toBe("rebind"));
+  committed = true;
+  rig.hosts[dest]!.emit("exit", 1);
+  expect(await outcome).toMatchObject({ ok: true });
+  expect(readSessionSelection).toHaveBeenCalledExactlyOnceWith(sessionId);
+  expect(envs[dest + 1]?.ANYCODE_CONNECTION_ID).toBe("new");
+  expect(envs[dest + 1]?.ANYCODE_CORE_RESUME_FORK_MODEL).toBeUndefined();
+  expect(manager.communicationStatusDetails(sessionId).model).toBe("saved");
+});
+
+it("waits for the destination writer to exit before reading a timed-out rebind", async () => {
+  vi.useFakeTimers();
+  try {
+    const rig = shutdownableForkRig(false);
+    let committed = false;
+    const readSessionSelection = vi.fn(async () => ({ connectionId: committed ? "new" : "old", model: "saved" }));
+    const manager = childManager(rig.fork, windowRig().window, { readSessionSelection });
+    const created = manager.createTab({ workspace: "/ws", sessionId: "rebind-ack-timeout", connectionId: "old", resume: false });
+    if (!created.ok) throw new Error("create failed");
+    const rebind = manager.rebindTab(created.tab, "new");
+    await vi.advanceTimersByTimeAsync(0);
+    const writer = rig.hosts[1]!;
+    writer.postMessage.mockImplementation(() => {});
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(writer.postMessage).toHaveBeenCalledWith({ type: "shutdown" });
+    expect(readSessionSelection).not.toHaveBeenCalled();
+    committed = true;
+    writer.emit("exit", 0);
+    expect(await rebind).toEqual({ ok: true });
+    expect(created.tab.connectionId).toBe("new");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("aborts a failed rebind commit and respawns on the previous pin without rebind mode", async () => {
+  const rig = shutdownableForkRig(false);
+  const envs: Array<NodeJS.ProcessEnv | undefined> = [];
+  const manager = childManager((entry, args, opts) => { envs.push(opts.env); return rig.fork(entry, args, opts); }, windowRig().window);
+  const created = manager.createTab({ workspace: "/ws", sessionId: "rebind-write-failed", connectionId: "old", resume: false });
+  if (!created.ok) throw new Error("create failed");
+  const rebind = manager.rebindTab(created.tab, "new");
+  await waitForCi(() => expect(rig.hosts).toHaveLength(2));
+  rig.hosts[1]!.emit("message", { type: "core_rebind_failed" });
+  expect(await rebind).toEqual({ ok: false, reason: "not_ready" });
+  expect(envs[2]?.ANYCODE_CONNECTION_ID).toBe("old");
+  expect(envs[2]?.ANYCODE_CORE_RESUME_FORK_MODEL).toBeUndefined();
+  rig.hosts[2]!.emit("exit", 1);
+  await waitForCi(() => expect(rig.hosts).toHaveLength(4));
+  expect(envs[3]?.ANYCODE_CONNECTION_ID).toBe("old");
+  expect(envs[3]?.ANYCODE_CORE_RESUME_FORK_MODEL).toBeUndefined();
 });
 
 it("keeps the imported model after a deferred failure and applies it on retry", async () => {

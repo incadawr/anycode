@@ -6,6 +6,7 @@
  */
 
 import type { HistoryItem } from "../types/history.js";
+import type { ReasoningEffort } from "../types/config.js";
 import type { PermissionMode } from "../types/permissions.js";
 export type { RuntimeSegmentStore, RuntimeSessionSnapshot, RuntimeSwitchCommit } from "./runtime-segments.js";
 
@@ -57,6 +58,17 @@ export interface SessionMeta {
   /** Cleared only after the successful terminal tool result is durably flushed. */
   worktreeTransition?: SessionWorktreeTransition;
   model: string;
+  /** A queued Core picker change with the live model and confirmed choice at queue time. */
+  corePendingSelection?: {
+    model?: string;
+    effort?: ReasoningEffort;
+    connectionId?: string;
+    sourceModel?: string;
+    baseModel?: string;
+    baseEffort?: ReasoningEffort;
+  };
+  /** The confirmed Core effort selection belongs to this model and provider connection. */
+  coreReasoningEffort?: { effort: ReasoningEffort; model: string; connectionId?: string };
   mode: PermissionMode;
   createdAt: number;
   updatedAt: number;
@@ -126,6 +138,8 @@ export type SessionMetaPatch = Partial<
     | "codexProfileId"
   >
 > & {
+  coreReasoningEffort?: SessionMeta["coreReasoningEffort"] | null;
+  corePendingSelection?: SessionMeta["corePendingSelection"] | null;
   codexFast?: boolean | null;
   /** `null` atomically clears the active worktree identity fields. */
   worktree?: SessionWorktree | null;

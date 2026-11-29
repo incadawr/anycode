@@ -187,7 +187,6 @@ export interface TabIpcDeps {
    * wiring / unit fixtures; the pin is still re-written, only the model column
    * is left as-is.
    */
-  readConnectionModel?(connectionId: string): string | undefined;
   /**
    * GitHub #33: writes the TARGET connection's model during a re-bind —
    * `handleConnectionUpdate`'s own settings writer, invoked from here so the
@@ -850,15 +849,8 @@ export async function handleCreate(deps: TabIpcDeps, req: CreateTabRequest): Pro
   // silent switch to the current default); a legacy session (no pin) resolves
   // `{ok:true}` with no connectionId and resumes on the current default.
   let pinnedConnectionId: string | undefined;
-  // W11-FIX M5: `releasePin` is assigned in the SAME synchronous continuum as
-  // the ok-pin is obtained (immediately after each `resolveResumePin` await
-  // settles, before any further await) and `try` wraps everything from the
-  // FIRST reservation onward — including `touchSession` — so a rejection at
-  // ANY point after a reservation exists (e.g. a SQLite write failure) still
-  // hits `finally` and releases it. Previously `touchSession`'s await sat
-  // OUTSIDE the try/finally, so its rejection leaked the replacement's
-  // reservation forever (`connectionInUse` refused that connection's delete
-  // until an app restart).
+  // Hold the destination reservation until the tab has claimed the pin.
+  let replacingCoreConnection = false;
   let releasePin: (() => void) | undefined;
   try {
     if (deps.resolveResumePin !== undefined) {
@@ -876,9 +868,8 @@ export async function handleCreate(deps: TabIpcDeps, req: CreateTabRequest): Pro
           return { ok: false, reason: "connection_missing", connectionId: retargeted.connectionId };
         }
         releasePin = retargeted.release;
-        // Persist the re-pin BEFORE createTab so the host reads the new connection on
-        // spawn. touchSession writes only connectionId (SessionMetaPatch, zero core delta).
-        await deps.persistence.touchSession(req.sessionId, { connectionId: req.replacementConnectionId });
+        replacingCoreConnection = engine === "core";
+        if (!replacingCoreConnection) await deps.persistence.touchSession(req.sessionId, { connectionId: req.replacementConnectionId });
         pin = retargeted;
       }
       if (!pin.ok) {
@@ -899,19 +890,28 @@ export async function handleCreate(deps: TabIpcDeps, req: CreateTabRequest): Pro
       resume: true,
       ...(historyOnly ? { historyOnly: true } : {}),
       engine,
+      ...(engine === "core" && !replacingCoreConnection ? { engineModel: meta.model } : {}),
       ...(pinnedConnectionId !== undefined ? { connectionId: pinnedConnectionId } : {}),
       ...(resumeCodexProfile !== undefined ? { codexProfile: resumeCodexProfile } : {}),
-      ...(importModelOverride !== undefined ? { modelOverride: importModelOverride } : {}),
-      onDeferredInitialSpawn: () => { deps.consumePendingImportModel?.(req.sessionId); },
+      ...(replacingCoreConnection ? { resumeForkModel: "rebind" as const, deferPublication: true }
+        : importModelOverride !== undefined ? { modelOverride: importModelOverride, resumeForkModel: "import" as const } : {}),
+      onDeferredInitialSpawn: replacingCoreConnection ? undefined : () => { deps.consumePendingImportModel?.(req.sessionId); },
     });
     if (!result.ok) {
       return result;
+    }
+    if (replacingCoreConnection &&
+        (!await deps.manager.completeCoreRebind(result.tab) || !deps.manager.publishPreparedTab(result.tab.tabId))) {
+      await deps.manager.abortPreparedTab(result.tab.tabId);
+      return result.tab.missingWorkspace === true
+        ? { ok: false, reason: "folder_not_found", workspace: result.tab.workspace }
+        : { ok: false, reason: "not_ready" };
     }
     // A synchronous successful fork has applied the pick. GitHub #6: a resume
     // whose workspace folder is gone does NOT fork — main keeps the tab so the
     // surface can show the error, and the pick must stay pending so the retry
     // after the folder is restored still boots on it.
-    if (!result.deferred && result.tab.missingWorkspace !== true) deps.consumePendingImportModel?.(req.sessionId);
+    if (replacingCoreConnection || (!result.deferred && result.tab.missingWorkspace !== true)) deps.consumePendingImportModel?.(req.sessionId);
     deps.manager.deliverTabPort(result.tab);
     return { ok: true, tabId: result.tab.tabId, workspace: result.tab.workspace };
   } finally {
@@ -1051,15 +1051,6 @@ export async function handleTabRebind(deps: TabIpcDeps, req: TabRebindRequest): 
         : { ok: false, reason: rebound.reason };
     }
     deps.consumePendingImportModel?.(tab.sessionId);
-    // Design doc §D3/D5: the target connection's own model is the authority for
-    // the re-bound host (the core resume boot reads the model off the fork env),
-    // so the row is stamped with it in the SAME touch as the pin — one durable
-    // write, no window where the row and the env disagree about the account.
-    const model = deps.readConnectionModel?.(req.connectionId);
-    await deps.persistence.touchSession(tab.sessionId, {
-      connectionId: req.connectionId,
-      ...(model !== undefined ? { model } : {}),
-    });
     return { ok: true, connectionId: req.connectionId };
   } finally {
     deps.manager.releaseRebind(req.tabId);
