@@ -14,6 +14,8 @@ export type { ChipProps, AccessMode } from "./components/Chip.js";
 export { Badge } from "./components/Badge.js";
 export type { BadgeProps, BadgeStatus } from "./components/Badge.js";
 
+export { RunningStack } from "./components/RunningStack.js";
+export type { RunningStackProps, RunningStackItem, RunningStackLabels } from "./components/RunningStack.js";
 export { CountPill } from "./components/CountPill.js";
 export type { CountPillProps, CountPillItem } from "./components/CountPill.js";
 
