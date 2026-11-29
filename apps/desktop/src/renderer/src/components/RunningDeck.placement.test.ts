@@ -107,4 +107,27 @@ describe("RunningDeckHost folded flag", () => {
     act(() => root2.render(host(mk())));
     expect(document.querySelector(".ak-runningstack__chip")).toBeNull();
   });
+
+  it("starts open when the batch changed while the tab was away, but stays folded for the same rows", () => {
+    const list = document.createElement("div"); document.body.append(list);
+    const store = mk();
+    const host = () => createElement(TabContext.Provider, { value: { tabId: "T", store } },
+      createElement(RunningDeckHost, { listRef: { current: list }, blocks: [] as TranscriptBlock[], onJumpToBlock: () => undefined }));
+    const mountHost = () => {
+      const c = document.createElement("div"); list.append(c);
+      const root = createRoot(c); roots.push(root);
+      act(() => root.render(host()));
+      return root;
+    };
+    let root = mountHost();
+    act(() => document.querySelector<HTMLButtonElement>(".ak-runningstack__fold")!.click());
+    act(() => root.unmount()); roots = [];
+    root = mountHost();
+    expect(document.querySelector(".ak-runningstack__chip")).not.toBeNull();
+    act(() => root.unmount()); roots = [];
+    act(() => store.setState({ claudeBackgroundTasks: [{ ...task("b"), description: "job b" }] } as never));
+    mountHost();
+    expect(document.querySelector(".ak-runningstack__chip")).toBeNull();
+    expect(document.querySelectorAll(".ak-runningstack__row")).toHaveLength(1);
+  });
 });

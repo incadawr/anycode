@@ -639,9 +639,9 @@ describe("RunningDeckHost", () => {
         createElement(RunningDeckHost, { listRef: { current: list }, blocks, onJumpToBlock: () => undefined }));
       const { rerender } = mountInto(host(history), list);
       kindReads = 0;
-      // Same length each time: streaming text replaces the last block.
+      // Same length and same tail id each time: streaming text grows the last block.
       for (let n = 0; n < 5; n += 1) {
-        rerender(host([...history.slice(0, -1), text(9_000 + n)]));
+        rerender(host([...history.slice(0, -1), text(history.length - 1)]));
       }
       return kindReads;
     };
@@ -658,6 +658,21 @@ describe("RunningDeckHost", () => {
     mountInto(createElement(TabContext.Provider, { value: { tabId: "t", store } },
       createElement(RunningDeckHost, { listRef: { current: list }, blocks: [call], onJumpToBlock: () => undefined })), list);
     act(() => store.setState({ claudeBackgroundTasks: [{ ...task("y"), description: "" }, { ...task("z"), description: "" }] } as never));
+    expect(labels().some(label => label?.includes("npm test"))).toBe(true);
+  });
+
+  it("finds a call that arrives in a batch which drops a block and adds another, keeping the length", () => {
+    const list = document.createElement("div");
+    document.body.append(list);
+    const store = createDesktopStore();
+    store.setState({ engine: { id: "claude" }, claudeBackgroundTasks: [{ ...task("x"), description: "" }] } as never);
+    const text = (id: string) => ({ kind: "assistant_text", id, text: "x" }) as unknown as TranscriptBlock;
+    const call = { kind: "tool_call", id: "x", toolCallId: "x", toolName: "Bash", input: { command: "npm test" }, status: "success", modelText: null, snapshots: { before: null, after: null }, subagent: null } as unknown as TranscriptBlock;
+    const host = (blocks: TranscriptBlock[]) => createElement(TabContext.Provider, { value: { tabId: "t", store } },
+      createElement(RunningDeckHost, { listRef: { current: list }, blocks, onJumpToBlock: () => undefined }));
+    const { rerender } = mountInto(host([text("a"), text("b")]), list);
+    expect(labels()).toEqual(["Bash: Background task, running"]);
+    rerender(host([text("a"), call]));
     expect(labels().some(label => label?.includes("npm test"))).toBe(true);
   });
 

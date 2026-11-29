@@ -83,13 +83,14 @@ const EMPTY_STORE: StoreApi<DeckSources> = createStore<DeckSources>(() => ({ cla
 
 /**
  * Per-tab "folded" flag, keyed by the tab's store. MessageList is remounted per tab (key={tabId}), so the flag lives at module
- * level; a WeakSet lets a closed tab's entry go with its store. An entry is also dropped once the tab has no rows.
+ * level; a WeakMap lets a closed tab's entry go with its store. It holds the keys of the rows that were folded: an entry is dropped once
+ * the tab has no rows, and a deck that mounts with none of those rows (the batch changed while the tab was away) starts open.
  */
-let foldedTabs = new WeakSet<object>();
+let foldedTabs = new WeakMap<object, ReadonlySet<string>>();
 
 /** Test hook: forget every tab's folded flag. */
 export function resetFoldedDecks(): void {
-  foldedTabs = new WeakSet();
+  foldedTabs = new WeakMap();
 }
 
 const TICK_MS = 1000;
@@ -318,7 +319,7 @@ export function RunningDeckHost(props: RunningDeckHostProps) {
   const blocksRef = useRef(blocks);
   blocksRef.current = blocks;
   const titles = useRef(new Map<string, string>());
-  const missedAt = useRef(new Map<string, number>());
+  const missedAt = useRef(new Map<string, string>());
   const untitled = visibleBackgroundTasks(tasks).filter(task => task.status === "running" && !task.description.trim());
   const live = new Set(untitled.map(task => task.taskId));
   for (const id of titles.current.keys()) {
@@ -329,16 +330,18 @@ export function RunningDeckHost(props: RunningDeckHostProps) {
   for (const id of missedAt.current.keys()) {
     if (!live.has(id)) missedAt.current.delete(id);
   }
+  // The tail block's id goes with the length: a batch that drops one block and adds another keeps the length but not the tail.
+  const tail = `${blocks.length}:${blocks[blocks.length - 1]?.id ?? ""}`;
   for (const task of untitled) {
     if (titles.current.has(task.taskId)) {
       continue;
     }
-    if (missedAt.current.get(task.taskId) === blocks.length) {
+    if (missedAt.current.get(task.taskId) === tail) {
       continue;
     }
     const call = findLastToolCall(blocks, task.toolCallId);
     if (call === undefined) {
-      missedAt.current.set(task.taskId, blocks.length);
+      missedAt.current.set(task.taskId, tail);
     } else {
       titles.current.set(task.taskId, taskDescriptionFromCall(task, call));
       missedAt.current.delete(task.taskId);
@@ -351,6 +354,16 @@ export function RunningDeckHost(props: RunningDeckHostProps) {
     [tasks, coreTasks, children, resolved],
   );
   const hasRows = rows.length > 0;
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  const foldChecked = useRef(false);
+  if (!foldChecked.current) {
+    foldChecked.current = true;
+    const saved = foldedTabs.get(foldKey);
+    if (saved !== undefined && hasRows && !rows.some(row => saved.has(row.key))) {
+      foldedTabs.delete(foldKey);
+    }
+  }
   // Nothing left to fold: forget the flag, so the next batch of work starts open. The set is keyed by the tab's store, so a tab closed
   // while folded is collected with its store.
   useEffect(() => {
@@ -362,7 +375,7 @@ export function RunningDeckHost(props: RunningDeckHostProps) {
   const [, setVersion] = useState(0);
   const onCollapsedChange = useCallback((collapsed: boolean) => {
     if (collapsed) {
-      foldedTabs.add(foldKey);
+      foldedTabs.set(foldKey, new Set(rowsRef.current.map(row => row.key)));
     } else {
       foldedTabs.delete(foldKey);
     }
