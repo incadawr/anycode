@@ -186,6 +186,14 @@ export function RunningStack(props: RunningStackProps): React.ReactElement | nul
         : active === chipOnlyEl.current;
       if (hidden && regionEl.current?.contains(active)) {
         pendingFocus.current = "front";
+        if (chipOnly) {
+          // The chip-only button is inside the region, so the blur that follows is not "leaving": clear the flag here, or the stack
+          // would stay open in a mode that shows only the chip, and swallow the next Escape.
+          focusInside.current = false;
+          focusedId.current = null;
+          setFocusWithin(false);
+          setExpandedKey(null);
+        }
       }
     }
     const pending = pendingFocus.current;

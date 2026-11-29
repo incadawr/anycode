@@ -394,6 +394,14 @@ describe("RunningStack focus hand-off", () => {
     expect(region()!.contains(document.activeElement)).toBe(true);
   });
 
+  it("does not leave the stack open, or swallow Escape, after the pane shrinks to the chip with a row focused", () => {
+    const view = mount(stack({ items: [item("a"), item("b")] }));
+    focus(rowButtons()[0]!);
+    view.render(stack({ items: [item("a"), item("b")], chipOnly: true }));
+    expect(region()!.hasAttribute("data-open")).toBe(false);
+    expect(keyDown(chipOnlyButton(), "Escape").defaultPrevented).toBe(false);
+  });
+
   it("keeps focus on a row that can be tabbed to after activating a row behind the front one", () => {
     mount(stack({ items: [item("a"), item("b"), item("c")] }));
     focus(rowButtons()[1]!);
