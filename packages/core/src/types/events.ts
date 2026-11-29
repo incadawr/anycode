@@ -413,6 +413,8 @@ export type AgentEvent =
       toolCallId: string;
       agentType: string;
       description: string;
+      /** A native Claude agent confirmed to be working in the background. */
+      claudeBackground?: { startedAt: number; revived?: true };
       /**
        * REQUESTED child model id (request override, else the persona's own
        * `model:`) — what we put in the request, not the constructed port's

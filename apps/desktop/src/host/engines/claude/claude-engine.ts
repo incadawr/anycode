@@ -2414,7 +2414,9 @@ export class ClaudeEngine implements SessionEngine {
       // An agent still running now (run_in_background) belongs to no later
       // turn: whatever it reports from here on rides the detached channel.
       this.subagentTasks.detachLive();
-      this.nativeBackgroundTasks.retireOwnerForeground(taskId => this.subagentTasks.hasLiveBackgroundLineage(taskId));
+      for (const task of this.nativeBackgroundTasks.retireOwnerForeground(taskId => this.subagentTasks.hasLiveBackgroundLineage(taskId))) {
+        this.emitDetached(task);
+      }
       if (!inputDispatched) reportNotSent();
       cancelSettle();
       abort.dispose();

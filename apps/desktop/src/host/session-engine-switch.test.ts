@@ -942,17 +942,22 @@ function fakeTasks(taskId: string) {
 describe("Session — engine switch rebinds the background task manager", () => {
   it("refreshes the task list when committed switch cleanup throws after the rebind", async () => {
     const switched = { ...fakeTasks("switched-task"), onTaskStarted: () => { throw new Error("listener setup failed"); } };
-    const h = createHarness({ steps: [], engine: new NextFakeEngine(),
-      switchEngineFactory: async () => ({ engine: new TaskCoreFakeEngine([]), tasks: switched as never }) });
+    const previous = new NextFakeEngine();
+    const factory = async () => ({ engine: new TaskCoreFakeEngine([]), tasks: switched as never });
+    const retire = vi.fn(async (_requestId: string) => {});
+    const h = createHarness({ steps: [], engine: previous, switchEngineFactory: factory,
+      engineSwitchCoordinator: { generation: 1, prepare: async () => factory, commit: async () => {}, retire, abort: async () => {} } });
     const report = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       h.send({ type: "ui_ready" });
       await h.waitFor(isHostReady);
-      h.send({ type: "engine_switch_request", requestId: "switch", engine: "core", model: "test-model" });
+      h.send({ type: "engine_switch_request", requestId: "switch", engine: "core", model: "test-model", generation: 1 });
       await h.waitUntil(() => report.mock.calls.some(args => String(args[0]).includes("committed engine switch cleanup failed")));
       const replacementList = (m: HostToUiMessage) => m.type === "task_list" && m.tasks.some(t => t.taskId === "switched-task");
       await h.waitUntil(() => h.received.some(replacementList));
       expect(h.received.filter(m => isEngineSwitched(m) || replacementList(m)).map(m => m.type)).toEqual(["engine_switched", "task_list"]);
+      expect(previous.disposeReasons).toEqual(["session-close"]);
+      expect(retire).toHaveBeenCalledExactlyOnceWith("switch");
     } finally { report.mockRestore(); h.close(); }
   });
 

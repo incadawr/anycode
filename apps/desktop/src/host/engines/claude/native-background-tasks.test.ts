@@ -130,6 +130,33 @@ describe("native background tasks whose notification is lost", () => {
   const start = (tasks: ClaudeNativeBackgroundTasks, id = "a", extra: Record<string, unknown> = {}) =>
     tasks.onFrame(frame("task_started", { task_id: id, run_id: `run-${id}`, tool_use_id: `tool-${id}`, task_type: "local_bash", description: `job ${id}`, ...extra }));
 
+  it.each(["before", "after"])("tracks a Bash moved to the background %s owner teardown", (timing) => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    const original = start(tasks, "a", { is_backgrounded: false })!;
+    const move = frame("task_updated", { task_id: "a", run_id: "run-a", patch: { is_backgrounded: true } });
+    if (timing === "after") tasks.retireOwnerForeground(() => false);
+    const moved = tasks.onFrame(move);
+    if (timing === "before") tasks.retireOwnerForeground(() => false);
+    expect(moved).toMatchObject({ toolCallId: "tool-a", status: "running", description: original.description, startedAt: original.startedAt });
+    expect(moved).not.toHaveProperty("foreground");
+    const notification = frame("task_notification", { task_id: "a", run_id: "run-a", status: "completed" });
+    expect(tasks.onFrame(notification)).toMatchObject({ status: "completed" });
+    expect(tasks.takeForegroundCompletion(notification)).toBe(false);
+  });
+
+  it("restores an owner-retired Bash after its enrichment payload has aged out", () => {
+    const tasks = new ClaudeNativeBackgroundTasks();
+    const original = start(tasks, "a", { is_backgrounded: false })!;
+    tasks.retireOwnerForeground(() => false);
+    for (let i = 0; i < 100; i += 1) {
+      const id = `other-${i}`;
+      start(tasks, id);
+      tasks.onFrame(frame("task_updated", { task_id: id, patch: { status: "completed" } }));
+    }
+    expect(tasks.onFrame(frame("task_updated", { task_id: "a", run_id: "run-a", patch: { is_backgrounded: true } })))
+      .toMatchObject({ toolCallId: "tool-a", status: "running", startedAt: original.startedAt, kind: "bash" });
+  });
+
   it("retains old identities while bounding notification enrichment", () => {
     const tasks = new ClaudeNativeBackgroundTasks();
     for (let i = 0; i < 700; i += 1) {

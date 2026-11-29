@@ -64,6 +64,7 @@ export interface AgentCensusAgent {
    */
   readonly toolUseId?: string;
   readonly parentTaskId?: string;
+  readonly parentRun?: { runId?: string; toolUseId?: string };
   /** The CLI's `is_backgrounded`; absent counts as backgrounded. */
   readonly backgrounded: boolean;
   readonly running: boolean;
@@ -91,7 +92,7 @@ export const EMPTY_AGENT_CENSUS: AgentCensus = new Map();
 
 const TERMINAL_STATUS: ReadonlySet<string> = new Set(["completed", "failed", "stopped", "killed"]);
 /** Settled agent entries kept so a late frame still finds its task; the oldest go first. Commands never count here. */
-export const MAX_SETTLED = 500;
+const MAX_SETTLED = 500;
 /** Longest parent chain followed; a malformed cycle ends here. */
 const MAX_DEPTH = 32;
 
@@ -182,6 +183,22 @@ function retireOrphanedForeground(census: AgentCensus): AgentCensus {
   return current === census ? census : evictSettled(new Map(current));
 }
 
+function reviveOwnerRetiredChildren(census: AgentCensus): AgentCensus {
+  let next: Map<string, AgentCensusEntry> | undefined;
+  for (const [id, entry] of census) {
+    if (entry.kind !== "agent" || !entry.retiredByOwner || !lineageBackgrounded(census, entry, true)) continue;
+    const { retiredByOwner: _retiredByOwner, ...agent } = entry;
+    next ??= new Map(census);
+    next.set(id, { ...agent, running: true });
+  }
+  return next ?? census;
+}
+
+function parentRun(census: AgentCensus, parentTaskId: string | undefined): AgentCensusAgent["parentRun"] {
+  const parent = parentTaskId === undefined ? undefined : census.get(parentTaskId);
+  return parent?.kind === "agent" ? { runId: parent.runId, toolUseId: parent.toolUseId } : undefined;
+}
+
 /** The owner turn can cut off its foreground agents without a terminal frame. Background agents keep their own foreground work. */
 export function retireOwnerForeground(census: AgentCensus): AgentCensus {
   let next: Map<string, AgentCensusEntry> | undefined;
@@ -233,6 +250,7 @@ export function reduceAgentCensus(census: AgentCensus, frame: ClaudeStreamMessag
         ...(runId === undefined ? {} : { runId }),
         ...(toolUseId === undefined ? {} : { toolUseId }),
         ...(parentTaskId === undefined ? {} : { parentTaskId }),
+        parentRun: parentRun(census, parentTaskId),
         backgrounded: fields.is_backgrounded !== false,
         running: true,
       });
@@ -250,7 +268,8 @@ export function reduceAgentCensus(census: AgentCensus, frame: ClaudeStreamMessag
       const { retiredByOwner, ...agent } = entry;
       const running = !settles && (entry.running || (moves && retiredByOwner === true));
       const next = withEntry(census, taskId, { ...agent, backgrounded: entry.backgrounded || moves, running });
-      return settles && entry.running ? retireOrphanedForeground(next) : next;
+      if (settles && entry.running) return retireOrphanedForeground(next);
+      return moves && running ? reviveOwnerRetiredChildren(next) : next;
     }
     case "task_notification": {
       const entry = taskId === undefined ? undefined : census.get(taskId);
@@ -298,13 +317,13 @@ export function reduceAgentCensus(census: AgentCensus, frame: ClaudeStreamMessag
             entry = { kind: "command", ...(runId === undefined ? {} : { runId }), parentTaskId, backgrounded: true, running: true };
           }
         } else if (taskType === "local_agent") {
-          entry = { kind: "agent", ...(runId === undefined ? {} : { runId }), ...(parentTaskId === undefined ? {} : { parentTaskId }), backgrounded: true, running: true };
+          entry = { kind: "agent", ...(runId === undefined ? {} : { runId }), ...(parentTaskId === undefined ? {} : { parentTaskId }), parentRun: parentRun(next ?? census, parentTaskId), backgrounded: true, running: true };
         }
         if (entry === undefined) continue;
         next ??= new Map(census);
         next.set(id, entry);
       }
-      return next === undefined ? census : retireOrphanedForeground(evictSettled(next));
+      return next === undefined ? census : reviveOwnerRetiredChildren(retireOrphanedForeground(evictSettled(next)));
     }
     default:
       return census;
@@ -315,12 +334,14 @@ export function reduceAgentCensus(census: AgentCensus, frame: ClaudeStreamMessag
  * True when the agent is backgrounded, or its running ancestor chain is: a
  * settled parent (a waiting one included) no longer carries its children.
  */
-function lineageBackgrounded(census: AgentCensus, entry: AgentCensusAgent): boolean {
+function lineageBackgrounded(census: AgentCensus, entry: AgentCensusAgent, reviving = false): boolean {
   let current: AgentCensusAgent = entry;
   for (let depth = 0; depth < MAX_DEPTH; depth += 1) {
     if (current.backgrounded) return true;
     const parent = current.parentTaskId === undefined ? undefined : census.get(current.parentTaskId);
-    if (parent === undefined || parent.kind !== "agent" || !parent.running) return false;
+    if (parent?.kind !== "agent" || (!parent.running && !(reviving && parent.retiredByOwner))) return false;
+    if (reviving && (current.parentRun === undefined
+      || (current.parentRun.runId !== undefined ? current.parentRun.runId !== parent.runId : current.parentRun.toolUseId !== parent.toolUseId))) return false;
     current = parent;
   }
   return false;

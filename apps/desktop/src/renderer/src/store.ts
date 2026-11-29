@@ -249,6 +249,7 @@ function decodeReplSnapshot(toolName: string, value: ReplSnapshot | undefined): 
 export interface SubagentSubStatus {
   agentType: string;
   description: string;
+  claudeBackgroundStartedAt?: number;
   /** Resolved child model id; null when the child inherited the parent's model. */
   model: string | null;
   /**
@@ -3160,18 +3161,21 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
     /** Patches the tool_call block matching `toolCallId` in place (no-op if it isn't in the transcript yet). */
     function patchToolCall(toolCallId: string, patch: Partial<ToolCallBlock>, failedSpawn: boolean): void {
       flushDeltas();
-      set((state) => ({
-        ...(patch.subagent?.final || failedSpawn ? settledSubagent(state, toolCallId) : {}),
-        transcript: state.transcript.map(block => {
+      set((state) => {
+        let failed = failedSpawn;
+        const transcript = state.transcript.map(block => {
           if (block.kind !== "tool_call" || block.toolCallId !== toolCallId) return block;
+          // Claude can close the owner's tool call while its confirmed background agent stays live.
+          if (block.subagent?.claudeBackgroundStartedAt !== undefined) failed = false;
           const updated = { ...block, ...patch };
-          if (failedSpawn && updated.subagent?.waiting) {
+          if (failed && updated.subagent?.waiting) {
             updated.subagent = { ...updated.subagent };
             delete updated.subagent.waiting;
           }
           return updated;
-        }),
-      }));
+        });
+        return { transcript, ...(patch.subagent?.final || failed ? settledSubagent(state, toolCallId) : {}) };
+      });
     }
 
     function patchReplChild(toolCallId: string, child: ReplChildCall): void {
@@ -3219,10 +3223,8 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
      *
      * Terminal guard (slice S1, CUT-S1 §3 W5 point 3): a duplicate
      * `subagent_start` arriving AFTER the block's sub-status already settled
-     * (`final !== null` — either from a live `subagent_end` or from the
-     * persisted canon a `tool_result`/hydration already applied) is a no-op.
-     * Without this a stale replay could stomp the honest terminal record
-     * with a fresh "running" spinner.
+     * (`final !== null`) is a no-op. A confirmed Claude revival can reopen a
+     * card that was provisionally cancelled when its owner turn ended.
      */
     function patchSubagentStart(
       toolCallId: string,
@@ -3231,21 +3233,26 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
       model: string | null,
       engine: "codex" | "claude" | null,
       parentModel?: string,
+      claudeBackground?: Extract<WireAgentEvent, { type: "subagent_start" }>["claudeBackground"],
     ): void {
       flushDeltas();
       set(state => {
         const index = state.transcript.findIndex(block => block.kind === "tool_call" && block.toolCallId === toolCallId);
         const block = state.transcript[index];
-        if (block?.kind !== "tool_call" || block.subagent?.final || state.liveSubagents.has(toolCallId)) return state;
-        if (block.status === "error" || block.status === "cancelled") return state;
+        if (block?.kind !== "tool_call") return state;
+        const final = block.subagent?.final;
+        if (final && !(claudeBackground?.revived && final.status === "cancelled")) return state;
+        if (!claudeBackground && (block.status === "error" || block.status === "cancelled")) return state;
+        if (state.liveSubagents.has(toolCallId) && (claudeBackground === undefined || block.subagent?.claudeBackgroundStartedAt === claudeBackground.startedAt)) return state;
         const transcript = state.transcript.slice();
+        const subagent = block.subagent ?? {
+          agentType, description, model, engine,
+          ...(parentModel === undefined ? {} : { parentModel }),
+          turns: 0, toolCalls: 0, lastTool: null, activity: [], activityDropped: 0, final: null,
+        };
         transcript[index] = {
           ...block,
-          subagent: block.subagent ?? {
-            agentType, description, model, engine,
-            ...(parentModel === undefined ? {} : { parentModel }),
-            turns: 0, toolCalls: 0, lastTool: null, activity: [], activityDropped: 0, final: null,
-          },
+          subagent: { ...subagent, final: null, ...(claudeBackground ? { claudeBackgroundStartedAt: claudeBackground.startedAt } : {}) },
         };
         return { transcript, liveSubagents: new Set(state.liveSubagents).add(toolCallId) };
       });
@@ -4899,6 +4906,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             event.engine ?? null,
             // An empty id is no id: the card must read "unknown", not blank.
             event.parentModel !== undefined && event.parentModel.length > 0 ? event.parentModel : undefined,
+            event.claudeBackground,
           );
           return;
         case "subagent_progress":

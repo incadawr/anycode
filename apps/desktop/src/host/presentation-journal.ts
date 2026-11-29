@@ -69,6 +69,17 @@ export class PresentationJournal {
     }
   }
 
+  /** Remove the provisional cancellation when Claude confirms the same run is still live. */
+  recordDetachedRevival(event: Extract<WireAgentEvent, { type: "subagent_start" }>): void {
+    for (const turn of this.turns) {
+      const index = turn.events.findIndex(entry => entry.event.type === "subagent_start" && entry.event.toolCallId === event.toolCallId);
+      if (index < 0) continue;
+      const end = turn.events[index + 1]?.event;
+      if (end?.type === "subagent_end" && end.toolCallId === event.toolCallId && end.status === "cancelled") turn.events.splice(index + 1, 1);
+      return;
+    }
+  }
+
   private trimEvents(turn: PresentationTurn): void {
     while (turn.events.length > this.replayLimit) {
       // Remove the oldest event, together with its paired stream event if any.

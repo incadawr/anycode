@@ -87,11 +87,13 @@ import type { SubagentSubStatus, ToolCallBlock, ToolCallCardStatus, TranscriptBl
  */
 export function settledStatus(block: Pick<ToolCallBlock, "status"> & Partial<Pick<ToolCallBlock, "subagent">>): ToolCallCardStatus {
   const final = block.subagent?.final;
+  const claudeBackground = block.subagent?.claudeBackgroundStartedAt !== undefined;
+  if (claudeBackground && final == null) return "running";
   if (final == null) return block.status;
   // A Stop errors the call that was waiting on a foreground agent, and the
   // agent settles cancelled: the call was cancelled, it did not fail.
   if (block.status === "error" && final.status === "cancelled") return "cancelled";
-  if (block.status !== "success") return block.status;
+  if (block.status !== "success" && !claudeBackground) return block.status;
   if (final.finalTurnFinishReason === "length") return "error";
   return final.status === "completed" ? "success" : final.status;
 }

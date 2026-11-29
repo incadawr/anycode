@@ -3746,7 +3746,7 @@ describe("ClaudeEngine — the CLI's own background agents", () => {
     const engine = engineWith(transport);
     const events = await collect(engine.runTurn("launch it", { signal: new AbortController().signal }));
     const call = events.find((event) => event.type === "tool_call" && event.toolCall.name === "Agent") as Extract<AgentEvent, { type: "tool_call" }>;
-    expect(events).toContainEqual({ type: "subagent_start", toolCallId: call.toolCall.id, agentType: "general-purpose", description: "Summarize anycode docs" });
+    expect(events).toContainEqual({ type: "subagent_start", toolCallId: call.toolCall.id, agentType: "general-purpose", description: "Summarize anycode docs", claudeBackground: { startedAt: expect.any(Number) } });
     await engine.dispose("session-close");
   });
 
@@ -3870,7 +3870,7 @@ describe("ClaudeEngine — the CLI's own background agents", () => {
     await engine.dispose("session-close");
   });
 
-  it("retires native foreground Agent and Bash tracking across 700 Stops without terminal task frames", async () => {
+  it("retires foreground Agent and Bash tracking across 700 Stops and keeps foreground Bash out of reconnect replay", async () => {
     const transport = new FakeTransport({ contextUsage: { totalTokens: 1, maxTokens: 2 } });
     const interrupt = transport.interrupt.bind(transport);
     vi.spyOn(transport, "interrupt").mockImplementation(async () => {
@@ -3878,24 +3878,87 @@ describe("ClaudeEngine — the CLI's own background agents", () => {
       return interrupt();
     });
     const engine = engineWith(transport);
+    const h = createHarness({ steps: [], engine });
+    engine.onDetachedEvent = event => h.session.emitDetachedSubagentEvent(event);
     try {
+      h.send({ type: "ui_ready" });
+      await h.waitFor(m => m.type === "host_ready");
       for (let i = 0; i < 700; i += 1) {
         transport.enqueue({ type: "user", isReplay: true, message: { role: "user", content: "run it" } } as unknown as ClaudeStreamMessage);
+        if (i === 0) {
+          transport.enqueue({ type: "system", subtype: "task_started", task_id: "finished", tool_use_id: "finished-call", task_type: "local_bash" } as unknown as ClaudeStreamMessage);
+          transport.enqueue({ type: "system", subtype: "task_updated", task_id: "finished", patch: { status: "completed" } } as unknown as ClaudeStreamMessage);
+        }
         for (const taskType of ["local_agent", "local_bash"]) {
           transport.enqueue({ type: "system", subtype: "task_started", task_id: `${taskType}-${i}`, tool_use_id: `call-${taskType}-${i}`, task_type: taskType, is_backgrounded: false } as unknown as ClaudeStreamMessage);
         }
-        const controller = new AbortController();
-        for await (const event of engine.runTurn("run it", { signal: controller.signal })) {
-          if (event.type === "claude_background_task") controller.abort();
-        }
+        const before = h.received.length;
+        h.send({ type: "user_message", requestId: `stop-${i}`, text: "run it" });
+        await h.waitUntil(() => h.received.slice(before).some(m => m.type === "agent_event" && m.event.type === "claude_background_task" && m.event.foreground === true && m.event.status === "running"));
+        h.send({ type: "cancel_turn" });
+        await h.waitUntil(() => h.received.slice(before).some(m => m.type === "agent_event" && m.event.type === "loop_end"));
+        await h.session["currentTurn"];
       }
       const tasks = engine["nativeBackgroundTasks"];
       expect(transport.interrupts).toBe(700);
       expect(tasks["foreground"].size).toBe(0);
       expect(tasks["running"].size).toBe(0);
       expect(tasks.takeForegroundCompletion({ type: "system", subtype: "task_notification", task_id: "local_agent-0", tool_use_id: "call-local_agent-0" } as unknown as ClaudeStreamMessage)).toBe(true);
-    } finally { await engine.dispose("session-close"); }
+      await h.flush();
+      const beforeReplay = h.received.length;
+      h.send({ type: "ui_ready" });
+      await h.waitUntil(() => h.received.slice(beforeReplay).some(m => m.type === "approval_state"));
+      expect(h.received.slice(beforeReplay).filter(m => m.type === "agent_event" && m.event.type === "claude_background_task"))
+        .toMatchObject([{ event: { taskId: "finished", status: "completed" } }]);
+      expect(h.received.slice(0, beforeReplay).filter(m => m.type === "agent_event" && m.event.type === "claude_background_task" && m.event.foreground === true && m.event.status === "stopped")).toHaveLength(700);
+    } finally { await h.session.shutdown(); h.close(); }
   }, 10_000);
+
+  it.each(["before", "after", "snapshot"] as const)("keeps the promoted agent card live through reconnect (%s teardown)", async timing => {
+    const tool = foreignToolUseFrame("agent", "Agent");
+    const system = (subtype: string, fields: Record<string, unknown>) => ({ type: "system", subtype, ...fields }) as unknown as ClaudeStreamMessage;
+    const start = system("task_started", { task_id: "a", run_id: "r", tool_use_id: "toolu_agent", task_type: "local_agent", is_backgrounded: false, description: "Check fixtures" });
+    const move = timing === "snapshot"
+      ? system("background_tasks_changed", { tasks: [{ task_id: "a", run_id: "r", task_type: "local_agent" }] })
+      : system("task_updated", { task_id: "a", run_id: "r", patch: { is_backgrounded: true } });
+    const transport = new FakeTransport({ frames: [tool, start, ...(timing === "before" ? [move] : []), ...ownerFrames("initial")] });
+    const engine = engineWith(transport);
+    const h = createHarness({ steps: [], engine });
+    engine.onDetachedEvent = event => h.session.emitDetachedSubagentEvent(event);
+    const apply = (store: ReturnType<typeof createDesktopStore>, from = 0) => {
+      for (const message of h.received.slice(from)) store.getState().applyHostMessage(message);
+    };
+    const card = (store: ReturnType<typeof createDesktopStore>) => store.getState().transcript.find(block => block.kind === "tool_call" && block.toolCallId === "toolu_agent");
+    try {
+      h.send({ type: "ui_ready" });
+      await h.waitFor(m => m.type === "host_ready");
+      h.send({ type: "user_message", requestId: "initial", text: "launch" });
+      await h.waitUntil(() => h.received.some(m => m.type === "agent_event" && m.event.type === "loop_end"));
+      await h.session["currentTurn"];
+      if (timing !== "before") {
+        await h.waitUntil(() => h.received.some(m => m.type === "agent_event" && m.event.type === "subagent_end" && m.event.status === "cancelled"));
+        transport.push(move);
+      }
+      await h.waitUntil(() => h.received.some(m => m.type === "agent_event" && m.event.type === "subagent_start" && m.event.claudeBackground !== undefined));
+      const live = createDesktopStore();
+      apply(live);
+      expect(live.getState().engineBackgroundAgents.count).toBe(1);
+      expect(live.getState().liveSubagents.has("toolu_agent")).toBe(true);
+      expect(card(live)).toMatchObject({ subagent: { final: null, claudeBackgroundStartedAt: expect.any(Number) } });
+      const beforeReplay = h.received.length;
+      h.send({ type: "ui_ready" });
+      await h.waitUntil(() => h.received.slice(beforeReplay).some(m => m.type === "approval_state"));
+      const restored = createDesktopStore();
+      apply(restored, beforeReplay);
+      expect(restored.getState().liveSubagents.has("toolu_agent")).toBe(true);
+      expect(card(restored)).toMatchObject({ subagent: { final: null, claudeBackgroundStartedAt: expect.any(Number) } });
+      const beforeEnd = h.received.length;
+      transport.push(system("task_notification", { task_id: "a", run_id: "r", status: "completed" }));
+      await h.waitUntil(() => h.received.slice(beforeEnd).some(m => m.type === "agent_event" && m.event.type === "subagent_end" && m.event.status === "completed"));
+      apply(restored, beforeEnd);
+      expect(card(restored)).toMatchObject({ subagent: { final: { status: "completed" } } });
+    } finally { await h.session.shutdown(); h.close(); }
+  });
 
   it("an agent that reports during a manual /compact still reaches the detached sink", async () => {
     const transport = new FakeTransport({ frames: parentTurn, contextUsage: { totalTokens: 1, maxTokens: 2 } });
@@ -4219,6 +4282,39 @@ describe("Claude notification-driven turns (5370 review follow-ups)", () => {
       for (const frame of [notified("late"), init, foreignAssistantFrame("late", "LATE ANSWER"), tagged("late", "run-late")]) transport.push(frame);
       await vi.waitFor(() => expect(native).toHaveLength(1));
       expect(JSON.stringify(await native[0]!)).toContain("LATE ANSWER");
+    } finally { await engine.dispose("session-close"); }
+  });
+
+  it("arms the current run's turn when an earlier run with the same task id notifies before init", async () => {
+    const sameTask = (frame: ClaudeStreamMessage) => ({ ...frame, task_id: "shared" }) as ClaudeStreamMessage;
+    const settled = { type: "system", subtype: "task_updated", task_id: "shared", run_id: "run-a", patch: { status: "completed" } } as unknown as ClaudeStreamMessage;
+    const transport = new FakeTransport({ frames: [sameTask(backgroundBash("a")), settled, sameTask(backgroundBash("b")), ...ownerFrames("initial")] });
+    const engine = engineWith(transport);
+    const native: Promise<AgentEvent[]>[] = [];
+    const detached: AgentEvent[] = [];
+    engine.onNativeTurn = turn => native.push(collect(turn));
+    engine.onDetachedEvent = event => detached.push(event);
+    try {
+      await collect(engine.runTurn("launch", { signal: new AbortController().signal }));
+      for (const frame of [sameTask(notified("a")), sameTask(notified("b")), init, foreignAssistantFrame("b", "ANSWER B"), tagged("b", "run-b")]) transport.push(frame);
+      await vi.waitFor(() => expect(native).toHaveLength(1));
+      expect(JSON.stringify(await native[0]!)).toContain("ANSWER B");
+      expect(detached.filter(event => event.type === "claude_background_task")).toMatchObject([{ toolCallId: "toolu_b", status: "completed" }]);
+    } finally { await engine.dispose("session-close"); }
+  });
+
+  it("arms the autonomous turn when only a snapshot confirms the retired agent is backgrounded", async () => {
+    const start = { type: "system", subtype: "task_started", task_id: "a", run_id: "run-a", tool_use_id: "toolu_a", task_type: "local_agent", is_backgrounded: false } as unknown as ClaudeStreamMessage;
+    const snapshot = { type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "a", run_id: "run-a", task_type: "local_agent" }] } as unknown as ClaudeStreamMessage;
+    const transport = new FakeTransport({ frames: [start, ...ownerFrames("initial")] });
+    const engine = engineWith(transport);
+    const native: Promise<AgentEvent[]>[] = [];
+    engine.onNativeTurn = turn => native.push(collect(turn));
+    try {
+      await collect(engine.runTurn("launch", { signal: new AbortController().signal }));
+      for (const frame of [snapshot, notified("a"), init, foreignAssistantFrame("a", "SNAPSHOT ANSWER"), tagged("a", "run-a")]) transport.push(frame);
+      await vi.waitFor(() => expect(native).toHaveLength(1));
+      expect(JSON.stringify(await native[0]!)).toContain("SNAPSHOT ANSWER");
     } finally { await engine.dispose("session-close"); }
   });
 

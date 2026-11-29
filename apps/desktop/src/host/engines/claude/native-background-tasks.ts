@@ -3,6 +3,13 @@ import type { ClaudeStreamMessage } from "./protocol.js";
 
 type Task = Extract<AgentEvent, { type: "claude_background_task" }>;
 type TaskIdentity = { toolCallId?: string; runId?: string };
+type Run = TaskIdentity & {
+  foreground?: true;
+  parentTaskId?: string;
+  terminal?: true;
+  notified?: true;
+  retiredCommand?: Pick<Task, "kind" | "startedAt">;
+};
 
 const MAX_RECENT_SETTLEMENTS = 100;
 
@@ -13,20 +20,14 @@ function terminalStatus(value: unknown): "completed" | "failed" | "stopped" | un
 
 /** Tracks explicit native task lifecycle frames. Unknown task types are ignored. */
 export class ClaudeNativeBackgroundTasks {
-  private readonly running = new Map<string, { task: Task; runId?: string }>();
-  /** Settled run identities remain available to correlate notifications even after their payload is evicted. */
-  private readonly settled = new Map<string, TaskIdentity & { foreground?: true }>();
-  /** Only tasks awaiting a notification need payloads for enrichment. */
-  private readonly recent = new Map<string, Task>();
-  /**
-   * Tasks the CLI tracks for a FOREGROUND tool call (`is_backgrounded:false`),
-   * of any task type: a long Bash command or a foreground Agent. CLI 2.1.330
-   * emits their terminal notification BEFORE the owner's own tool_result and
-   * starts no autonomous turn for it. An id leaves the live set when it
-   * backgrounds, settles, or its owner turn ends — never on the tool_result,
-   * whose position relative to the notification is not part of the contract.
-   */
-  private readonly foreground = new Map<string, TaskIdentity & { parentTaskId?: string }>();
+  private readonly running = new Map<string, Task>();
+  /** Latest run per task ID and earlier runs that still need notification correlation. */
+  private readonly current = new Map<string, Run>();
+  private readonly previous = new Map<string, Run[]>();
+  /** Only recently settled commands need a payload for enrichment or late backgrounding. */
+  private readonly recent = new Map<Run, Task>();
+  /** Live foreground tools, including Agent. Their own notifications start no autonomous turn. */
+  private readonly foreground = new Set<string>();
 
   /** A frame naming another run of a reused task id must not touch this run's state. */
   private matches(identity: TaskIdentity, f: Record<string, unknown>): boolean {
@@ -34,60 +35,75 @@ export class ClaudeNativeBackgroundTasks {
       && (identity.toolCallId === undefined || typeof f.tool_use_id !== "string" || f.tool_use_id === identity.toolCallId);
   }
 
-  private rememberSettlement(task: Task, runId: string | undefined, awaitingNotification: boolean): void {
-    const id = task.taskId;
-    this.running.delete(id);
-    const foreground = this.foreground.delete(id) || this.settled.get(id)?.foreground;
-    this.settled.set(id, { toolCallId: task.toolCallId, runId, ...(foreground ? { foreground: true } : {}) });
-    this.recent.delete(id);
-    if (awaitingNotification) this.recent.set(id, task);
+  private rememberSettlement(task: Task, run: Run): void {
+    this.running.delete(task.taskId);
+    this.foreground.delete(task.taskId);
+    this.recent.delete(run);
+    this.recent.set(run, task);
     if (this.recent.size > MAX_RECENT_SETTLEMENTS) this.recent.delete(this.recent.keys().next().value!);
   }
 
-  private retireForeground(id: string, runId: string | undefined, toolCallId: string | undefined): void {
-    this.foreground.delete(id);
-    this.settled.set(id, { runId, toolCallId, foreground: true });
-  }
-
-  /** The owner ended without terminal task frames; keep only what a late notification needs. */
-  retireOwnerForeground(hasLiveBackgroundLineage: (taskId: string) => boolean): void {
-    for (const [id, { runId, toolCallId, parentTaskId }] of this.foreground) {
-      if (parentTaskId !== undefined && hasLiveBackgroundLineage(parentTaskId)) continue;
-      this.retireForeground(id, runId, toolCallId);
-      this.running.delete(id);
+  /** The owner ended without terminal frames. Keep identities for late notifications and a bounded set of command payloads. */
+  retireOwnerForeground(hasLiveBackgroundLineage: (taskId: string) => boolean): Task[] {
+    const retired: Task[] = [];
+    for (const id of this.foreground) {
+      const run = this.current.get(id)!;
+      if (run.parentTaskId !== undefined && hasLiveBackgroundLineage(run.parentTaskId)) continue;
+      this.foreground.delete(id);
+      const task = this.running.get(id);
+      if (task !== undefined) {
+        run.retiredCommand = { kind: task.kind, startedAt: task.startedAt };
+        const stopped: Task = { ...task, status: "stopped" };
+        this.rememberSettlement(stopped, run);
+        retired.push(stopped);
+      }
     }
+    return retired;
   }
 
-  private clearForeground(id: string, frame: Record<string, unknown>): boolean {
-    const live = this.foreground.get(id);
-    if (live !== undefined) return this.matches(live, frame) && this.foreground.delete(id);
-    const settled = this.settled.get(id);
-    if (!settled?.foreground || !this.matches(settled, frame)) return false;
-    const { foreground: _foreground, ...identity } = settled;
-    this.settled.set(id, identity);
-    return true;
+  private background(id: string, run: Run): Task | undefined {
+    if (run.foreground !== true || run.terminal || run.notified) return undefined;
+    this.foreground.delete(id);
+    delete run.foreground;
+    const task = this.running.get(id) ?? (run.retiredCommand ? this.recent.get(run) : undefined);
+    const command = task ?? run.retiredCommand;
+    if (!command || !run.toolCallId) return undefined;
+    const running: Task = { type: "claude_background_task", taskId: id, toolCallId: run.toolCallId, status: "running",
+      kind: command.kind, startedAt: command.startedAt, description: task?.description ?? "" };
+    delete run.retiredCommand;
+    this.recent.delete(run);
+    this.running.set(id, running);
+    return running;
   }
 
-  /**
-   * True for the terminal notification of a foreground task: it settles the
-   * running tool call itself and no autonomous turn follows it. Consumes the
-   * id, so each notification is classified once.
-   */
+  private notificationRun(frame: Record<string, unknown>): Run | undefined {
+    if (typeof frame.task_id !== "string") return undefined;
+    const current = this.current.get(frame.task_id);
+    const matchesCurrent = current && this.matches(current, frame) ? current : undefined;
+    const named = (run: Run) => (run.runId !== undefined && run.runId === frame.run_id)
+      || (run.toolCallId !== undefined && run.toolCallId === frame.tool_use_id);
+    if (matchesCurrent && named(matchesCurrent)) return matchesCurrent;
+    return this.previous.get(frame.task_id)?.find(run => named(run) && this.matches(run, frame)) ?? matchesCurrent;
+  }
+
+  /** A foreground task's notification settles its tool call without starting an autonomous turn. */
   takeForegroundCompletion(frame: ClaudeStreamMessage): boolean {
     if (frame.type !== "system" || frame.subtype !== "task_notification") return false;
-    const f = frame as Record<string, unknown>;
-    const id = f.task_id;
-    if (typeof id !== "string") return false;
-    return this.clearForeground(id, f);
+    const run = this.notificationRun(frame as Record<string, unknown>);
+    if (!run?.foreground) return false;
+    if (typeof frame.task_id === "string" && this.current.get(frame.task_id) === run) this.foreground.delete(frame.task_id);
+    delete run.foreground;
+    return true;
   }
 
   /** Transport loss does not establish whether the native command stopped. */
   abandonAll(): Task[] {
+    for (const id of this.foreground) delete this.current.get(id)!.foreground;
     this.foreground.clear();
     const changed: Task[] = [];
-    for (const { task, runId } of this.running.values()) {
+    for (const [id, task] of this.running) {
       const unknown: Task = { ...task, status: "unknown", abandoned: true, summary: "Claude connection ended; task status is unknown." };
-      this.rememberSettlement(unknown, runId, true);
+      this.rememberSettlement(unknown, this.current.get(id)!);
       changed.push(unknown);
     }
     return changed;
@@ -96,35 +112,38 @@ export class ClaudeNativeBackgroundTasks {
   /**
    * `background_tasks_changed` lists the tasks the CLI still runs in the background. A background command it no longer lists has
    * ended, whether or not its own notification ever arrived: settle it as "unknown" (the outcome is not known), so it does not stay
-   * running. Its notification, if it comes later, still fills in the outcome. Foreground tasks are never listed and are left alone,
-   * and so are monitors: the captures show the snapshot listing commands and agents, and nothing shows it lists a monitor, so a
-   * monitor missing from it proves nothing.
+   * running. Its notification, if it comes later, still fills in the outcome. A listed foreground task has moved to the background.
+   * An absent monitor is left alone: the captures only show the snapshot listing commands and agents.
    */
   settleOmitted(frame: ClaudeStreamMessage): Task[] {
     if (frame.type !== "system" || frame.subtype !== "background_tasks_changed") return [];
     const listed = new Set<string>();
+    const changed: Task[] = [];
     const items = (frame as Record<string, unknown>).tasks;
     for (const item of Array.isArray(items) ? items : []) {
-      const id = item && typeof item === "object" ? (item as Record<string, unknown>).task_id : undefined;
-      if (typeof id === "string") listed.add(id);
+      if (!item || typeof item !== "object") continue;
+      const fields = item as Record<string, unknown>;
+      const id = fields.task_id;
+      if (typeof id !== "string") continue;
+      const run = this.current.get(id);
+      listed.add(id);
+      if (run && this.matches(run, fields)) {
+        const moved = this.background(id, run);
+        if (moved) changed.push(moved);
+      }
     }
-    const changed: Task[] = [];
-    for (const [id, { task, runId }] of this.running) {
+    for (const [id, task] of this.running) {
       if (task.kind !== "bash" || task.foreground === true || listed.has(id)) continue;
       const unknown: Task = { ...task, status: "unknown" };
-      this.rememberSettlement(unknown, runId, true);
+      this.rememberSettlement(unknown, this.current.get(id)!);
       changed.push(unknown);
     }
     return changed;
   }
 
   knowsNotification(frame: ClaudeStreamMessage): boolean {
-    if (frame.type !== "system" || frame.subtype !== "task_notification") return false;
-    const f = frame as Record<string, unknown>;
-    if (typeof f.task_id !== "string") return false;
-    const live = this.running.get(f.task_id);
-    const identity = live ? { toolCallId: live.task.toolCallId, runId: live.runId } : this.settled.get(f.task_id);
-    return identity !== undefined && this.matches(identity, f);
+    return frame.type === "system" && frame.subtype === "task_notification"
+      && this.notificationRun(frame as Record<string, unknown>) !== undefined;
   }
 
   onFrame(frame: ClaudeStreamMessage): Task | undefined {
@@ -136,60 +155,74 @@ export class ClaudeNativeBackgroundTasks {
       const runId = typeof f.run_id === "string" && f.run_id ? f.run_id : undefined;
       const toolCallId = typeof f.tool_use_id === "string" && f.tool_use_id ? f.tool_use_id : undefined;
       const parentTaskId = typeof f.parent_task_id === "string" ? f.parent_task_id : undefined;
-      if (f.is_backgrounded === false) this.foreground.set(id, { runId, toolCallId, parentTaskId });
-      else this.foreground.delete(id);
+      const previous = this.current.get(id);
+      if (previous && !previous.notified && !this.running.has(id) && !this.foreground.has(id)
+        && (previous.runId !== runId || previous.toolCallId !== toolCallId)) {
+        this.previous.set(id, [previous, ...(this.previous.get(id) ?? []).filter(run => !run.notified)]);
+      }
+      if (previous) {
+        this.recent.delete(previous);
+        delete previous.retiredCommand;
+      }
+      this.current.delete(id);
       this.running.delete(id);
-      this.settled.delete(id);
-      this.recent.delete(id);
+      this.foreground.delete(id);
       const kind = f.task_type === "local_bash" ? "bash" : f.task_type === "monitor" || f.task_type === "local_monitor" ? "monitor" : undefined;
+      const foreground = f.is_backgrounded === false;
+      if (foreground) this.foreground.add(id);
+      if (foreground || (kind && toolCallId)) {
+        this.current.set(id, { runId, toolCallId, ...(foreground ? { foreground: true, parentTaskId } : {}) });
+      }
       if (!kind || !toolCallId) return undefined;
       const task: Task = { type: "claude_background_task", taskId: id, toolCallId, kind,
         description: typeof f.description === "string" ? f.description : "", startedAt: Date.now(), status: "running",
-        ...(f.is_backgrounded === false ? { foreground: true as const } : {}) };
-      this.running.set(id, { task, runId });
+        ...(foreground ? { foreground: true as const } : {}) };
+      this.running.set(id, task);
       return task;
     }
-    const live = this.running.get(id);
-    const current = live?.task;
-    if (live && !this.matches({ runId: live.runId, toolCallId: live.task.toolCallId }, f)) return undefined;
+    const run = this.current.get(id);
+    if (f.subtype === "task_notification") {
+      const notified = this.notificationRun(f);
+      if (!notified) return undefined;
+      notified.notified = true;
+      delete notified.retiredCommand;
+      if (notified !== run) return undefined; // An older run can arm a turn, but cannot update the reused task's card.
+      const old = this.running.get(id) ?? this.recent.get(notified);
+      const status = terminalStatus(f.status);
+      if (!old || !status) return undefined;
+      const { abandoned: _abandoned, ...settling } = old;
+      const task: Task = { ...settling, status,
+        ...(typeof f.summary === "string" ? { summary: f.summary } : {}),
+        ...(typeof f.output_file === "string" ? { outputFile: f.output_file } : {}) };
+      if (old.status === "unknown" && typeof f.summary !== "string") delete task.summary;
+      this.running.delete(id);
+      this.foreground.delete(id);
+      this.recent.delete(notified);
+      return task;
+    }
+    if (!run || !this.matches(run, f)) return undefined;
+    const current = this.running.get(id);
     if (f.subtype === "task_updated") {
       const patch = f.patch && typeof f.patch === "object" ? f.patch as Record<string, unknown> : undefined;
       const ended = terminalStatus(patch?.status);
       if (ended !== undefined) {
-        if (!current) {
-          const foreground = this.foreground.get(id);
-          if (foreground !== undefined && this.matches(foreground, f)) this.retireForeground(id, foreground.runId, foreground.toolCallId);
-          return undefined;
-        }
-        const settled: Task = { ...current, status: ended };
-        this.rememberSettlement(settled, live?.runId, true);
+        run.terminal = true;
+        const task = current ?? (run.retiredCommand ? this.recent.get(run) : undefined);
+        delete run.retiredCommand;
+        this.foreground.delete(id);
+        if (!task) return undefined;
+        const settled: Task = { ...task, status: ended };
+        this.rememberSettlement(settled, run);
         return settled;
       }
-      if (patch?.is_backgrounded !== true) return undefined;
-      this.clearForeground(id, f);
-      if (!current?.foreground) return undefined;
-      // Moved to the background: from now on it is a background task for display.
-      const { foreground: _foreground, ...moved } = current;
-      this.running.set(id, { task: moved, runId: live?.runId });
-      return moved;
+      return patch?.is_backgrounded === true ? this.background(id, run) : undefined;
     }
     if (f.subtype === "task_progress") {
       if (!current || typeof f.description !== "string" || f.description === current.description) return undefined;
       const task = { ...current, description: f.description };
-      this.running.set(id, { task, runId: live?.runId });
+      this.running.set(id, task);
       return task;
     }
-    if (f.subtype !== "task_notification") return undefined;
-    const settled = this.settled.get(id);
-    const old = current ?? (settled && this.matches(settled, f) ? this.recent.get(id) : undefined);
-    const status = terminalStatus(f.status);
-    if (!old || !status) return undefined;
-    const { abandoned: _abandoned, ...settling } = old;
-    const task: Task = { ...settling, status,
-      ...(typeof f.summary === "string" ? { summary: f.summary } : {}),
-      ...(typeof f.output_file === "string" ? { outputFile: f.output_file } : {}) };
-    if (old.status === "unknown" && typeof f.summary !== "string") delete task.summary;
-    this.rememberSettlement(task, live?.runId ?? settled?.runId, false);
-    return task;
+    return undefined;
   }
 }

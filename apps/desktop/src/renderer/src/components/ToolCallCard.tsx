@@ -1365,7 +1365,7 @@ export function statusLabel(
   block: Pick<ToolCallBlock, "toolName" | "status" | "input"> &
     Partial<Pick<ToolCallBlock, "subagent" | "subagentDispatched" | "subagentOutcomeUnknown">>,
 ): string {
-  if (block.status === "success") {
+  if (block.status === "success" || block.subagent?.claudeBackgroundStartedAt !== undefined) {
     if (isOutcomeLost(block)) {
       return "Unknown";
     }

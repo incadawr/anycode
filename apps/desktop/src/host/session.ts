@@ -4868,13 +4868,13 @@ export class Session {
     let candidateChildrenUnsubscribe: (() => void) | undefined;
     let committed = false;
     let announceSwitch: (() => void) | undefined;
+    const previousEngine = this.engine;
     let prepared = false;
     let nextRuntime: SwitchRuntime | undefined;
     const unsubscribe = (callback: (() => void) | undefined) => {
       try { callback?.(); } catch (error) { console.error(`[host] engine switch subscription cleanup failed: ${describeError(error)}`); }
     };
     try {
-      const previousEngine = this.engine;
       const generation = this.boundGeneration;
       if (this.shuttingDown || this.engine !== previousEngine || this.boundGeneration !== generation) throw new Error("session changed during engine switch");
       this.persistRuntimeSettings();
@@ -5124,11 +5124,6 @@ export class Session {
       }
       // Main cleared authority at identity commit; republish even if the display mode is unchanged.
       this.publishPermissionAuthority();
-      // Dispose ONLY after the new engine is live and the notice emitted.
-      try { await previousEngine.dispose("session-close"); }
-      catch (error) { console.error(`[host] previous engine dispose threw: ${describeError(error)}`); }
-      try { await this.engineSwitchCoordinator?.retire(message.requestId); }
-      catch (error) { console.error(`[host] engine retirement acknowledgement failed: ${describeError(error)}`); }
     } catch (error) {
       unsubscribe(candidateSettingsUnsubscribe);
       unsubscribe(candidateChildrenUnsubscribe);
@@ -5140,6 +5135,12 @@ export class Session {
       if (!committed) fail(`engine switch failed: ${describeError(error)}`);
       else console.error(`[host] committed engine switch cleanup failed: ${describeError(error)}`);
     } finally {
+      if (committed) {
+        try { await previousEngine.dispose("session-close"); }
+        catch (error) { console.error(`[host] previous engine dispose threw: ${describeError(error)}`); }
+        try { await this.engineSwitchCoordinator?.retire(message.requestId); }
+        catch (error) { console.error(`[host] engine retirement acknowledgement failed: ${describeError(error)}`); }
+      }
       // Once committed, publish the engine before its task list even if cleanup failed.
       try { announceSwitch?.(); }
       catch (error) { console.error(`[host] engine switch announcement failed: ${describeError(error)}`); }
@@ -5242,7 +5243,14 @@ export class Session {
     }
     if (wire.type === "subagent_start" || wire.type === "subagent_progress" || wire.type === "subagent_end") {
       const state = this.detachedCardStates.get(wire.toolCallId) ?? { finished: false };
-      if (wire.type === "subagent_start") state.start = wire;
+      if (wire.type === "subagent_start") {
+        state.start = wire;
+        if (wire.claudeBackground?.revived) {
+          state.finished = false;
+          delete state.latest;
+          this.presentationJournal.recordDetachedRevival(wire);
+        }
+      }
       else if (!state.finished) state.latest = wire;
       if (wire.type === "subagent_end") {
         state.finished = true;
@@ -5258,6 +5266,7 @@ export class Session {
 
   private rememberClaudeBackgroundTask(event: Extract<WireAgentEvent, { type: "claude_background_task" }>): void {
     this.claudeBackgroundTasks.delete(event.taskId);
+    if (event.foreground === true) return;
     this.claudeBackgroundTasks.set(event.taskId, event);
     if (this.claudeBackgroundTasks.size > 100) {
       const finished = [...this.claudeBackgroundTasks].find(([, task]) => task.status !== "running");
@@ -6532,6 +6541,11 @@ export class Session {
         // one are the same row.
         const wireEvent = this.recordCompactionOutcome(sanitizeAgentEvent(event, this.engine.id));
         if (wireEvent.type === "claude_background_task") this.rememberClaudeBackgroundTask(wireEvent);
+        if (wireEvent.type === "subagent_start" && wireEvent.claudeBackground) {
+          this.detachedCardStates.set(wireEvent.toolCallId, { start: wireEvent, finished: false });
+        } else if (wireEvent.type === "subagent_end") {
+          this.detachedCardStates.delete(wireEvent.toolCallId);
+        }
         // track the inner request ordinal (core's turn_start.turn,
         // reset per outer turn) and stamp it onto the envelope for core
         // turns — the renderer's fold checkpoint keys events and durable

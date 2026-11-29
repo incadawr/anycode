@@ -3,6 +3,7 @@ import { act, createElement, Fragment, useLayoutEffect, useState, type ReactElem
 import { createRoot, type Root } from "react-dom/client";
 import { useStore } from "zustand";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentEvent } from "@anycode/core";
 import { TabContext } from "../tab-context.js";
 import { tabRegistry } from "../tab-registry.js";
 import type { AnchorState, DeckRow } from "../running-deck.js";
@@ -736,6 +737,39 @@ describe("RunningDeckHost", () => {
     act(() => store.getState().applyHostMessage({ type: "agent_event", turnId: "turn", event: { type: "text_start", id: "new-text" } }));
     expect(store.getState().transcript).toHaveLength(10_001);
     expect(historyReads).toBe(0);
+  });
+
+  it.each(["before", "after"] as const)("shows a Claude agent card and deck row when backgrounding arrives %s teardown", (timing) => {
+    const list = document.createElement("div");
+    document.body.append(list);
+    const store = createDesktopStore();
+    const call = { kind: "tool_call", id: "agent", toolCallId: "agent", toolName: "Agent", input: {}, status: "success", modelText: null, snapshots: { before: null, after: null }, subagent: null } as TranscriptBlock;
+    store.setState({ engine: { id: "claude" }, transcript: [call] } as never);
+    const deliver = (event: AgentEvent) => store.getState().applyHostMessage({ type: "agent_event", turnId: "detached-subagent", event } as never);
+    const listRef = { current: list };
+    function Host() {
+      const blocks = useStore(store, state => state.transcript);
+      return createElement(RunningDeckHost, { listRef, blocks, onJumpToBlock: () => undefined });
+    }
+    const card = () => store.getState().transcript.find(block => block.kind === "tool_call" && block.toolCallId === "agent");
+    mountInto(createElement(TabContext.Provider, { value: { tabId: "t", store } }, createElement(Host)), list);
+    const start = { type: "subagent_start", toolCallId: "agent", agentType: "agent", description: "Check fixtures" } as const;
+    act(() => deliver(start));
+    expect(list.querySelector(".ak-runningstack__row")).toBeNull();
+    if (timing === "after") {
+      act(() => deliver({ type: "subagent_end", toolCallId: "agent", turns: 1, durationMs: -1, status: "cancelled" }));
+      expect(card()).toMatchObject({ subagent: { final: { status: "cancelled" } } });
+    }
+    act(() => {
+      deliver({ type: "engine_background_agents", count: 1, abandoned: false });
+      deliver({ ...start, claudeBackground: { startedAt: Date.now(), ...(timing === "after" ? { revived: true } : {}) } });
+    });
+    expect(store.getState().engineBackgroundAgents.count).toBe(1);
+    expect(card()).toMatchObject({ subagent: { final: null } });
+    expect(list.querySelector(".ak-runningstack__row")?.textContent).toContain("Check fixtures");
+    act(() => deliver({ type: "subagent_end", toolCallId: "agent", turns: 1, durationMs: 100, status: "completed" }));
+    expect(card()).toMatchObject({ subagent: { final: { status: "completed" } } });
+    expect(list.querySelector(".ak-runningstack__row")).toBeNull();
   });
 
   it("shows a task's own description once it has one, even if a title was cached for it", () => {
