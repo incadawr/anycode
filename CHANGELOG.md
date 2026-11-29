@@ -7,6 +7,16 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.114] - 2026-11-29
+
+### Fixed
+
+- A Claude background command or agent that is stopped, or that a subagent started, no longer leaves the session waiting for a follow-up turn that never comes.
+- A Claude report that arrives while `/compact` runs keeps its answer, and the compaction ends with its own outcome.
+- Claude agents started outside a turn get their own card instead of attaching to the next turn, while nested agents of a live parent stay with its turn.
+
+Thanks to @gaou-piou for the report-turn fixes (#107).
+
 ## [0.0.113] - 2026-11-29
 
 ### Fixed
