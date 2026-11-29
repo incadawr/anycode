@@ -3924,7 +3924,7 @@ describe("ClaudeEngine — the CLI's own background agents", () => {
       transport.enqueue({ type: "system", subtype: "task_notification", ...task, status: "completed" } as unknown as ClaudeStreamMessage);
       for (const frame of ownerFrames("second")) transport.enqueue(frame);
       h.send({ type: "user_message", requestId: "second", text: "second turn" });
-      await h.waitUntil(() => h.received.slice(beforeTurn).some(m => m.type === "agent_event" && m.turnId !== "detached-subagent" && m.event.type === "subagent_end" && m.event.toolCallId === toolCallId));
+      await h.waitUntil(() => h.received.slice(beforeTurn).some(m => m.type === "agent_event" && m.event.type === "subagent_end" && m.event.toolCallId === toolCallId));
       await h.session["currentTurn"];
       apply(live, beforeTurn);
       expect(live.getState().liveClaudeAgents.has(toolCallId)).toBe(false);
@@ -4298,6 +4298,34 @@ describe("ClaudeEngine — the CLI's own background agents", () => {
     expect(pendingNotifications(engine)).toEqual([]);
     await engine.dispose("session-close");
   }, 3000);
+
+  it.each(["idle", "/compact"])("a top-level agent first seen while %s keeps its frames off a later owner turn", async (where) => {
+    const transport = new FakeTransport({ frames: parentTurn, contextUsage: { totalTokens: 1, maxTokens: 2 } });
+    const engine = engineWith(transport);
+    const detached: AgentEvent[] = [];
+    engine.onNativeTurn = (turn) => void collect(turn);
+    engine.onDetachedEvent = (event) => detached.push(event);
+    await collect(engine.runTurn("launch it", { signal: new AbortController().signal }));
+
+    const frame = (subtype: string, extra: Record<string, unknown> = {}) => ({ type: "system", subtype, task_id: "idle-agent", run_id: "run-idle", tool_use_id: "toolu_idle", task_type: "local_agent", description: "idle agent", ...extra }) as unknown as ClaudeStreamMessage;
+    const cardEvents = () => detached.filter((event) => event.type.startsWith("subagent_"));
+    if (where === "idle") {
+      transport.push(frame("task_started", { is_backgrounded: true }));
+      await vi.waitFor(() => expect(cardEvents()).toHaveLength(1));
+    } else {
+      for (const next of [frame("task_started", { is_backgrounded: true }), resultFrame157("completed")]) transport.enqueue(next);
+      await collect(engine.compactNow({ signal: new AbortController().signal }));
+      expect(cardEvents()).toHaveLength(1);
+    }
+
+    // The agent keeps working: its progress arrives inside the next owner turn.
+    for (const next of [frame("task_progress", { usage: { total_tokens: 5, tool_uses: 1, duration_ms: 10 } }), ...ownerFrames("go")]) transport.enqueue(next);
+    const owner = await collect(engine.runTurn("go", { signal: new AbortController().signal }));
+    expect(JSON.stringify(owner)).toContain("OWNER OUTPUT go");
+    expect(owner.filter((event) => event.type.startsWith("subagent_"))).toEqual([]);
+    expect(types(cardEvents())).toEqual(["subagent_start", "subagent_progress"]);
+    await engine.dispose("session-close");
+  }, 5000);
 
   it("a report turn that began before /compact and finishes inside it leaves nothing armed", async () => {
     // Defensive, synthetic (no capture). The report turn's init arms the engine
@@ -5206,6 +5234,49 @@ describe("ClaudeEngine — report turns after nested agents (CLI 2.1.330 capture
       expect(reportRuns(frames)).toHaveLength(1);
       expect(pendingNotifications(engine)).toEqual([]);
       expect(native).toHaveLength(1);
+    } finally { await engine.dispose("session-close"); }
+  });
+
+  it("w0-21: foreground children started while idle stay detached when their later frames arrive inside an owner turn", async () => {
+    const { transport, engine, native, rest } = await drive("w0-21-nested-foreground-agents.jsonl");
+    try {
+      const detached: AgentEvent[] = [];
+      engine.onDetachedEvent = (event) => detached.push(event);
+      type TaskFrame = Frame & { parent_task_id?: string; task_type?: string; tool_use_id?: string };
+      const idle = rest[0]! as TaskFrame[];
+      const started = idle.filter((frame) => frame.subtype === "task_started" && frame.parent_task_id !== undefined && frame.task_type === "local_agent");
+      const children = started.map((frame) => frame.tool_use_id!);
+      expect(children).toHaveLength(2);
+      const lastStart = idle.indexOf(started[1]!);
+      const endOf = (child: string): number => idle.findIndex((frame) => frame.subtype === "task_notification" && frame.tool_use_id === child);
+      const firstEnd = endOf(children[0]!);
+      expect(lastStart).toBeLessThan(firstEnd);
+      expect(firstEnd).toBeLessThan(endOf(children[1]!));
+      // Up to both children's first task_progress: they are running, the engine idle.
+      const whileIdle = idle.slice(0, lastStart + 3);
+      expect(whileIdle.filter((frame) => frame.subtype === "task_progress").map((frame) => frame.tool_use_id)).toEqual(expect.arrayContaining(children));
+      const cards = (): AgentEvent[] => detached.filter((event) => event.type.startsWith("subagent_") && children.includes((event as { toolCallId: string }).toolCallId));
+      for (const frame of whileIdle) transport.push(frame);
+      await vi.waitFor(() => expect(cards().filter((event) => event.type === "subagent_progress")).toHaveLength(2));
+
+      // The owner turn's stream carries the first child's end; the second is still running when the turn ends.
+      for (const frame of [...idle.slice(lastStart + 3, firstEnd + 1), ...ownerFrames("two")]) transport.enqueue(frame);
+      const owner = await collect(engine.runTurn("second", { signal: new AbortController().signal }));
+      expect(JSON.stringify(owner)).toContain("OWNER OUTPUT two");
+      expect(owner.filter((event) => event.type.startsWith("subagent_"))).toEqual([]);
+      expect(cards().filter((event) => event.type === "subagent_end")).toEqual([
+        expect.objectContaining({ toolCallId: children[0], status: "completed" }),
+      ]);
+
+      for (const frame of idle.slice(firstEnd + 1)) transport.push(frame);
+      await vi.waitFor(() => expect(native).toHaveLength(1));
+      expect(cards().filter((event) => event.type === "subagent_end")).toEqual([
+        expect.objectContaining({ toolCallId: children[0], status: "completed" }),
+        expect.objectContaining({ toolCallId: children[1], status: "completed" }),
+      ]);
+      expect(types(cards())).toEqual([
+        "subagent_start", "subagent_start", "subagent_progress", "subagent_progress", "subagent_end", "subagent_end",
+      ]);
     } finally { await engine.dispose("session-close"); }
   });
 

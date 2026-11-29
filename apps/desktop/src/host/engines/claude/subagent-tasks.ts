@@ -79,7 +79,11 @@ interface TrackedTask {
    * A later `task_updated` patch can move a foreground agent to the background.
    */
   backgrounded: boolean;
-  /** The task outlived the owner turn that started it: its events go to the detached sink from then on. */
+  /**
+   * No owner turn carries this task's card: it outlived the turn that started
+   * it, or it started outside one (between turns, or under a parent no turn
+   * carries). Its events go to the detached sink, wherever its frames arrive.
+   */
   detached: boolean;
   /** Distinct child `message.id`s seen: one per model response, however many frames it spans. */
   responses: Set<string>;
@@ -132,9 +136,10 @@ export class ClaudeSubagentTasks {
   private disposed = false;
 
   /**
-   * @param detach receives the events of a task that outlived its owner turn
-   * (`detachLive`), wherever its frames arrive — between turns or inside a
-   * later owner turn, which must not adopt another turn's card.
+   * @param detach receives the events of a task no owner turn carries — one
+   * that outlived its turn (`detachLive`) or was born detached — wherever its
+   * frames arrive: between turns or inside a later owner turn, which must not
+   * adopt a card that is not its own.
    */
   constructor(
     private readonly detach: (event: AgentEvent) => void = () => {},
@@ -174,15 +179,18 @@ export class ClaudeSubagentTasks {
    * Feeds one frame; returns the subagent_* events it implies for the current
    * owner turn (usually none). Events of a detached task go to the detach sink
    * instead. Never throws on an unexpected shape.
+   *
+   * `detached`: the frame arrived outside an owner turn, so a task it starts
+   * is born detached. The owner turn's translator leaves it unset.
    */
-  onFrame(frame: ClaudeStreamMessage): AgentEvent[] {
+  onFrame(frame: ClaudeStreamMessage, options: { detached?: boolean } = {}): AgentEvent[] {
     const next = reduceAgentCensus(this.census, frame);
     const changed = next !== this.census;
     if (changed) {
       this.census = next;
       this.countChanged(countWorkingBackgroundAgents(next));
     }
-    const { task, events } = this.translate(frame);
+    const { task, events } = this.translate(frame, options.detached === true);
     if (task?.detached === true) {
       for (const event of events) this.detach(event);
       events.length = 0;
@@ -290,6 +298,18 @@ export class ClaudeSubagentTasks {
     return hasLiveBackgroundLineage(this.census, taskId);
   }
 
+  /**
+   * A task starts with the owner turn only when the frame arrived inside one and its parent, if it names one, is a task this tracker
+   * holds attached to that turn (or one the census never saw, because a frame was missed). A settled parent is not held any more, and
+   * a detached one belongs to no turn: no turn shows the card, a later owner turn must not adopt its frames, so it is born detached.
+   */
+  private bornDetached(fields: Record<string, unknown>, outsideTurn: boolean): boolean {
+    if (outsideTurn) return true;
+    const parentTaskId = text(fields.parent_task_id);
+    if (parentTaskId === undefined || !this.census.has(parentTaskId)) return false;
+    return this.tasks.get(parentTaskId)?.detached !== false;
+  }
+
   /** Forgets a live task, keeping what a SendMessage resume of it needs. */
   private settle(taskId: string, task: TrackedTask): void {
     this.tasks.delete(taskId);
@@ -297,13 +317,13 @@ export class ClaudeSubagentTasks {
     this.history.set(taskId, { agentCall: task.agentCall, toolUses: task.baseToolUses + task.toolCalls });
   }
 
-  private translate(frame: ClaudeStreamMessage): { task?: TrackedTask; events: AgentEvent[] } {
+  private translate(frame: ClaudeStreamMessage, outsideTurn: boolean): { task?: TrackedTask; events: AgentEvent[] } {
     if (typeof frame.parent_tool_use_id === "string") return this.onChildFrame(frame.parent_tool_use_id, frame);
     if (frame.type !== "system") return { events: [] };
     const fields = frame as Record<string, unknown>;
     switch (fields.subtype) {
       case "task_started":
-        return this.onStarted(fields);
+        return this.onStarted(fields, outsideTurn);
       case "task_progress":
         return this.onProgress(fields);
       case "task_notification":
@@ -347,7 +367,7 @@ export class ClaudeSubagentTasks {
     return { task, events };
   }
 
-  private onStarted(fields: Record<string, unknown>): { task?: TrackedTask; events: AgentEvent[] } {
+  private onStarted(fields: Record<string, unknown>, outsideTurn: boolean): { task?: TrackedTask; events: AgentEvent[] } {
     const taskId = text(fields.task_id);
     const toolCallId = text(fields.tool_use_id);
     const taskType = text(fields.task_type);
@@ -367,6 +387,9 @@ export class ClaudeSubagentTasks {
     }
     this.retiredCards.delete(taskId);
     const seen = this.history.get(taskId);
+    // The CLI restarts a settled agent under its own first call (its own background command ended): no owner input did, so no
+    // turn carries the new run. A SendMessage resume names a new call, and a repeated start of a live task is no restart.
+    const restartedByCli = running === undefined && seen !== undefined && toolCallId === seen.agentCall;
     const runId = text(fields.run_id);
     const agentCall = seen?.agentCall ?? toolCallId;
     const baseToolUses = seen?.toolUses ?? 0;
@@ -382,7 +405,7 @@ export class ClaudeSubagentTasks {
       baseToolUses,
       ...(seen === undefined ? {} : { resumedAt: Date.now() }),
       backgrounded: fields.is_backgrounded !== false,
-      detached: false,
+      detached: this.bornDetached(fields, outsideTurn) || restartedByCli,
       responses: new Set(),
       toolUses: new Set(),
       toolCalls: 0,

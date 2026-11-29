@@ -1208,7 +1208,7 @@ export class ClaudeEngine implements SessionEngine {
   private absorbDetachedTaskFrame(frame: ClaudeStreamMessage): void {
     if (!this.trackNotification(frame)) return;
     if (!this.nativeBackgroundTasks.isSupersededNotification(frame)) {
-      for (const event of this.subagentTasks.onFrame(frame)) this.emitDetached(event);
+      for (const event of this.subagentTasks.onFrame(frame, { detached: true })) this.emitDetached(event);
     }
     const task = this.nativeBackgroundTasks.onFrame(frame);
     if (task) this.emitDetached(task);
