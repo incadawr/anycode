@@ -26,7 +26,7 @@
  */
 
 import { summarizeChildToolCall, type AgentEvent } from "@anycode/core";
-import { countWorkingBackgroundAgents, EMPTY_AGENT_CENSUS, reduceAgentCensus, type AgentCensus } from "./agent-census.js";
+import { countWorkingBackgroundAgents, EMPTY_AGENT_CENSUS, reduceAgentCensus, retireOwnerForeground, type AgentCensus } from "./agent-census.js";
 import type { ClaudeStreamMessage } from "./protocol.js";
 
 /** How long a drop of the background agent count to 0 waits before it is reported; a rise meanwhile cancels it. */
@@ -104,7 +104,7 @@ export class ClaudeSubagentTasks {
    * original Agent call (the child frames' parent) and the cumulative count.
    */
   private readonly history = new Map<string, { agentCall: string; toolUses: number }>();
-  /** Immutable; only ever reassigned. Independent of the card state: `detachLive` leaves it alone. */
+  /** Immutable; only ever reassigned. */
   private census: AgentCensus = EMPTY_AGENT_CENSUS;
   /** The census's count after the last frame. */
   private lastCount = 0;
@@ -194,9 +194,10 @@ export class ClaudeSubagentTasks {
    * would otherwise read as dispatched to the background.
    */
   detachLive(): void {
+    this.census = retireOwnerForeground(this.census);
     for (const [taskId, task] of this.tasks) {
       task.detached = true;
-      if (task.backgrounded) continue;
+      if (task.backgrounded || this.census.get(taskId)?.running) continue;
       this.settle(taskId, task);
       this.detach(this.endEvent(task, "cancelled", -1));
     }

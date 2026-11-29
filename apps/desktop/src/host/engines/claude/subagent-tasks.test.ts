@@ -238,6 +238,16 @@ describe("ClaudeSubagentTasks — edge cases", () => {
     expect(detached).toMatchObject([{ type: "subagent_end", toolCallId: "toolu_fg", status: "completed" }]);
   });
 
+  it("bounds the census after repeated owner interruptions without terminal frames", () => {
+    const tasks = new ClaudeSubagentTasks();
+    for (let i = 0; i < 700; i += 1) {
+      tasks.onFrame(system("task_started", { task_id: `fg-${i}`, tool_use_id: `call-${i}`, is_backgrounded: false }));
+      tasks.detachLive();
+    }
+    expect(tasks["census"].size).toBeLessThanOrEqual(500);
+    expect([...tasks["census"].values()].every(entry => !entry.running)).toBe(true);
+  });
+
   it("a task_updated of an earlier run does not background the current one", () => {
     const detached: AgentEvent[] = [];
     const tasks = new ClaudeSubagentTasks((event) => detached.push(event));

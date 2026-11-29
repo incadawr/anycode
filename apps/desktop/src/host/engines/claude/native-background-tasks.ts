@@ -2,6 +2,9 @@ import type { AgentEvent } from "@anycode/core";
 import type { ClaudeStreamMessage } from "./protocol.js";
 
 type Task = Extract<AgentEvent, { type: "claude_background_task" }>;
+type TaskIdentity = { toolCallId?: string; runId?: string };
+
+const MAX_RECENT_SETTLEMENTS = 100;
 
 /** The terminal status a CLI status word stands for, or undefined for a word that does not end a task. */
 function terminalStatus(value: unknown): "completed" | "failed" | "stopped" | undefined {
@@ -10,14 +13,9 @@ function terminalStatus(value: unknown): "completed" | "failed" | "stopped" | un
 
 /** Tracks explicit native task lifecycle frames. Unknown task types are ignored. */
 export class ClaudeNativeBackgroundTasks {
-  private readonly tasks = new Map<string, Task>();
-  private readonly runs = new Map<string, string>();
-  /**
-   * Tasks settled by a terminal `task_updated` patch or by a snapshot that stopped listing them, before their own
-   * `task_notification`. The notification is what carries the summary and the output file, so it still enriches the record when
-   * it comes; if it never comes, the task is no longer left "running".
-   */
-  private readonly settledEarly = new Set<string>();
+  private readonly running = new Map<string, { task: Task; runId?: string }>();
+  /** Keep a short history for late notifications. Once notified, only the identity is needed to recognize a duplicate. */
+  private readonly recent = new Map<string, TaskIdentity & { task?: Task }>();
   /**
    * Tasks the CLI tracks for a FOREGROUND tool call (`is_backgrounded:false`),
    * of any task type: a long Bash command or a foreground Agent. CLI 2.1.330
@@ -27,13 +25,23 @@ export class ClaudeNativeBackgroundTasks {
    * notification, or when observation ends — never on the tool_result, whose
    * position relative to the notification is not part of the contract.
    */
-  private readonly foreground = new Map<string, string | undefined>();
+  private readonly foreground = new Map<string, TaskIdentity>();
 
   /** A frame naming another run of a reused task id must not touch this run's state. */
-  private foregroundRunMatches(id: string, f: Record<string, unknown>): boolean {
-    if (!this.foreground.has(id)) return false;
-    const run = this.foreground.get(id);
-    return run === undefined || typeof f.run_id !== "string" || f.run_id === run;
+  private matches(identity: TaskIdentity, f: Record<string, unknown>): boolean {
+    return (identity.runId === undefined || typeof f.run_id !== "string" || f.run_id === identity.runId)
+      && (identity.toolCallId === undefined || typeof f.tool_use_id !== "string" || f.tool_use_id === identity.toolCallId);
+  }
+
+  private rememberSettlement(task: Task, runId: string | undefined, awaitingNotification: boolean): void {
+    this.running.delete(task.taskId);
+    this.recent.delete(task.taskId);
+    this.recent.set(task.taskId, { toolCallId: task.toolCallId, runId, ...(awaitingNotification ? { task } : {}) });
+    if (this.recent.size > MAX_RECENT_SETTLEMENTS) {
+      const oldest = this.recent.keys().next().value!;
+      if (this.recent.get(oldest)?.task?.foreground) this.foreground.delete(oldest);
+      this.recent.delete(oldest);
+    }
   }
 
   /**
@@ -45,17 +53,18 @@ export class ClaudeNativeBackgroundTasks {
     if (frame.type !== "system" || frame.subtype !== "task_notification") return false;
     const f = frame as Record<string, unknown>;
     const id = f.task_id;
-    return typeof id === "string" && this.foregroundRunMatches(id, f) && this.foreground.delete(id);
+    if (typeof id !== "string") return false;
+    const identity = this.foreground.get(id);
+    return identity !== undefined && this.matches(identity, f) && this.foreground.delete(id);
   }
 
   /** Transport loss does not establish whether the native command stopped. */
   abandonAll(): Task[] {
     this.foreground.clear();
     const changed: Task[] = [];
-    for (const [id, task] of this.tasks) {
-      if (task.status !== "running") continue;
-      const unknown: Task = { ...task, status: "unknown", summary: "Claude connection ended; task status is unknown." };
-      this.tasks.set(id, unknown);
+    for (const { task, runId } of this.running.values()) {
+      const unknown: Task = { ...task, status: "unknown", abandoned: true, summary: "Claude connection ended; task status is unknown." };
+      this.rememberSettlement(unknown, runId, true);
       changed.push(unknown);
     }
     return changed;
@@ -77,11 +86,10 @@ export class ClaudeNativeBackgroundTasks {
       if (typeof id === "string") listed.add(id);
     }
     const changed: Task[] = [];
-    for (const [id, task] of this.tasks) {
-      if (task.status !== "running" || task.kind !== "bash" || task.foreground === true || listed.has(id)) continue;
+    for (const [id, { task, runId }] of this.running) {
+      if (task.kind !== "bash" || task.foreground === true || listed.has(id)) continue;
       const unknown: Task = { ...task, status: "unknown" };
-      this.tasks.set(id, unknown);
-      this.settledEarly.add(id);
+      this.rememberSettlement(unknown, runId, true);
       changed.push(unknown);
     }
     return changed;
@@ -91,10 +99,9 @@ export class ClaudeNativeBackgroundTasks {
     if (frame.type !== "system" || frame.subtype !== "task_notification") return false;
     const f = frame as Record<string, unknown>;
     if (typeof f.task_id !== "string") return false;
-    const task = this.tasks.get(f.task_id);
-    if (!task || (typeof f.tool_use_id === "string" && f.tool_use_id !== task.toolCallId)) return false;
-    const run = this.runs.get(f.task_id);
-    return !(run && typeof f.run_id === "string" && run !== f.run_id);
+    const live = this.running.get(f.task_id);
+    const identity = live ? { toolCallId: live.task.toolCallId, runId: live.runId } : this.recent.get(f.task_id);
+    return identity !== undefined && this.matches(identity, f);
   }
 
   onFrame(frame: ClaudeStreamMessage): Task | undefined {
@@ -103,62 +110,57 @@ export class ClaudeNativeBackgroundTasks {
     const id = typeof f.task_id === "string" && f.task_id ? f.task_id : undefined;
     if (!id) return undefined;
     if (f.subtype === "task_started") {
-      if (f.is_backgrounded === false) this.foreground.set(id, typeof f.run_id === "string" && f.run_id ? f.run_id : undefined);
+      const runId = typeof f.run_id === "string" && f.run_id ? f.run_id : undefined;
+      const toolCallId = typeof f.tool_use_id === "string" && f.tool_use_id ? f.tool_use_id : undefined;
+      if (f.is_backgrounded === false) this.foreground.set(id, { runId, toolCallId });
       else this.foreground.delete(id);
       const kind = f.task_type === "local_bash" ? "bash" : f.task_type === "monitor" || f.task_type === "local_monitor" ? "monitor" : undefined;
-      if (!kind || typeof f.tool_use_id !== "string" || !f.tool_use_id) return undefined;
-      const task: Task = { type: "claude_background_task", taskId: id, toolCallId: f.tool_use_id, kind,
+      if (!kind || !toolCallId) return undefined;
+      const task: Task = { type: "claude_background_task", taskId: id, toolCallId, kind,
         description: typeof f.description === "string" ? f.description : "", startedAt: Date.now(), status: "running",
         ...(f.is_backgrounded === false ? { foreground: true as const } : {}) };
-      this.tasks.set(id, task);
-      this.settledEarly.delete(id);
-      if (typeof f.run_id === "string") this.runs.set(id, f.run_id);
-      else this.runs.delete(id);
+      this.running.set(id, { task, runId });
+      this.recent.delete(id);
       return task;
     }
+    const live = this.running.get(id);
+    const current = live?.task;
+    if (live && !this.matches({ runId: live.runId, toolCallId: live.task.toolCallId }, f)) return undefined;
     if (f.subtype === "task_updated") {
       const patch = f.patch && typeof f.patch === "object" ? f.patch as Record<string, unknown> : undefined;
       const ended = terminalStatus(patch?.status);
       if (ended !== undefined) {
-        const running = this.tasks.get(id);
-        const known = this.runs.get(id);
-        if (!running || running.status !== "running" || (known && typeof f.run_id === "string" && known !== f.run_id)) return undefined;
-        const settled: Task = { ...running, status: ended };
-        this.tasks.set(id, settled);
-        this.settledEarly.add(id);
+        if (!current) return undefined;
+        const settled: Task = { ...current, status: ended };
+        this.rememberSettlement(settled, live?.runId, true);
         return settled;
       }
       if (patch?.is_backgrounded !== true) return undefined;
-      if (this.foregroundRunMatches(id, f)) this.foreground.delete(id);
-      const current = this.tasks.get(id);
-      const run = this.runs.get(id);
-      if (!current?.foreground || current.status !== "running" || (run && typeof f.run_id === "string" && run !== f.run_id)) return undefined;
+      const foreground = this.foreground.get(id);
+      if (foreground !== undefined && this.matches(foreground, f)) this.foreground.delete(id);
+      if (!current?.foreground) return undefined;
       // Moved to the background: from now on it is a background task for display.
       const { foreground: _foreground, ...moved } = current;
-      this.tasks.set(id, moved);
+      this.running.set(id, { task: moved, runId: live?.runId });
       return moved;
     }
-    const old = this.tasks.get(id);
-    // A settled record still takes its own notification (an abandoned task, or one settled early), to learn its outcome and summary.
-    const enrichable = f.subtype === "task_notification" && (old?.status === "unknown" || this.settledEarly.has(id));
-    if (!old || (old.status !== "running" && !enrichable) || (typeof f.tool_use_id === "string" && f.tool_use_id !== old.toolCallId)) return undefined;
-    const run = this.runs.get(id);
-    if (run && typeof f.run_id === "string" && run !== f.run_id) return undefined;
     if (f.subtype === "task_progress") {
-      if (typeof f.description !== "string" || f.description === old.description) return undefined;
-      const task = { ...old, description: f.description };
-      this.tasks.set(id, task);
+      if (!current || typeof f.description !== "string" || f.description === current.description) return undefined;
+      const task = { ...current, description: f.description };
+      this.running.set(id, { task, runId: live?.runId });
       return task;
     }
     if (f.subtype !== "task_notification") return undefined;
+    const recent = this.recent.get(id);
+    const old = current ?? (recent && this.matches(recent, f) ? recent.task : undefined);
     const status = terminalStatus(f.status);
-    if (!status) return undefined;
-    this.settledEarly.delete(id);
-    const task: Task = { ...old, status,
+    if (!old || !status) return undefined;
+    const { abandoned: _abandoned, ...settling } = old;
+    const task: Task = { ...settling, status,
       ...(typeof f.summary === "string" ? { summary: f.summary } : {}),
       ...(typeof f.output_file === "string" ? { outputFile: f.output_file } : {}) };
     if (old.status === "unknown" && typeof f.summary !== "string") delete task.summary;
-    this.tasks.set(id, task);
+    this.rememberSettlement(task, live?.runId ?? recent?.runId, false);
     return task;
   }
 }

@@ -366,7 +366,7 @@ describe("RunningStack", () => {
 describe("RunningStack focus hand-off", () => {
   const chipOnlyButton = () => document.querySelector<HTMLButtonElement>(".ak-runningstack__chip-only")!;
 
-  it("lands Escape on the live front row once the frozen order is released", () => {
+  it("lands Escape on Hide once the frozen order is released", () => {
     const a = item("a"), b = item("b");
     const view = mount(stack({ items: [a, b] }));
     over(rowButtons()[0]!);
@@ -374,8 +374,9 @@ describe("RunningStack focus hand-off", () => {
     view.render(stack({ items: [item("n"), a, b] }));
     expect(rowButtons()).toHaveLength(2);
     keyDown(document.activeElement!, "Escape");
-    expect(document.activeElement?.getAttribute("aria-label")).toContain("run n");
-    expect((document.activeElement as HTMLElement).tabIndex).not.toBe(-1);
+    expect(rowButtons()[0]?.getAttribute("aria-label")).toContain("run n");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Hide running tasks");
+    expect((document.activeElement as HTMLElement).tabIndex).toBe(0);
   });
 
   it("moves focus off the chip-only button when the pane grows until rows fit", () => {

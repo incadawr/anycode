@@ -148,6 +148,7 @@ import { saveConnectionSwitch, type ConnectionSwitchRecord } from "./provider-sw
 import { decodeSubagentCardSnapshot, isSubagentHandoff, projectSubagentCard } from "./subagent-card.js";
 import { countRunningBackgroundChildren } from "./background-children.js";
 import { badgeTaskCount } from "./claude-background-tasks.js";
+import { appendTranscriptBlock, reuseTranscriptToolCalls } from "./transcript-tool-calls.js";
 import { dismissFailedChild, recordFailedChild } from "./failed-background-children.js";
 import { decodeWorkflowCardSnapshot, projectWorkflowCard } from "./workflow-card.js";
 // the global settings-store (NOT part of DesktopState) — the
@@ -2909,7 +2910,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
       pendingText.clear();
       pendingReasoning.clear();
       set((state) => ({
-        transcript: state.transcript.map((block) => {
+        transcript: reuseTranscriptToolCalls(state.transcript, state.transcript.map((block) => {
           if (block.kind === "assistant_text") {
             const delta = textUpdates.get(block.id);
             return delta ? { ...block, text: block.text + delta } : block;
@@ -2919,7 +2920,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             return delta ? { ...block, text: block.text + delta } : block;
           }
           return block;
-        }),
+        })),
       }));
     }
 
@@ -3144,7 +3145,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
     /** Appends a new transcript block; flushes any pending deltas first so ordering stays intuitive. */
     function appendBlock(block: TranscriptBlock): void {
       flushDeltas();
-      set((state) => ({ transcript: [...state.transcript, block] }));
+      set((state) => ({ transcript: appendTranscriptBlock(state.transcript, block) }));
     }
 
     function settledSubagent(state: DesktopState, toolCallId: string) {
@@ -5033,12 +5034,10 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             const keys = Object.keys(byCall);
             for (const key of keys.slice(0, Math.max(0, keys.length - 100))) delete byCall[key];
             const claudeBackgroundTasks = [...tasks.filter(task => task.status === "running"), ...tasks.filter(task => task.status !== "running").slice(-5)];
-            // The CLI going away settles its running commands as "unknown" (abandonAll) without an engine_background_agents abandon when only commands ran:
-            // flag it here, in the same snapshot as the LAST of them, so the sidebar mirror raises no completion dot. One command settling as
-            // "unknown" while others still run (a snapshot stopped listing it) is not the CLI going away: a flag set then would swallow the
-            // genuine completion of the others. New running work makes that abandon history.
+            // When the connection ends, flag abandonment as the last running command drops out. A snapshot omission also has
+            // an unknown outcome, but it establishes that the command ended and can raise the normal completion dot.
             const runningBackgroundTasks = badgeTaskCount(state.engine?.id, claudeBackgroundTasks, state.backgroundTasks);
-            const abandoned = previous?.status === "running" && event.status === "unknown"
+            const abandoned = previous?.status === "running" && event.abandoned === true
               ? runningBackgroundTasks === 0 || state.engineBackgroundAgents.abandoned
               : previous?.status !== "running" && event.status === "running" ? false : state.engineBackgroundAgents.abandoned;
             return {

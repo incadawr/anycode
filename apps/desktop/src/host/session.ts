@@ -1860,6 +1860,7 @@ export class Session {
    * (mirror of lspUnsubscribe) — no push-after-dispose, no leaked listener.
    */
   private tasksSettledUnsubscribe: (() => void) | undefined;
+  private taskListDeferred = false;
 
   // ── child-mode state (CUT-S2 §2.6.3); every field below is inert
   // (never read or mutated) whenever `this.child === undefined`. ──
@@ -4410,6 +4411,7 @@ export class Session {
   }
 
   private pushTaskList(): void {
+    if (this.taskListDeferred) return;
     this.outbound.sendDirect({ type: "task_list", tasks: this.tasks?.list?.() ?? [] });
   }
 
@@ -5064,11 +5066,12 @@ export class Session {
       // The task manager follows the runtime: a switched-in core runtime starts its commands on its own manager, so the
       // session must list, read, kill and drain notices there, not on the boot one (whose tasks retire with its runtime).
       if (nextRuntime?.tasks || this.engineSwitchCoordinator) {
+        // Hold replacement snapshots (including live updates and requests) until the renderer has the new engine.
+        this.taskListDeferred = true;
         unsubscribe(this.tasksSettledUnsubscribe);
         this.tasks = nextRuntime?.tasks;
         this.uiTaskOutputCursors.clear();
         this.tasksSettledUnsubscribe = this.subscribeTaskChanges();
-        if (this.uiReady) this.pushTaskList();
       }
       if (nextRuntime?.onOrchestrateChanged) this.onOrchestrateChanged = nextRuntime.onOrchestrateChanged;
       this.engineSwitchImportPending = this.runtimeHistory ? null : pendingImport;
@@ -5123,6 +5126,10 @@ export class Session {
         ...(this.engineSwitchCoordinator ? { generation: this.engineSwitchCoordinator.generation } : {}),
         projection,
       });
+      if (this.taskListDeferred) {
+        this.taskListDeferred = false;
+        if (this.uiReady) this.pushTaskList();
+      }
     } catch (error) {
       unsubscribe(candidateSettingsUnsubscribe);
       unsubscribe(candidateChildrenUnsubscribe);
@@ -5134,6 +5141,7 @@ export class Session {
       if (!committed) fail(`engine switch failed: ${describeError(error)}`);
       else console.error(`[host] committed engine switch cleanup failed: ${describeError(error)}`);
     } finally {
+      this.taskListDeferred = false;
       if (prepared && !committed) await this.engineSwitchCoordinator?.abort(message.requestId).catch(() => {});
       if (committed && this.shuttingDown) await this.engine.dispose("host-shutdown").catch(() => {});
       release();

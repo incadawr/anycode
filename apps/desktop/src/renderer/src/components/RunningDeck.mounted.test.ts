@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { act, createElement, useLayoutEffect, useState, type ReactElement, type RefObject } from "react";
+import { act, createElement, Fragment, useLayoutEffect, useState, type ReactElement, type RefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { useStore } from "zustand";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TabContext } from "../tab-context.js";
 import { tabRegistry } from "../tab-registry.js";
@@ -132,7 +133,7 @@ function Deck(props: DeckArgs) {
   return createElement(RunningDeck, {
     rows: props.rows,
     anchors: props.anchors ?? new Map(),
-    blockIdByToolCall: props.blockIds ?? new Map(),
+    blockIdForToolCall: id => props.blockIds?.get(id),
     elapsedNow: 61_000,
     onJumpToBlock: props.onJump ?? (() => undefined),
     collapsed,
@@ -306,24 +307,26 @@ describe("RunningDeck", () => {
     expect(document.activeElement?.classList.contains("ak-runningstack__fold")).toBe(true);
   });
 
-  it("moves focus to the front row on Escape, so Enter never activates a row clipped behind it", () => {
+  it.each(["before", "after"])("keeps Hide focused when a new task arrives %s Escape", (arrival) => {
     const onJump = vi.fn();
-    const rows = ["a", "b", "c", "d"].map(id => row(id));
-    mountInto(deck({ rows, blockIds: new Map(rows.map(r => [r.toolCallId!, `block-${r.toolCallId}`])), onJump }));
-    focus(rowButtons()[1]!);
-    keyDown(document.activeElement!, "Escape");
-    expect(region()!.hasAttribute("data-open")).toBe(false);
-    expect(document.activeElement).toBe(rowButtons()[0]);
-    expect(document.activeElement!.getAttribute("tabindex")).toBeNull();
-    act(() => (document.activeElement as HTMLButtonElement).click());
-    expect(onJump).toHaveBeenCalledWith("block-a");
-  });
-
-  it("leaves focus on the front row when Escape comes from it", () => {
-    mountInto(deck({ rows: ["a", "b"].map(id => row(id)) }));
+    const rows = [row("a"), row("b")];
+    const next = [row("c", { startedAt: 2_000 }), ...rows];
+    const blockIds = new Map(next.map(r => [r.toolCallId!, `block-${r.toolCallId}`]));
+    const { rerender } = mountInto(deck({ rows, blockIds, onJump }));
+    const hide = document.querySelector<HTMLButtonElement>(".ak-runningstack__fold")!;
     focus(rowButtons()[0]!);
+    over(rowButtons()[0]!);
+    const addTask = () => rerender(deck({ rows: next, blockIds, onJump }));
+    if (arrival === "before") addTask();
     keyDown(document.activeElement!, "Escape");
-    expect(document.activeElement).toBe(rowButtons()[0]);
+    if (arrival === "after") addTask();
+    expect(region()!.hasAttribute("data-open")).toBe(false);
+    expect(rowButtons()[0]?.getAttribute("aria-label")).toContain("run c");
+    expect(document.activeElement).toBe(hide);
+    expect(hide.tabIndex).toBe(0);
+    act(() => (document.activeElement as HTMLButtonElement).click());
+    expect(onJump).not.toHaveBeenCalled();
+    expect(document.querySelector(".ak-runningstack__chip")).not.toBeNull();
   });
 
   it("hands focus to the focusable ancestor when the whole deck unmounts", () => {
@@ -455,7 +458,7 @@ describe("RunningDeck pointer, focus and a11y guards", () => {
     const Chipped = () => {
       const [collapsed, setCollapsed] = useState(true);
       return createElement(RunningDeck, {
-        rows: five(), anchors: new Map(), blockIdByToolCall: new Map(), elapsedNow: 61_000, onJumpToBlock: () => undefined,
+        rows: five(), anchors: new Map(), blockIdForToolCall: () => undefined, elapsedNow: 61_000, onJumpToBlock: () => undefined,
         collapsed, onCollapsedChange: setCollapsed, chipOnly: true,
       });
     };
@@ -572,6 +575,23 @@ describe("RunningDeckHost", () => {
     expect(rowButtons()).toHaveLength(1);
   });
 
+  it("stays folded on a tab remount after its tasks changed while it was mounted", () => {
+    const list = document.createElement("div");
+    document.body.append(list);
+    const store = storeWith(["a"]);
+    const listRef = { current: list };
+    const host = (id: string, next: typeof store) => createElement(Fragment, { key: id }, hostIn(id, next, listRef));
+    const { rerender } = mountInto(host("A", store), list);
+    act(() => document.querySelector<HTMLButtonElement>(".ak-runningstack__fold")!.click());
+    act(() => store.setState({ claudeBackgroundTasks: [task("a"), task("b")] }));
+    act(() => store.setState({ claudeBackgroundTasks: [task("b")] }));
+    expect(document.querySelector(".ak-runningstack__chip")?.textContent).toBe("1 running");
+    rerender(host("B", storeWith(["other"])));
+    rerender(host("A", store));
+    expect(document.querySelector(".ak-runningstack__chip")?.textContent).toBe("1 running");
+    expect(rowButtons()).toHaveLength(0);
+  });
+
   it("does not look the transcript up again on a text flush or a new block while a task has no description", () => {
     const list = document.createElement("div");
     document.body.append(list);
@@ -622,7 +642,7 @@ describe("RunningDeckHost", () => {
   });
 
   it("does not search the transcript again on each render for a task whose call is missing", () => {
-    // The anchors read every block while a row shows, so the cost of a task with no title is measured against one that has its own.
+    // A replacement blocks array needs one shared index, regardless of whether a task needs its title from it.
     const flushReads = (description: string) => {
       const list = document.createElement("div");
       document.body.append(list);
@@ -661,7 +681,7 @@ describe("RunningDeckHost", () => {
     expect(labels().some(label => label?.includes("npm test"))).toBe(true);
   });
 
-  it("finds a call that arrives in a batch which drops a block and adds another, keeping the length", () => {
+  it("titles a call that replaces an interior block with the same transcript length and tail id", () => {
     const list = document.createElement("div");
     document.body.append(list);
     const store = createDesktopStore();
@@ -670,10 +690,48 @@ describe("RunningDeckHost", () => {
     const call = { kind: "tool_call", id: "x", toolCallId: "x", toolName: "Bash", input: { command: "npm test" }, status: "success", modelText: null, snapshots: { before: null, after: null }, subagent: null } as unknown as TranscriptBlock;
     const host = (blocks: TranscriptBlock[]) => createElement(TabContext.Provider, { value: { tabId: "t", store } },
       createElement(RunningDeckHost, { listRef: { current: list }, blocks, onJumpToBlock: () => undefined }));
-    const { rerender } = mountInto(host([text("a"), text("b")]), list);
+    const head = text("a");
+    const tail = text("tail");
+    const { rerender } = mountInto(host([head, text("b"), tail]), list);
     expect(labels()).toEqual(["Bash: Background task, running"]);
-    rerender(host([text("a"), call]));
-    expect(labels().some(label => label?.includes("npm test"))).toBe(true);
+    rerender(host([head, call, tail]));
+    expect(labels()).toEqual(["Bash: npm test, running, jump to its card"]);
+  });
+
+  it("uses the new command title when a task id is reused under a different tool call", () => {
+    const list = document.createElement("div");
+    document.body.append(list);
+    const store = createDesktopStore();
+    const run = { ...task("t"), toolCallId: "old", description: "" };
+    store.setState({ engine: { id: "claude" }, claudeBackgroundTasks: [run] } as never);
+    const blocks = ["old", "new"].map(id => ({ kind: "tool_call", id, toolCallId: id, toolName: "Bash", input: { command: `run ${id}` }, status: "success", modelText: null, snapshots: { before: null, after: null }, subagent: null })) as TranscriptBlock[];
+    mountInto(createElement(TabContext.Provider, { value: { tabId: "t", store } },
+      createElement(RunningDeckHost, { listRef: { current: list }, blocks, onJumpToBlock: () => undefined })), list);
+    expect(labels()).toEqual(["Bash: run old, running, jump to its card"]);
+    act(() => store.setState({ claudeBackgroundTasks: [{ ...run, toolCallId: "new" }] }));
+    expect(labels()).toEqual(["Bash: run new, running, jump to its card"]);
+  });
+
+  it("does not revisit history when the store appends text with ten missing tool calls", () => {
+    const list = document.createElement("div");
+    document.body.append(list);
+    const store = createDesktopStore();
+    let historyReads = 0;
+    const history: TranscriptBlock[] = Array.from({ length: 10_000 }, (_, i) => ({
+      get kind() { historyReads += 1; return "assistant_text" as const; }, id: `history-${i}`, text: "x",
+    }));
+    const listRef = { current: list };
+    function Host() {
+      const blocks = useStore(store, state => state.transcript);
+      return createElement(RunningDeckHost, { listRef, blocks, onJumpToBlock: () => undefined });
+    }
+    store.setState({ engine: { id: "claude" }, transcript: history, turn: { status: "running", turnId: "turn", requestId: null },
+      claudeBackgroundTasks: Array.from({ length: 10 }, (_, i) => ({ ...task(`missing-${i}`), description: "" })) } as never);
+    mountInto(createElement(TabContext.Provider, { value: { tabId: "t", store } }, createElement(Host)), list);
+    historyReads = 0;
+    act(() => store.getState().applyHostMessage({ type: "agent_event", turnId: "turn", event: { type: "text_start", id: "new-text" } }));
+    expect(store.getState().transcript).toHaveLength(10_001);
+    expect(historyReads).toBe(0);
   });
 
   it("shows a task's own description once it has one, even if a title was cached for it", () => {

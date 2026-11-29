@@ -157,7 +157,7 @@ export function RunningStack(props: RunningStackProps): React.ReactElement | nul
   const chipOnlyEl = useRef<HTMLButtonElement | null>(null);
   const regionEl = useRef<HTMLDivElement | null>(null);
   const stackEl = useRef<HTMLDivElement | null>(null);
-  // Set by the click handlers that swap the chip and the rows, so focus lands on a live element
+  // Set by handlers that close the stack or swap the chip and the rows, so focus lands on a live element
   // whether or not the browser fires blur for the node it removes.
   const pendingFocus = useRef<"chip" | "foot" | "front" | null>(null);
   const prevChipOnly = useRef(chipOnly);
@@ -347,11 +347,10 @@ export function RunningStack(props: RunningStackProps): React.ReactElement | nul
       clearTimer();
       setExpandedKey(null);
       setDismissed(true);
-      // Closing releases the frozen list and leaves only the front rows peeking: focus on a row behind the front one would sit on
-      // something the user cannot see. Which row is in front is only known once the dismissal commits, so the layout effect lands it.
+      // Closing releases the frozen list. Hide stays visible and actionable even if a new row takes the front spot.
       const active = document.activeElement;
       if (active instanceof Element && active.closest(".ak-runningstack__stack") !== null) {
-        pendingFocus.current = "front";
+        pendingFocus.current = "foot";
       }
     }
   };

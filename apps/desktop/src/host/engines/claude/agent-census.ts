@@ -181,6 +181,17 @@ function retireOrphanedForeground(census: AgentCensus): AgentCensus {
   return current === census ? census : evictSettled(new Map(current));
 }
 
+/** The owner turn can cut off its foreground agents without a terminal frame. Background agents keep their own foreground work. */
+export function retireOwnerForeground(census: AgentCensus): AgentCensus {
+  let next: Map<string, AgentCensusEntry> | undefined;
+  for (const [id, entry] of census) {
+    if (entry.kind !== "agent" || !entry.running || entry.backgrounded || entry.parentTaskId !== undefined) continue;
+    next ??= new Map(census);
+    next.set(id, { ...entry, running: false });
+  }
+  return next === undefined ? census : retireOrphanedForeground(evictSettled(next));
+}
+
 function reduceCommand(census: AgentCensus, taskId: string, entry: AgentCensusCommand, fields: Record<string, unknown>): AgentCensus {
   if (!sameRun(entry, fields)) return census;
   if (fields.subtype === "task_notification") return withoutEntry(census, taskId);

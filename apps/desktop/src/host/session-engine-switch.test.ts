@@ -940,6 +940,23 @@ function fakeTasks(taskId: string) {
 }
 
 describe("Session — engine switch rebinds the background task manager", () => {
+  it("announces the new engine before clearing the old core task list", async () => {
+    const factory = async () => new NextFakeEngine();
+    const h = createHarness({ steps: [], engine: new TaskCoreFakeEngine([]), tasks: fakeTasks("boot-task") as never,
+      switchEngineFactory: factory,
+      engineSwitchCoordinator: { generation: 1, prepare: async () => factory, commit: async () => {}, retire: async () => {}, abort: async () => {} } });
+    try {
+      h.send({ type: "ui_ready" });
+      await h.waitUntil(() => h.received.some(m => m.type === "task_list" && m.tasks.some(t => t.taskId === "boot-task")));
+      const before = h.received.length;
+      h.send({ type: "engine_switch_request", requestId: "switch", engine: "codex", model: "test-model", generation: 1 });
+      await h.waitFor(isEngineSwitched);
+      await h.waitUntil(() => h.received.slice(before).some(m => m.type === "task_list" && m.tasks.length === 0));
+      expect(h.received.slice(before).filter(m => m.type === "engine_switched" || m.type === "task_list").map(m => m.type))
+        .toEqual(["engine_switched", "task_list"]);
+    } finally { h.close(); }
+  });
+
   it("lists, reads and live-pushes the switched-in runtime's tasks, not the boot manager's", async () => {
     const boot = fakeTasks("boot-task");
     const switched = fakeTasks("switched-task");
@@ -954,6 +971,8 @@ describe("Session — engine switch rebinds the background task manager", () => 
       await h.waitFor(isEngineSwitched);
       // The commit pushes the new manager's snapshot, and the boot manager's listeners are gone.
       await h.waitUntil(() => lists().some(ids => ids.includes("switched-task")));
+      expect(h.received.findIndex(m => m.type === "task_list" && m.tasks.some(t => t.taskId === "switched-task")))
+        .toBeGreaterThan(h.received.findIndex(isEngineSwitched));
       expect(boot.started.size + boot.settled.size).toBe(0);
       expect(switched.started.size).toBe(1);
       expect(switched.settled.size).toBe(1);
