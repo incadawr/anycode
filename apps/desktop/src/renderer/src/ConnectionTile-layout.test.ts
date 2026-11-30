@@ -1,8 +1,8 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { chromeTestTimeout, runChrome } from "./chrome-run.test-utils.js";
 
 const chrome = process.env.CHROME_BIN ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const css = ["tokens.css", "accents.css", "ui/ui.css", "app.css", "settings.css"].map((file) => readFileSync(resolve(import.meta.dirname, file), "utf8")).join("\n");
@@ -14,7 +14,7 @@ describe("connection tile layout", () => {
     try {
       const file = resolve(directory, "tile.html");
       writeFileSync(file, `<!doctype html><style>${css}</style><div class="connection-grid"><div role="listitem">${tile(false)}</div><div role="listitem">${tile(true)}</div><div role="listitem">${tile(false, false)}</div><div role="listitem"><div class="connection-tile"><button class="connection-tile-select"><div class="connection-tile-header"><span class="connection-tile-provider">No quota</span></div><div class="connection-quota"></div></button></div></div></div><pre id="result"></pre><script>document.querySelector('#result').textContent=JSON.stringify([...document.querySelectorAll('.connection-tile')].map(t=>{const h=t.querySelector('.connection-tile-header'), p=t.querySelector('.connection-tile-provider-label'), icon=t.querySelector('.connection-tile-provider svg'), q=t.querySelector('.connection-quota'), s=getComputedStyle(p ?? t), qs=getComputedStyle(q); return {iconWidth:icon?.getBoundingClientRect().width, labelClient:p?.clientWidth, labelScroll:p?.scrollWidth, tileHeight:t.getBoundingClientRect().height,height:h.getBoundingClientRect().height, white:s.whiteSpace, ellipsis:s.textOverflow, labelHeight:p?.getBoundingClientRect().height, line:parseFloat(s.lineHeight), quotaHeight:q.getBoundingClientRect().height, quotaLine:parseFloat(qs.lineHeight), client:q.clientWidth, scroll:q.scrollWidth};}));</script>`);
-      const run = spawnSync(chrome, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-background-networking", `--user-data-dir=${directory}/profile`, "--dump-dom", `file://${file}`], { encoding: "utf8", timeout: 30000 });
+      const run = runChrome(chrome, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-background-networking", `--user-data-dir=${directory}/profile`, "--dump-dom", `file://${file}`], { marker: '<pre id="result">' });
       expect(run.status, run.stderr).toBe(0);
       const match = run.stdout.match(/<pre id="result">([^<]+)<\/pre>/);
       expect(match).not.toBeNull();
@@ -31,5 +31,5 @@ describe("connection tile layout", () => {
         expect(row.scroll).toBeLessThanOrEqual(row.client + 1);
       }
     } finally { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
-  }, 60000);
+  }, chromeTestTimeout());
 });

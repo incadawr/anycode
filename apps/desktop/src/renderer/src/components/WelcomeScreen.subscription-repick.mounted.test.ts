@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -12,6 +11,7 @@ import { cloneDefaults } from "../../../settings/schema.js";
 import { useSettingsStore } from "../settings-store.js";
 import { WelcomeScreen } from "./WelcomeScreen.js";
 import type { SettingsSnapshot } from "../../../shared/settings.js";
+import { chromeTestTimeout, runChrome } from "../chrome-run.test-utils.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -254,7 +254,7 @@ it.skipIf(!existsSync(chrome))("lays out the actual connection buttons in order 
     const file = resolve(dir, "index.html");
     writeFileSync(file, `<!doctype html><style>${css} body { margin:0 } .welcome-screen { height:100vh }</style>${container.innerHTML}<pre id="header-result"></pre><pre id="result"></pre><script>const logo=document.querySelector('.welcome-mark').getBoundingClientRect(), name=document.querySelector('.welcome-wordmark').getBoundingClientRect(), dots=document.querySelector('.welcome-ramp').getBoundingClientRect(); document.querySelector('#header-result').textContent=JSON.stringify({logoRight:logo.right,logoCenter:logo.y+logo.height/2,nameLeft:name.left,nameCenter:name.y+name.height/2,dotsTop:dots.y,logoBottom:logo.bottom}); const b=[...document.querySelectorAll('.welcome-paths button')]; document.querySelector('#result').textContent=JSON.stringify(b.map(e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,right:r.right,bottom:r.bottom,scroll:e.scrollWidth,client:e.clientWidth}}));</script>`);
     for (const width of [720]) {
-      const run = spawnSync(chrome, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-background-networking", `--user-data-dir=${dir}/profile`, `--window-size=${width},900`, "--dump-dom", `file://${file}`], { encoding: "utf8", timeout: 30000 });
+      const run = runChrome(chrome, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-background-networking", `--user-data-dir=${dir}/profile`, `--window-size=${width},900`, "--dump-dom", `file://${file}`], { marker: '<pre id="header-result">' });
       expect(run.status, run.stderr).toBe(0);
       const header = JSON.parse(run.stdout.match(/<pre id="header-result">([^<]+)<\/pre>/)![1]!) as {logoRight:number; logoCenter:number; nameLeft:number; nameCenter:number; dotsTop:number; logoBottom:number};
       expect(header.nameLeft).toBeGreaterThan(header.logoRight);
@@ -274,4 +274,4 @@ it.skipIf(!existsSync(chrome))("lays out the actual connection buttons in order 
       }
     }
   } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
-}, 60000);
+}, chromeTestTimeout());
