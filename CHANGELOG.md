@@ -7,6 +7,14 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.115] - 2026-11-30
+
+### Added
+
+- Hovering a Claude background agent in the Running stack shows what it is doing: its turn and tool counters, then its two latest tool calls.
+
+Thanks to @gaou-piou for the agent details (#109) and more reliable layout tests (#111).
+
 ## [0.0.114] - 2026-11-29
 
 ### Fixed
