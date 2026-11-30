@@ -1,8 +1,8 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { chromeTestTimeout, runChrome } from "./chrome-run.test-utils.js";
 
 /**
  * Layout regressions from the UI/UX audit C8/C9/C12. These are CSS-only fixes,
@@ -70,7 +70,7 @@ describe("UI audit C8/C9/C12 — computed styles over the shipped CSS", () => {
     try {
       const file = resolve(directory, "audit.html");
       writeFileSync(file, markup(640));
-      const run = spawnSync(chrome, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-background-networking", "--no-first-run", `--user-data-dir=${directory}/profile`, "--dump-dom", `file://${file}`], { encoding: "utf8", timeout: 30_000 });
+      const run = runChrome(chrome, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-background-networking", "--no-first-run", `--user-data-dir=${directory}/profile`, "--dump-dom", `file://${file}`], { marker: '<pre id="result">' });
       expect(run.status, run.stderr).toBe(0);
       const match = run.stdout.match(/<pre id="result">([^<]+)<\/pre>/);
       expect(match).not.toBeNull();
@@ -103,5 +103,5 @@ describe("UI audit C8/C9/C12 — computed styles over the shipped CSS", () => {
     } finally {
       rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
-  }, 30_000);
+  }, chromeTestTimeout());
 });

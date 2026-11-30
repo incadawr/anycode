@@ -17,12 +17,12 @@
  *  2. WITH the property valued by the SAME pure function the composer uses, the
  *     whole stack clears the card and its controls, and stays on screen.
  */
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { composerClearancePx } from "../composer-clearance.js";
+import { chromeTestTimeout, runChrome } from "../chrome-run.test-utils.js";
 
 const chrome = process.env.CHROME_BIN ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 
@@ -126,7 +126,7 @@ function measure(html: string, width: number): Measured {
   try {
     const file = resolve(directory, "shell.html");
     writeFileSync(file, html);
-    const run = spawnSync(
+    const run = runChrome(
       chrome,
       [
         "--headless",
@@ -139,7 +139,7 @@ function measure(html: string, width: number): Measured {
         "--dump-dom",
         `file://${file}`,
       ],
-      { encoding: "utf8", timeout: 30_000 },
+      { marker: '<pre id="result">' },
     );
     expect(run.status, run.stderr).toBe(0);
     const match = run.stdout.match(/<pre id="result">([\s\S]*?)<\/pre>/);
@@ -184,6 +184,6 @@ describe("notice stack vs composer (UI audit v0.0.49 C2)", () => {
         expect(Math.round(fixed.stack!.right)).toBe(Math.round(bare.stack!.right));
       }
     },
-    120_000,
+    chromeTestTimeout(4),
   );
 });

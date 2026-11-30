@@ -1,8 +1,8 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { chromeTestTimeout, runChrome } from "./chrome-run.test-utils.js";
 
 /**
  * The composer bottom row (admission preset, speed chip, attach, model pill,
@@ -80,7 +80,7 @@ describe("composer bottom row layout", () => {
       const file = resolve(directory, "footer.html");
       writeFileSync(file, fixture);
       for (const windowWidth of widths) {
-        const run = spawnSync(chrome, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-background-networking", "--no-first-run", `--user-data-dir=${directory}/profile-${windowWidth}`, `--window-size=${windowWidth},600`, "--dump-dom", `file://${file}`], { encoding: "utf8", timeout: 30_000 });
+        const run = runChrome(chrome, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-background-networking", "--no-first-run", `--user-data-dir=${directory}/profile-${windowWidth}`, `--window-size=${windowWidth},600`, "--dump-dom", `file://${file}`], { marker: '<pre id="result">' });
         expect(run.status, run.stderr).toBe(0);
         const match = run.stdout.match(/<pre id="result">([^<]+)<\/pre>/);
         expect(match, run.stdout.slice(-500)).not.toBeNull();
@@ -123,5 +123,5 @@ describe("composer bottom row layout", () => {
     } finally {
       rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
-  }, 60_000);
+  }, chromeTestTimeout(3));
 });

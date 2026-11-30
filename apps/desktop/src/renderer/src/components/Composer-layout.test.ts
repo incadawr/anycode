@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -6,6 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { formatTurnStepSummary, formatUsageCostLedger, ctxPopoverAnchorFromRect, UsageCostBlock } from "./Composer.js";
+import { chromeTestTimeout, runChrome } from "../chrome-run.test-utils.js";
 
 const chrome = process.env.CHROME_BIN ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 
@@ -28,7 +28,7 @@ describe("main window controls", () => {
           };
           const dark=read(); document.documentElement.dataset.theme='light'; const light=read(); document.querySelector('#result').textContent=JSON.stringify({dark,light});
         </script></body></html>`);
-      const run = spawnSync(chrome, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-background-networking", "--no-first-run", `--user-data-dir=${directory}/profile`, "--dump-dom", `file://${file}`], {encoding:"utf8", timeout:30_000});
+      const run = runChrome(chrome, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-background-networking", "--no-first-run", `--user-data-dir=${directory}/profile`, "--dump-dom", `file://${file}`], { marker: '<pre id="result">' });
       expect(run.status, run.stderr).toBe(0);
       const match = run.stdout.match(/<pre id="result">([^<]+)<\/pre>/);
       expect(match).not.toBeNull();
@@ -44,7 +44,7 @@ describe("main window controls", () => {
       expect(result.dark!.text).toBe("rgb(236, 233, 227)");
       expect(result.light!.text).toBe("rgb(28, 26, 23)");
     } finally { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
-  }, 60_000);
+  }, chromeTestTimeout());
 });
 
 describe("cost popover layout", () => {
@@ -71,7 +71,7 @@ describe("cost popover layout", () => {
         const costs = [...document.querySelectorAll('.ctx-popover-step-cost')].map(span => ({ text: span.textContent, lines: span.getClientRects().length, right: span.getBoundingClientRect().right, popRight: document.querySelector('.ctx-popover').getBoundingClientRect().right }));
         document.querySelector('#result').textContent = JSON.stringify({ popWidth: document.querySelector('.ctx-popover').getBoundingClientRect().width, metrics, costs });
       </script>`);
-      const run = spawnSync(chrome, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-features=OverlayScrollbar", "--disable-background-networking", "--no-first-run", `--user-data-dir=${directory}/profile`, "--dump-dom", `file://${file}`], { encoding: "utf8", timeout: 30_000 });
+      const run = runChrome(chrome, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-features=OverlayScrollbar", "--disable-background-networking", "--no-first-run", `--user-data-dir=${directory}/profile`, "--dump-dom", `file://${file}`], { marker: '<pre id="result">' });
       expect(run.status, run.stderr).toBe(0);
       const match = run.stdout.match(/<pre id="result">([^<]+)<\/pre>/);
       expect(match).not.toBeNull();
@@ -116,7 +116,7 @@ describe("cost popover layout", () => {
       }
       expect(result.costs[1]!.text).toBe("cost ≈ $0.0021");
     } finally { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
-  }, 40_000);
+  }, chromeTestTimeout());
 
   it.skipIf(!existsSync(chrome))("keeps a long expanded turn on screen and scrolls its body in a short window", () => {
     const steps = Array.from({ length: 30 }, (_, index) => ({
@@ -144,7 +144,7 @@ describe("cost popover layout", () => {
     const directory = mkdtempSync(resolve(tmpdir(), "anycode-cost-viewport-"));
     const args = (file: string) => ["--headless", "--no-sandbox", "--disable-gpu", "--disable-features=OverlayScrollbar", "--disable-background-networking", "--no-first-run", "--window-size=1000,480", `--user-data-dir=${directory}/profile`, "--dump-dom", `file://${file}`];
     const dump = (file: string) => {
-      const run = spawnSync(chrome, args(file), { encoding: "utf8", timeout: 30_000 });
+      const run = runChrome(chrome, args(file), { marker: '<pre id="result">' });
       expect(run.status, run.stderr).toBe(0);
       const match = run.stdout.match(/<pre id="result">([^<]+)<\/pre>/);
       expect(match).not.toBeNull();
@@ -265,7 +265,7 @@ describe("cost popover layout", () => {
       expect(result.scrollTopAfterScroll).toBeGreaterThan(0);
       expect(result.lastRowReachable).toBe(true);
     } finally { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
-  }, 60_000);
+  }, chromeTestTimeout(2));
 
   it.skipIf(!existsSync(chrome))("tints the usage bar warning / danger near the limit", () => {
     // The fill is neutral by default; at ≥80% / ≥95% the popover carries
@@ -293,7 +293,7 @@ describe("cost popover layout", () => {
             accent: getComputedStyle(document.querySelector('#accent')).backgroundColor,
           });
         </script></body></html>`);
-      const run = spawnSync(chrome, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-background-networking", "--no-first-run", `--user-data-dir=${directory}/profile`, "--dump-dom", `file://${file}`], { encoding: "utf8", timeout: 30_000 });
+      const run = runChrome(chrome, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-background-networking", "--no-first-run", `--user-data-dir=${directory}/profile`, "--dump-dom", `file://${file}`], { marker: '<pre id="result">' });
       expect(run.status, run.stderr).toBe(0);
       const match = run.stdout.match(/<pre id="result">([^<]+)<\/pre>/);
       expect(match).not.toBeNull();
@@ -312,7 +312,7 @@ describe("cost popover layout", () => {
       // …and the two tints stay distinct from each other.
       expect(warning!.fill).not.toBe(danger!.fill);
     } finally { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
-  }, 40_000);
+  }, chromeTestTimeout());
 });
 
 describe("composer chip row geometry", () => {
@@ -388,7 +388,7 @@ describe("composer chip row geometry", () => {
           const ids = ['session-wide', 'session-narrow', 'start-wide', 'start-narrow', 'core-narrow'];
           document.querySelector('#result').textContent = JSON.stringify(Object.fromEntries(ids.map(id => [id, read(id)])));
         </script></body></html>`);
-      const run = spawnSync(chrome, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-background-networking", "--no-first-run", `--user-data-dir=${directory}/profile`, "--dump-dom", `file://${file}`], { encoding: "utf8", timeout: 30_000 });
+      const run = runChrome(chrome, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-background-networking", "--no-first-run", `--user-data-dir=${directory}/profile`, "--dump-dom", `file://${file}`], { marker: '<pre id="result">' });
       expect(run.status, run.stderr).toBe(0);
       const match = run.stdout.match(/<pre id="result">([^<]+)<\/pre>/);
       expect(match).not.toBeNull();
@@ -426,5 +426,5 @@ describe("composer chip row geometry", () => {
         expect(result[id]!.inkRight, id).toBeLessThanOrEqual(result[id]!.sendLeft + 0.6);
       }
     } finally { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
-  }, 60_000);
+  }, chromeTestTimeout());
 });
