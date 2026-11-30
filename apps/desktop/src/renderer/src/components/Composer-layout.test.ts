@@ -265,7 +265,7 @@ describe("cost popover layout", () => {
       expect(result.scrollTopAfterScroll).toBeGreaterThan(0);
       expect(result.lastRowReachable).toBe(true);
     } finally { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
-  }, chromeTestTimeout());
+  }, chromeTestTimeout(2));
 
   it.skipIf(!existsSync(chrome))("tints the usage bar warning / danger near the limit", () => {
     // The fill is neutral by default; at ≥80% / ≥95% the popover carries

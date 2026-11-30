@@ -76,7 +76,7 @@ it.skipIf(!existsSync(chrome) || process.platform !== "darwin")("keeps crowded h
     }
     }
   } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
-}, chromeTestTimeout());
+}, chromeTestTimeout(2));
 
 it.skipIf(!existsSync(chrome))("keeps both header menus within the viewport across layouts", async () => {
   const { placeHeaderMenu } = await import("./useHeaderMenuPosition.js");

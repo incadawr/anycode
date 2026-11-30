@@ -15,7 +15,7 @@ function fakeChrome(body: string): { chrome: string; calls: () => string[] } {
   directories.push(directory);
   const chrome = resolve(directory, "chrome");
   const log = resolve(directory, "calls");
-  writeFileSync(chrome, `#!/bin/sh\necho "$*" >> '${log}'\nn=$(wc -l < '${log}')\n${body}\n`);
+  writeFileSync(chrome, `#!/bin/sh\necho "$*" >> '${log}'\nn=$(wc -l < '${log}' | tr -d ' ')\n${body}\n`);
   chmodSync(chrome, 0o755);
   return { chrome, calls: () => readFileSync(log, "utf8").trim().split("\n") };
 }
