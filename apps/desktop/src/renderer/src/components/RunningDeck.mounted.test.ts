@@ -772,6 +772,33 @@ describe("RunningDeckHost", () => {
     expect(list.querySelector(".ak-runningstack__row")).toBeNull();
   });
 
+  it("tells what a Claude background agent is doing on its deck row, from its card's live feed", () => {
+    const list = document.createElement("div");
+    document.body.append(list);
+    const store = createDesktopStore();
+    const call = { kind: "tool_call", id: "agent", toolCallId: "agent", toolName: "Agent", input: { run_in_background: true }, status: "success", modelText: null, snapshots: { before: null, after: null }, subagent: null } as TranscriptBlock;
+    store.setState({ engine: { id: "claude" }, transcript: [call] } as never);
+    const deliver = (event: AgentEvent) => store.getState().applyHostMessage({ type: "agent_event", turnId: "detached-subagent", event } as never);
+    const listRef = { current: list };
+    function Host() {
+      const blocks = useStore(store, state => state.transcript);
+      return createElement(RunningDeckHost, { listRef, blocks, onJumpToBlock: () => undefined });
+    }
+    mountInto(createElement(TabContext.Provider, { value: { tabId: "t", store } }, createElement(Host)), list);
+    const start = { type: "subagent_start", toolCallId: "agent", agentType: "code-reviewer", description: "Verify fix wave" } as const;
+    act(() => deliver({ ...start, claudeBackground: { startedAt: Date.now() } }));
+    const detail = () => list.querySelector(".ak-runningstack__detail")?.textContent ?? null;
+    expect(list.querySelector(".ak-runningstack__row")?.textContent).toContain("Verify fix wave");
+    expect(detail()).toBeNull();
+    act(() => {
+      deliver({ type: "subagent_activity", toolCallId: "agent", toolName: "Bash", summary: "git diff --stat" });
+      deliver({ type: "subagent_progress", toolCallId: "agent", turns: 2, toolCalls: 1, lastTool: "Bash" });
+    });
+    expect(detail()).toBe("turn 2 · 1 tool\nBash: git diff --stat");
+    act(() => deliver({ type: "subagent_end", toolCallId: "agent", turns: 2, durationMs: 100, status: "completed" }));
+    expect(list.querySelector(".ak-runningstack__row")).toBeNull();
+  });
+
   it("lists the two w0-22 children without jump targets after their parent finishes", () => {
     const list = document.createElement("div");
     document.body.append(list);

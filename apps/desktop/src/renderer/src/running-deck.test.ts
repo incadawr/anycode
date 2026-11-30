@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { WireBackgroundChild } from "../../shared/protocol.js";
 import type { ClaudeBackgroundTask } from "./claude-background-tasks.js";
-import { deckRowsFrom, tasksForEngine, visibleDeckRows, type AnchorState, type CoreDeckTask, type DeckRow } from "./running-deck.js";
+import { agentDetail, deckRowsFrom, tasksForEngine, visibleDeckRows, type AnchorState, type CoreDeckTask, type DeckRow } from "./running-deck.js";
 
 const task = (extra: Partial<ClaudeBackgroundTask> = {}): ClaudeBackgroundTask => ({ type: "claude_background_task", taskId: "t", toolCallId: "call", kind: "bash", description: "npm test", startedAt: 10, status: "running", ...extra });
 const child = (extra: Partial<WireBackgroundChild> = {}): WireBackgroundChild => ({ childSessionId: "c", spawnToolCallId: "spawn", agentType: "general-purpose", description: "Explore repo", startedAt: 20, ...extra });
@@ -121,5 +121,35 @@ describe("tasksForEngine", () => {
   });
   it("returns the same empty list every time, so a shallow selector stays stable", () => {
     expect(tasksForEngine("codex", claude, core).claude).toBe(tasksForEngine("codex", claude, core).claude);
+  });
+});
+
+describe("agentDetail", () => {
+  const sub = (extra: Partial<Parameters<typeof agentDetail>[0] & object> = {}) => ({ turns: 3, toolCalls: 5, activity: [], ...extra });
+
+  it("has nothing to say before the agent has taken a turn or called a tool, or without a card", () => {
+    expect(agentDetail(undefined)).toBeUndefined();
+    expect(agentDetail(null)).toBeUndefined();
+    expect(agentDetail(sub({ turns: 0, toolCalls: 0 }))).toBeUndefined();
+  });
+
+  it("gives the counters, then the two latest tool calls", () => {
+    const activity = [
+      { toolName: "Read", summary: "a.ts" },
+      { toolName: "Bash", summary: "git log" },
+      { toolName: "Grep", summary: "" },
+    ];
+    expect(agentDetail(sub({ activity }))).toBe("turn 3 · 5 tools\nBash: git log\nGrep");
+  });
+
+  it("clips a long tool call to one short line so the counters stay in view", () => {
+    const detail = agentDetail(sub({ activity: [{ toolName: "Bash", summary: "x".repeat(160) }] }));
+    const [, line] = (detail ?? "").split("\n");
+    expect(line).toHaveLength(60);
+    expect(line?.endsWith("…")).toBe(true);
+  });
+
+  it("shows activity alone while the counters are still zero", () => {
+    expect(agentDetail(sub({ turns: 0, toolCalls: 0, activity: [{ toolName: "Read", summary: "a.ts" }] }))).toBe("Read: a.ts");
   });
 });
