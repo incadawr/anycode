@@ -59,6 +59,13 @@ export interface AgentDetailSource {
   readonly activity: readonly { readonly toolName: string; readonly summary: string }[];
 }
 
+/** Activity summaries run up to 160 characters; a wrapped line would push the counters out of the row's three-line window. */
+const AGENT_ACTIVITY_LINE_MAX = 60;
+
+function clipActivity(line: string): string {
+  return line.length <= AGENT_ACTIVITY_LINE_MAX ? line : `${line.slice(0, AGENT_ACTIVITY_LINE_MAX - 1)}…`;
+}
+
 /**
  * What a CLI-run background agent is doing, for its deck row: the counters, then its two latest tool calls. The row shows the last
  * three lines, so the counters stay while the activity moves. Nothing before the agent has taken a turn or called a tool.
@@ -66,7 +73,7 @@ export interface AgentDetailSource {
 export function agentDetail(sub: AgentDetailSource | null | undefined): string | undefined {
   if (sub === null || sub === undefined) return undefined;
   const counters = sub.turns === 0 && sub.toolCalls === 0 ? undefined : childDetail(sub);
-  const recent = sub.activity.slice(-2).map(entry => (entry.summary ? `${entry.toolName}: ${entry.summary}` : entry.toolName));
+  const recent = sub.activity.slice(-2).map(entry => clipActivity(entry.summary ? `${entry.toolName}: ${entry.summary}` : entry.toolName));
   const lines = [...(counters === undefined ? [] : [counters]), ...recent];
   return lines.length === 0 ? undefined : lines.join("\n");
 }

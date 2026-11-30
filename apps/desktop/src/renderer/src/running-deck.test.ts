@@ -142,6 +142,13 @@ describe("agentDetail", () => {
     expect(agentDetail(sub({ activity }))).toBe("turn 3 · 5 tools\nBash: git log\nGrep");
   });
 
+  it("clips a long tool call to one short line so the counters stay in view", () => {
+    const detail = agentDetail(sub({ activity: [{ toolName: "Bash", summary: "x".repeat(160) }] }));
+    const [, line] = (detail ?? "").split("\n");
+    expect(line).toHaveLength(60);
+    expect(line?.endsWith("…")).toBe(true);
+  });
+
   it("shows activity alone while the counters are still zero", () => {
     expect(agentDetail(sub({ turns: 0, toolCalls: 0, activity: [{ toolName: "Read", summary: "a.ts" }] }))).toBe("Read: a.ts");
   });
