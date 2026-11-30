@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { useStore, type StoreApi } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { useShallow } from "zustand/react/shallow";
-import { deckRowsFrom, tasksForEngine, type DeckRow } from "../running-deck.js";
+import { agentDetail, deckRowsFrom, tasksForEngine, type DeckRow } from "../running-deck.js";
 import type { DesktopState, ToolCallBlock, TranscriptBlock } from "../store.js";
 import { TabContext } from "../tab-context.js";
 import type { ClaudeBackgroundTask } from "../claude-background-tasks.js";
@@ -328,7 +328,7 @@ export function RunningDeckHost(props: RunningDeckHostProps) {
     const rows = [...deckRowsFrom(tasks, children, task => taskTitle(task, toolCalls), coreTasks)];
     for (const [toolCallId, agent] of claudeAgents) {
       rows.push({ key: `claude-agent:${toolCallId}`, kind: "child", toolCallId, title: agent.description || "Background agent",
-        typeLabel: agent.agentType, startedAt: agent.startedAt, detail: undefined });
+        typeLabel: agent.agentType, startedAt: agent.startedAt, detail: agentDetail(toolCalls.get(toolCallId)?.subagent) });
     }
     return rows;
   }, [tasks, coreTasks, children, claudeAgents, toolCalls]);

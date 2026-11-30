@@ -52,6 +52,25 @@ function childDetail(child: Pick<WireBackgroundChild, "turns" | "toolCalls">): s
   return parts.length === 0 ? undefined : parts.join(" · ");
 }
 
+/** The fields of a subagent card's live sub-status the deck reads (a structural slice of `SubagentSubStatus`). */
+export interface AgentDetailSource {
+  readonly turns: number;
+  readonly toolCalls: number;
+  readonly activity: readonly { readonly toolName: string; readonly summary: string }[];
+}
+
+/**
+ * What a CLI-run background agent is doing, for its deck row: the counters, then its two latest tool calls. The row shows the last
+ * three lines, so the counters stay while the activity moves. Nothing before the agent has taken a turn or called a tool.
+ */
+export function agentDetail(sub: AgentDetailSource | null | undefined): string | undefined {
+  if (sub === null || sub === undefined) return undefined;
+  const counters = sub.turns === 0 && sub.toolCalls === 0 ? undefined : childDetail(sub);
+  const recent = sub.activity.slice(-2).map(entry => (entry.summary ? `${entry.toolName}: ${entry.summary}` : entry.toolName));
+  const lines = [...(counters === undefined ? [] : [counters]), ...recent];
+  return lines.length === 0 ? undefined : lines.join("\n");
+}
+
 export function deckRowsFrom(
   tasks: readonly ClaudeBackgroundTask[],
   children: readonly WireBackgroundChild[],
