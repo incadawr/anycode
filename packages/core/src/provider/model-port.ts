@@ -1274,7 +1274,7 @@ export class AiSdkModelPort implements ModelPort {
           // inside `messages`, and its `system` option is deprecated for `instructions`.
           instructions: request.system,
           messages,
-          tools: toSdkTools(this.config.goModelPolicy && this.config.goModelPolicy.capabilities?.tools?.supported !== true ? [] : request.tools),
+          tools: toSdkTools(this.config.goModelPolicy && this.config.goModelPolicy.capabilities?.tools?.supported !== true ? [] : request.tools, this.config.transport),
           // One SDK step per ModelPort call; the multi-turn loop lives in AgentLoop.
           stopWhen: stepCountIs(1),
           // Retries are this adapter's responsibility (Phase 1); none in Phase 0.

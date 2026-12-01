@@ -265,6 +265,14 @@ describe("AiSdkModelPort over a real @ai-sdk/openai Responses SSE stream (W3)", 
     expect(finish).toMatchObject({ type: "finish", finishReason: "tool_calls" });
   });
 
+  it("sends function tools with strict: false so optional parameters stay optional", async () => {
+    responseChunks = [created(), completed({ input: 8, output: 1 })];
+    await collect(portFor().streamText({ messages: [{ role: "user", content: "read /a.txt" }], tools: [READ_TOOL] }));
+    const tools = captured?.body.tools as Array<Record<string, unknown>> | undefined;
+    expect(tools).toHaveLength(1);
+    expect(tools![0]).toMatchObject({ type: "function", name: "Read", strict: false });
+  });
+
   it("surfaces a genuine terminal failure (response.failed after some text already streamed) as an error event, not a silent success", async () => {
     responseChunks = [
       created(),

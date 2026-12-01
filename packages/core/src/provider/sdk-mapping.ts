@@ -118,13 +118,19 @@ export function toSdkMessages(
  * JSON Schema, no `execute` attached — the SDK can only propose calls;
  * execution stays in the dispatch pipeline.
  */
-export function toSdkTools(declarations: readonly ToolDeclaration[]): ToolSet {
+export function toSdkTools(declarations: readonly ToolDeclaration[], transport?: ProviderTransport): ToolSet {
   const toolSet: ToolSet = {};
+  // The Responses API treats a function tool without `strict` as strict: every
+  // property becomes required, so GPT models invent values for optional
+  // parameters. Tool schemas use plain optional fields, which strict mode
+  // cannot express, so the tools opt out explicitly.
+  const strict = transport === "openai-responses" ? { strict: false } : {};
   for (const declaration of declarations) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     toolSet[declaration.name] = tool<any, never, any>({
       description: declaration.description,
       inputSchema: jsonSchema(declaration.inputJsonSchema),
+      ...strict,
     });
   }
   return toolSet;
