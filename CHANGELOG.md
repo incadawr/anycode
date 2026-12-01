@@ -7,6 +7,14 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.116] - 2026-12-01
+
+### Fixed
+
+- On the OpenAI Responses transport, GPT models no longer fill every optional tool parameter with placeholder values, so Agent calls in Orchestrate mode no longer fail with "continue_session cannot be combined with provider".
+
+Thanks to @ecadawr for the report and diagnosis (#112).
+
 ## [0.0.115] - 2026-11-30
 
 ### Added
