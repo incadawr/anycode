@@ -56,7 +56,7 @@ import type {
   PermissionRequest,
   ToolMetadata,
 } from "@anycode/core";
-import type { HostToUiMessage, WireToolMeta } from "../shared/protocol.js";
+import type { HostToUiMessage, WireExpiredApproval, WireToolMeta } from "../shared/protocol.js";
 
 export function workspaceWriteInside(request: PermissionRequest): boolean | undefined {
   const facts = request.workspace;
@@ -211,6 +211,96 @@ export interface PermissionRuleMatcher {
   matchesRequest?(request: PermissionRequest): boolean;
 }
 
+/** A one-time approval of an identical call; see `approveExpiredOnce`. */
+interface OnceGrant {
+  toolName: string;
+  inputKey: string;
+  /** The user message whose turn arms it. */
+  prompt: string;
+  cwd: string | undefined;
+  resolvedPath: string | undefined;
+  inside: boolean | undefined;
+  armed: boolean;
+}
+
+/**
+ * The ask that armed the latch, kept so the UI can name it and offer its retry. What "the identical call" means for the retry is
+ * fixed here, when the ask expires, from what the user was shown: not from a live object that may change before they decide.
+ */
+interface ExpiredAsk {
+  requestId: string;
+  request: PermissionRequest;
+  expiredAt: number;
+  inputKey: string | null;
+  cwd: string | undefined;
+  resolvedPath: string | undefined;
+  inside: boolean | undefined;
+  /** Whether the user can approve its retry once: not for a tool that always needs a fresh approval, an input that cannot be keyed, or one the window could only show in part. */
+  canApproveOnce: boolean;
+}
+
+/**
+ * Top-level input fields that are only a human label for the tool that has them: a retry may word them differently without
+ * changing what runs. Every other field, and every other tool's `description`, is content and stays in the key.
+ */
+const LABEL_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  Bash: ["description"],
+  Agent: ["description"],
+  Task: ["description"],
+  CodexExec: ["description"],
+};
+
+/**
+ * The same value for the same content whatever the key order: what "the identical call" means for a retry approval. Null for an
+ * input that cannot be keyed (circular, BigInt): such a call gets no one-time approval.
+ */
+function stableInputKey(toolName: string, value: unknown): string | null {
+  try {
+    const sortKeys = (inner: unknown): unknown =>
+      inner !== null && typeof inner === "object" && !Array.isArray(inner)
+        ? Object.fromEntries(Object.entries(inner as Record<string, unknown>).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)))
+        : inner;
+    const labels = LABEL_FIELDS[toolName] ?? [];
+    const top = value !== null && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value as Record<string, unknown>).filter(([key]) => !labels.includes(key)))
+      : value;
+    return JSON.stringify(top, (_key, inner: unknown) => sortKeys(inner)) ?? "undefined";
+  } catch {
+    return null;
+  }
+}
+
+/** A top-level string field above this is cut for the wire (a nested one is not): the window shows the start, and the host keeps the real call. */
+const WIRE_STRING_MAX = 20_000;
+
+/** The input as the window can show it, and whether it had to be cut. A cut input cannot be approved from the window: the user would approve what they did not see. */
+function clipForWire(input: unknown): { input: unknown; clipped: boolean } {
+  if (input === null || typeof input !== "object" || Array.isArray(input)) return { input, clipped: false };
+  let clipped = false;
+  const shown = Object.fromEntries(Object.entries(input as Record<string, unknown>).map(([key, value]) => {
+    if (typeof value !== "string" || value.length <= WIRE_STRING_MAX) return [key, value];
+    clipped = true;
+    return [key, `${value.slice(0, WIRE_STRING_MAX)}\n… (${value.length - WIRE_STRING_MAX} more characters)`];
+  }));
+  return { input: shown, clipped };
+}
+
+function toWireExpired(expired: ExpiredAsk): WireExpiredApproval {
+  const { request } = expired;
+  return {
+    requestId: expired.requestId,
+    ...(request.toolCallId !== undefined ? { toolCallId: request.toolCallId } : {}),
+    toolName: request.toolName,
+    input: clipForWire(request.input).input,
+    mode: request.mode,
+    metadata: toWireToolMeta(request.metadata),
+    ...(request.orchestrate !== undefined ? { orchestrate: request.orchestrate } : {}),
+    workspaceWriteInside: workspaceWriteInside(request),
+    expiredAt: expired.expiredAt,
+    canApproveOnce: expired.canApproveOnce,
+  };
+}
+
 interface PendingAsk {
   resolve: (decision: PermissionDecision) => void;
   request: PermissionRequest;
@@ -270,6 +360,13 @@ export class IpcPermissionBroker implements PermissionBroker {
    * one, never an ask into an allow.
    */
   private unattended = false;
+  /** The ask that expired unanswered and armed the latch (later ones count as denied); the UI names it and offers its retry. */
+  private expired: ExpiredAsk | null = null;
+  /** Asks denied without asking since the latch armed. */
+  private deniedWhileUnattended = 0;
+  private deniedCountTimer: ReturnType<typeof setTimeout> | undefined;
+  /** One-time approvals of an identical call. Each is armed by the turn that starts with the prompt it was given for, and ends with that turn. */
+  private readonly onceGrants: OnceGrant[] = [];
 
   /**
    * bounded record of recently settled asks, so an answer that
@@ -304,7 +401,12 @@ export class IpcPermissionBroker implements PermissionBroker {
     if (this.ruleAllows(request)) {
       return Promise.resolve({ behavior: "allow" });
     }
+    if (this.consumeOnceGrant(request)) {
+      return Promise.resolve({ behavior: "allow" });
+    }
     if (this.unattended) {
+      this.deniedWhileUnattended += 1;
+      this.scheduleDeniedCount();
       return Promise.resolve({
         behavior: "deny",
         reason: unattendedDenyReason(request.toolName),
@@ -430,6 +532,8 @@ export class IpcPermissionBroker implements PermissionBroker {
    * if any, without presenting a replacement.
    */
   denyAll(reason: string, origin: SettleOrigin): void {
+    // A turn cancel, a closed port or a shutdown ends the retry approvals too: nothing is left to retry.
+    this.onceGrants.length = 0;
     const queued = this.queue.splice(0, this.queue.length);
     for (const requestId of queued) {
       const entry = this.pending.get(requestId);
@@ -455,11 +559,83 @@ export class IpcPermissionBroker implements PermissionBroker {
   noteHumanPresent(): void {
     if (this.unattended) {
       this.unattended = false;
+      this.expired = null;
+      this.deniedWhileUnattended = 0;
       this.emitApprovalState();
     }
   }
 
-  approvalState(): Extract<HostToUiMessage, { type: "approval_state" }> {
+  /**
+   * The user approved the expired ask `requestId` again: the identical call (same tool, same input, same directory and resolved
+   * path) is allowed once, without asking, in the turn that starts with the user message `prompt`, until that turn ends. Until then
+   * the approval is inert: no other turn can use it. A changed call asks as usual. Ends the unattended latch. False (nothing
+   * granted, latch untouched) for another request id or a tool that needs a fresh approval every time.
+   */
+  approveExpiredOnce(requestId: string, prompt: string): boolean {
+    const expired = this.expired;
+    if (expired === null || expired.requestId !== requestId || !expired.canApproveOnce || expired.inputKey === null || prompt === "") return false;
+    this.onceGrants.push({
+      toolName: expired.request.toolName, inputKey: expired.inputKey, prompt,
+      cwd: expired.cwd, resolvedPath: expired.resolvedPath, inside: expired.inside, armed: false,
+    });
+    this.noteHumanPresent();
+    return true;
+  }
+
+  /**
+   * The count of asks denied while unattended reaches the UI at most once a second, without the expired ask: a model that keeps
+   * retrying would otherwise put one `approval_state` (which carries that ask's input) per denied ask into the replay buffer.
+   */
+  private scheduleDeniedCount(): void {
+    if (this.deniedCountTimer !== undefined) return;
+    this.deniedCountTimer = setTimeout(() => {
+      this.deniedCountTimer = undefined;
+      if (this.unattended) this.emit(this.approvalState({ countOnly: true }));
+    }, 1000);
+    this.deniedCountTimer.unref?.();
+  }
+
+  /**
+   * A user turn begins with `userText`: the one-time approvals given for exactly that prompt are armed by it. Turns without a
+   * user prompt (a native Claude turn, a continuation) arm nothing.
+   */
+  beginTurn(userText?: string): void {
+    if (userText === undefined) return;
+    for (const grant of this.onceGrants) if (grant.prompt === userText) grant.armed = true;
+  }
+
+  /** A turn ended: the one-time approvals it had armed end with it, used or not. */
+  endTurn(): void {
+    for (let i = this.onceGrants.length - 1; i >= 0; i -= 1) {
+      if (this.onceGrants[i]!.armed) this.onceGrants.splice(i, 1);
+    }
+  }
+
+  /**
+   * The first ask of the retry turn decides: the identical call uses the armed approval up; any other ask means the agent did
+   * something else first, so the armed approvals end and the ask is put to the user as usual. The turn is the model's, and what
+   * the call does can change under it.
+   */
+  private consumeOnceGrant(request: PermissionRequest): boolean {
+    if (!this.onceGrants.some((grant) => grant.armed)) return false;
+    const key = request.metadata.mandatoryApproval ? null : stableInputKey(request.toolName, request.input);
+    // A write that was inside the workspace when approved must still be, and the directory and the resolved path must be
+    // the ones the user was shown: the same text can name another place after a worktree change or a retargeted symlink.
+    const inside = workspaceWriteInside(request);
+    const resolvedPath = request.workspace?.resolvedPath;
+    const index = key === null ? -1 : this.onceGrants.findIndex((grant) =>
+      grant.armed && grant.toolName === request.toolName && grant.inputKey === key
+      && (grant.inside !== true || inside === true)
+      && grant.cwd === request.cwd && grant.resolvedPath === resolvedPath);
+    if (index >= 0) {
+      this.onceGrants.splice(index, 1);
+      return true;
+    }
+    this.endTurn();
+    return false;
+  }
+
+  approvalState(options: { countOnly?: boolean } = {}): Extract<HostToUiMessage, { type: "approval_state" }> {
     const shown = this.pendingShownRequest();
     const entry = this.current === null ? undefined : this.pending.get(this.current);
     const pending = shown && entry
@@ -476,7 +652,14 @@ export class IpcPermissionBroker implements PermissionBroker {
             ? { deadline: entry.presentedAt + entry.presentedTimeoutMs } : {}),
         }
       : null;
-    return { type: "approval_state", unattended: this.unattended, pending };
+    const expired = this.unattended ? this.expired : null;
+    return {
+      type: "approval_state",
+      unattended: this.unattended,
+      pending,
+      ...(expired === null || options.countOnly === true ? {} : { expired: toWireExpired(expired) }),
+      ...(this.unattended && this.deniedWhileUnattended > 0 ? { deniedWhileUnattended: this.deniedWhileUnattended } : {}),
+    };
   }
 
   private emitApprovalState(): void {
@@ -582,6 +765,20 @@ export class IpcPermissionBroker implements PermissionBroker {
     entry.presentedAt = Date.now();
     entry.presentedTimeoutMs = remainingMs;
     entry.timer = setTimeout(() => {
+      // The ask that armed the latch is the one the banner names; asks that expire after it were denied while unattended.
+      // A new expiry ends every one-time approval: nobody was there for this one either.
+      this.onceGrants.length = 0;
+      if (this.unattended && this.expired !== null) this.deniedWhileUnattended += 1;
+      else {
+        const { request } = entry;
+        const inputKey = stableInputKey(request.toolName, request.input);
+        this.expired = {
+          requestId, request, expiredAt: Date.now(), inputKey,
+          cwd: request.cwd, resolvedPath: request.workspace?.resolvedPath, inside: workspaceWriteInside(request),
+          canApproveOnce: request.metadata.mandatoryApproval !== true && inputKey !== null && !clipForWire(request.input).clipped,
+        };
+        this.deniedWhileUnattended = 0;
+      }
       this.unattended = true;
       this.emitApprovalState();
       this.settle(requestId, { behavior: "deny", reason: unansweredDenyReason(entry.request.toolName, timeoutMs) }, "timeout");

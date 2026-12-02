@@ -136,6 +136,7 @@ import type {
   WireEnvStatus,
   WireGitStatus,
   WireHistoryItem,
+  WireExpiredApproval,
   WireToolMeta,
   WireUsageAuditStep,
   WireUsageAuditTotals,
@@ -777,6 +778,8 @@ export type NoticeKind =
   | "engine_notice"
   | "worktree_notice"
   | "retry_blocked"
+  /** The user chose "Resume approvals" after an approval request expired: approvals are back, nothing was retried. */
+  | "approvals_resumed"
   /**
    * cut-2 §D6: `tab-rebind` refused the provider switch the user just
    * picked (`busy`, `connection_missing`, `not_ready`, …). The pick is NOT
@@ -1458,6 +1461,12 @@ export interface DesktopState {
   todoReminderState: { count: number; threshold: number } | null;
   permission: PermissionUiRequest | null;
   unattended: boolean;
+  /** While `unattended`: the ask that expired unanswered, as the host reports it (what the banner names and offers to retry). */
+  expiredApproval: WireExpiredApproval | null;
+  /** While `unattended`: asks denied without asking since the latch armed. */
+  deniedWhileUnattended: number;
+  /** The host's answer to the last `approval_retry`: whether that expired request was approved once. */
+  approvalRetry: { requestId: string; approved: boolean } | null;
   /**
    * S1: toolCallIds of live Agent tool_call blocks whose child is
    * currently blocked on a permission ask (mirrors `SubagentSubStatus.waiting`
@@ -1931,6 +1940,12 @@ interface SessionSlice {
   todoReminderState: { count: number; threshold: number } | null;
   permission: PermissionUiRequest | null;
   unattended: boolean;
+  /** While `unattended`: the ask that expired unanswered, as the host reports it (what the banner names and offers to retry). */
+  expiredApproval: WireExpiredApproval | null;
+  /** While `unattended`: asks denied without asking since the latch armed. */
+  deniedWhileUnattended: number;
+  /** The host's answer to the last `approval_retry`: whether that expired request was approved once. */
+  approvalRetry: { requestId: string; approved: boolean } | null;
   /** S1: see `DesktopState.waitingSubagents`'s own doc comment. */
   waitingSubagents: ReadonlySet<string>;
   /** Only starts observed on this host connection count. History alone never proves liveness. */
@@ -2032,6 +2047,9 @@ function initialSessionSlice(): SessionSlice {
     todoReminderState: null,
     permission: null,
     unattended: false,
+    expiredApproval: null,
+    deniedWhileUnattended: 0,
+    approvalRetry: null,
     waitingSubagents: new Set<string>(),
     liveSubagents: new Set<string>(),
     liveClaudeAgents: new Map(),
@@ -6002,7 +6020,14 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             return;
           }
           case "approval_state":
-            set({ permission: message.pending, unattended: message.unattended });
+            // A count-only update (no `expired`) keeps the ask it was reporting on while the latch stays armed.
+            set((state) => ({
+              permission: message.pending,
+              unattended: message.unattended,
+              expiredApproval: message.unattended ? (message.expired ?? state.expiredApproval) : null,
+              deniedWhileUnattended: message.deniedWhileUnattended ?? 0,
+              ...(message.retry !== undefined ? { approvalRetry: message.retry } : {}),
+            }));
             return;
           case "permission_request":
             set({

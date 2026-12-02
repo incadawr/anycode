@@ -1793,6 +1793,7 @@ export class Session {
     if (!this.ownsRuntime(next.engine) || !next.engine.recordNativeTurn) { next.stream.cancel(); this.drainClaudeNativeTurns(); return; }
     this.busy = true;
     const promise = this.runTurn(randomUUID(), undefined, undefined, false, undefined, undefined, next.stream).finally(() => {
+      this.broker.endTurn();
       this.busy = false;
       this.abort = null;
       this.turnId = null;
@@ -3646,6 +3647,13 @@ export class Session {
         this.broker.noteHumanPresent();
         this.outbound.sendDirect(this.broker.approvalState());
         break;
+      case "approval_retry": {
+        // The user approved the expired ask again: the identical call goes through once, until the retry's turn ends. Another
+        // request id (a stale banner) grants nothing and leaves the latch as it was. The reply says which happened.
+        const approved = this.broker.approveExpiredOnce(message.requestId, message.prompt);
+        this.outbound.sendDirect({ ...this.broker.approvalState(), retry: { requestId: message.requestId, approved } });
+        break;
+      }
       case "permission_response":
         if (!this.engine.capabilities.supportsInteractiveApprovals) {
           break;
@@ -5592,8 +5600,13 @@ export class Session {
     }
     if (this.peerTurnObserver && this.agentDeliveries.has(requestId)) this.messageTurns.set(requestId, { hostTurnId: turnId });
     this.busy = true;
+    // A one-time approval given for a retry is armed by the turn that starts with the prompt it was given for.
+    // A message that is not from the user (an agent's, a child's) never arms one.
+    if (origin !== "system") this.broker.beginTurn(text);
     const turn: Promise<void> = this.runTurn(requestId, turnInput, attachments, carriesWorktreeExitNotice, origin, pendingTurnIdHolder).finally(
       async () => {
+        // A one-time approval given for a retry ends with the turn it was given for.
+        this.broker.endTurn();
         // clear the pending prompt at this turn's terminal via the
         // REAL exact-owner guard (`clearPendingPromptIfOwner` — extracted
         // verbatim from this teardown, behavior-identical, so the guard is
@@ -6890,6 +6903,7 @@ export class Session {
     } finally {
       // idle-boundary apply, same contract as the turn teardown
       // (a resumed segment is a turn like any other).
+      this.broker.endTurn();
       this.applyPendingModelSelection();
       this.clearActivityTelemetry();
       this.busy = false;
