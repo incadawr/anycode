@@ -7,6 +7,14 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.117] - 2026-12-02
+
+### Fixed
+
+- A Claude background agent that starts its own background command and ends its turn keeps a row in the Running stack, marked "waiting on its command", until it wakes up again. Before, only the command was listed while the badge still counted the agent.
+
+Thanks to @gaou-piou for the report and the proposed fix (#113).
+
 ## [0.0.116] - 2026-12-01
 
 ### Fixed
