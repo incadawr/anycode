@@ -10009,6 +10009,27 @@ it("tracks detached Claude task updates while ignoring unrelated stale turns", (
   expect(store.getState().claudeBackgroundTasks).toMatchObject([{ taskId: "task", status: "completed", summary: "done" }]);
 });
 
+it("keeps the expired ask through count-only approval_state updates, and drops it once approvals are back", () => {
+  const store = createDesktopStore();
+  const expired = { requestId: "r1", toolName: "Write", input: { file_path: "/w/a" }, mode: "build" as const, metadata: {} as never, expiredAt: 1, canApproveOnce: true };
+  const send = (message: object) => store.getState().applyHostMessage(message as never);
+  send({ type: "approval_state", unattended: true, pending: null, expired });
+  send({ type: "approval_state", unattended: true, pending: null, deniedWhileUnattended: 3 });
+  expect(store.getState().expiredApproval?.requestId).toBe("r1");
+  expect(store.getState().deniedWhileUnattended).toBe(3);
+  send({ type: "approval_state", unattended: false, pending: null });
+  expect(store.getState().expiredApproval).toBeNull();
+  expect(store.getState().deniedWhileUnattended).toBe(0);
+});
+
+it("keeps the last answer to approval_retry across later approval_state updates", () => {
+  const store = createDesktopStore();
+  const send = (message: object) => store.getState().applyHostMessage(message as never);
+  send({ type: "approval_state", unattended: false, pending: null, retry: { requestId: "r1", approved: true } });
+  send({ type: "approval_state", unattended: false, pending: null });
+  expect(store.getState().approvalRetry).toEqual({ requestId: "r1", approved: true });
+});
+
 it("a detached engine_background_agents event sets engineBackgroundAgents with no active turn", () => {
   const store = createDesktopStore();
   expect(store.getState().engineBackgroundAgents).toEqual({ count: 0, abandoned: false });

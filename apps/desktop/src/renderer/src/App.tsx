@@ -48,6 +48,7 @@ import { WindowControls } from "./components/WindowControls.js";
 import { SessionHeader } from "./components/SessionHeader.js";
 import { MessageList } from "./components/MessageList.js";
 import { ClaudeTurnPreview } from "./components/ClaudeTurnPreview.js";
+import { ApprovalExpiredBanner } from "./components/ApprovalExpiredBanner.js";
 import { HostBanner } from "./components/HostBanner.js";
 import { Composer, shouldEnqueue } from "./components/Composer.js";
 import type { UiToHostMessage } from "../../shared/protocol.js";
@@ -487,7 +488,7 @@ export function SessionSurface({ tabId, onToast, suppressPermissionModal = false
   return (
     <>
       <div className="session-conversation">
-        <ApprovalStatus />
+        <ApprovalExpiredBanner legacy={suppressPermissionModal} />
         <HostBanner connection={connection} lastFatal={lastFatal} workspaceMissing={workspaceMissing} hostFailure={hostFailure} />
 
         <MessageList
@@ -953,7 +954,7 @@ export function ActiveTabBody({ tabId, sidebarCollapsed, onToggleSidebar, onToas
     if (childRelation !== undefined && childRelation.live) {
       return (
         <>
-          <ApprovalStatus />
+          <ApprovalExpiredBanner />
           <ConnectedPermissionModal />
           <ChildSessionPane
             permissionForwarder={permissionForwarder}
@@ -969,7 +970,7 @@ export function ActiveTabBody({ tabId, sidebarCollapsed, onToggleSidebar, onToas
     }
     return (
       <>
-        <ApprovalStatus />
+        <ApprovalExpiredBanner />
         <ConnectedPermissionModal />
         <ChildHistoryPane
           permissionForwarder={permissionForwarder}
@@ -1978,9 +1979,3 @@ function AppContent({ settingsOpen, setSettingsOpen }: { settingsOpen: boolean; 
   );
 }
 
-function ApprovalStatus() {
-  const unattended = useTabStore((state) => state.unattended);
-  const send = useTabSend();
-  if (!unattended) return null;
-  return <div className="banner banner-info approval-status" role="status">An unanswered request expired. New approval requests are being denied automatically. <button type="button" onClick={() => send({ type: "approval_recover" })}>Ask me again</button></div>;
-}

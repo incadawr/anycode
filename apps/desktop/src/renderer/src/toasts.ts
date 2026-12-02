@@ -81,6 +81,7 @@ const TOAST_TONES: Readonly<Record<ToastKind, ToastTone>> = {
   engine_notice: "warning",
   worktree_notice: "warning",
   retry_blocked: "danger",
+  approvals_resumed: "neutral",
   // cut-2 §D6: the provider switch the user picked was refused, so
   // the session still runs where it did — a refusal, same tint family as
   // retry_blocked/mode_change_rejected.

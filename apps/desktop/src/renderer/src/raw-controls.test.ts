@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 
 // Measured by rawControlLines on the UI track when the component kit landed.
 const BASELINE: Record<string, number> = {
-  "App.tsx": 9,
+  "App.tsx": 8,
   "components/AccentPicker.tsx": 1,
   "components/BackgroundAgents.tsx": 2,
   "components/BackgroundTasksPanel.tsx": 3,

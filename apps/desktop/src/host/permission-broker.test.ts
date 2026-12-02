@@ -1243,3 +1243,339 @@ it("applies the same resolved write mask as the core engine", async () => {
     expect((await result).behavior).toBe(allowed ? "allow" : "deny");
   }
 });
+
+describe("expired ask: what the UI is told, and the retry approval", () => {
+  const PROMPT = "retry prompt";
+  async function expire(broker: IpcPermissionBroker, req: PermissionRequest = request): Promise<void> {
+    const ask = broker.requestPermission(req);
+    await vi.advanceTimersByTimeAsync(120_000);
+    await expect(ask).resolves.toMatchObject({ behavior: "deny" });
+  }
+  const lastState = (emitted: HostToUiMessage[]) => [...emitted].reverse().find((m) => m.type === "approval_state") as Extract<HostToUiMessage, { type: "approval_state" }>;
+  const askedCount = (emitted: HostToUiMessage[]) => emitted.filter((m) => m.type === "permission_request").length;
+  /** Approves the expired ask and starts the retry turn with the prompt it was given for. */
+  const approveAndStart = (broker: IpcPermissionBroker): void => {
+    expect(broker.approveExpiredOnce(broker.approvalState().expired!.requestId, PROMPT)).toBe(true);
+    broker.beginTurn(PROMPT);
+  };
+  const declineAsk = async (broker: IpcPermissionBroker, emitted: HostToUiMessage[], ask: Promise<unknown>) => {
+    broker.handleResponse(requestId(emitted.slice(-1)), "deny");
+    await ask;
+  };
+
+  it("keeps the request that expired and reports it with the latch", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const { broker, emitted } = makeBroker(120_000);
+    await expire(broker, { ...request, toolCallId: "call-1" });
+    const state = broker.approvalState();
+    expect(state.unattended).toBe(true);
+    expect(state.expired).toMatchObject({
+      toolName: "Write", toolCallId: "call-1", input: request.input, mode: "build", canApproveOnce: true, expiredAt: 1_120_000,
+    });
+    expect(state.expired?.requestId).toEqual(expect.any(String));
+    expect(lastState(emitted).expired?.toolName).toBe("Write");
+  });
+
+  it("counts the asks denied while unattended without the expired ask, and drops all of it once a human is back", async () => {
+    vi.useFakeTimers();
+    const { broker, emitted } = makeBroker(120_000);
+    await expire(broker);
+    await broker.requestPermission(request);
+    await broker.requestPermission({ ...request, toolName: "Edit" });
+    expect(broker.approvalState().deniedWhileUnattended).toBe(2);
+    const states = () => emitted.filter((m) => m.type === "approval_state").length;
+    const sent = states();
+    for (let i = 0; i < 50; i += 1) await broker.requestPermission(request);
+    expect(states()).toBe(sent);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(states()).toBe(sent + 1);
+    // The count-only update does not carry the expired ask (its input) again.
+    expect(lastState(emitted)).toMatchObject({ unattended: true, deniedWhileUnattended: 52 });
+    expect(lastState(emitted).expired).toBeUndefined();
+    broker.noteHumanPresent();
+    const after = broker.approvalState();
+    expect(after.unattended).toBe(false);
+    expect(after.expired).toBeUndefined();
+    expect(after.deniedWhileUnattended).toBeUndefined();
+  });
+
+  it("cuts a huge string field for the wire, and then offers no one-time approval: the user would approve what they did not see", async () => {
+    vi.useFakeTimers();
+    const { broker } = makeBroker(120_000);
+    const huge = "x".repeat(100_000);
+    await expire(broker, { ...request, input: { file_path: "/workspace/a.txt", content: huge } });
+    const wire = broker.approvalState().expired!;
+    expect((wire.input as { content: string }).content.length).toBeLessThan(21_000);
+    expect((wire.input as { content: string }).content).toContain("more characters");
+    expect(wire.canApproveOnce).toBe(false);
+    expect(broker.approveExpiredOnce(wire.requestId, PROMPT)).toBe(false);
+    expect(broker.isUnattended).toBe(true);
+  });
+
+  it("offers it for a string field just under the cut", async () => {
+    vi.useFakeTimers();
+    const { broker } = makeBroker(120_000);
+    await expire(broker, { ...request, input: { file_path: "/workspace/a.txt", content: "x".repeat(20_000) } });
+    expect(broker.approvalState().expired!.canApproveOnce).toBe(true);
+  });
+
+  it("does not offer a one-time approval for a mandatory-approval tool", async () => {
+    vi.useFakeTimers();
+    const { broker } = makeBroker(120_000);
+    await expire(broker, { ...request, metadata: { ...request.metadata, mandatoryApproval: true } });
+    expect(broker.approvalState().expired?.canApproveOnce).toBe(false);
+    expect(broker.approveExpiredOnce(broker.approvalState().expired!.requestId, PROMPT)).toBe(false);
+    expect(broker.isUnattended).toBe(true);
+  });
+
+  it("allows the identical call once in the retry turn, without asking, and not a changed one", async () => {
+    vi.useFakeTimers();
+    const { broker, emitted } = makeBroker(120_000);
+    await expire(broker);
+    const id = broker.approvalState().expired!.requestId;
+    expect(broker.approveExpiredOnce("not-the-request", PROMPT)).toBe(false);
+    approveAndStart(broker);
+    expect(broker.isUnattended).toBe(false);
+    void id;
+    const presented = askedCount(emitted);
+    // Key order does not matter, the content does.
+    const same = await broker.requestPermission({ ...request, input: { content: "hi", file_path: "/workspace/a.txt" } });
+    expect(same).toEqual({ behavior: "allow" });
+    expect(askedCount(emitted)).toBe(presented);
+    // Used up: the same call asks again.
+    await declineAsk(broker, emitted, broker.requestPermission(request));
+    expect(askedCount(emitted)).toBe(presented + 1);
+  });
+
+  it("asks for a changed call even in the retry turn", async () => {
+    vi.useFakeTimers();
+    const { broker, emitted } = makeBroker(120_000);
+    await expire(broker);
+    approveAndStart(broker);
+    const presented = askedCount(emitted);
+    await declineAsk(broker, emitted, broker.requestPermission({ ...request, input: { file_path: "/workspace/a.txt", content: "different" } }));
+    expect(askedCount(emitted)).toBe(presented + 1);
+  });
+
+  it("is inert until the turn that starts with its prompt", async () => {
+    vi.useFakeTimers();
+    const { broker, emitted } = makeBroker(120_000);
+    broker.beginTurn("the running turn");
+    await expire(broker);
+    expect(broker.approveExpiredOnce(broker.approvalState().expired!.requestId, PROMPT)).toBe(true);
+    const presented = askedCount(emitted);
+    // The turn that was running retries the identical call by itself: it is asked, the approval is not spent.
+    await declineAsk(broker, emitted, broker.requestPermission(request));
+    broker.endTurn();
+    // A turn that is not a user prompt arms nothing.
+    broker.beginTurn(undefined);
+    await declineAsk(broker, emitted, broker.requestPermission(request));
+    broker.endTurn();
+    expect(askedCount(emitted)).toBe(presented + 2);
+    // The retry prompt starts its turn: now the identical call goes through.
+    broker.beginTurn(PROMPT);
+    await expect(broker.requestPermission(request)).resolves.toEqual({ behavior: "allow" });
+  });
+
+  it("cannot arm an approval after its deadline", async () => {
+    vi.useFakeTimers();
+    const { broker, emitted } = makeBroker(120_000);
+    await expire(broker);
+    expect(broker.approveExpiredOnce(broker.approvalState().expired!.requestId, PROMPT)).toBe(true);
+    await vi.advanceTimersByTimeAsync(PERMISSION_ASK_TIMEOUT_MS);
+    broker.beginTurn(PROMPT);
+    const presented = askedCount(emitted);
+    const ask = broker.requestPermission(request);
+    expect(askedCount(emitted)).toBe(presented + 1);
+    await declineAsk(broker, emitted, ask);
+  });
+
+  it("drops the unarmed approval when another user prompt starts a turn", async () => {
+    vi.useFakeTimers();
+    const { broker, emitted } = makeBroker(120_000);
+    await expire(broker);
+    expect(broker.approveExpiredOnce(broker.approvalState().expired!.requestId, PROMPT)).toBe(true);
+    broker.beginTurn("an unrelated prompt");
+    broker.endTurn();
+    broker.beginTurn(PROMPT);
+    const presented = askedCount(emitted);
+    const ask = broker.requestPermission(request);
+    expect(askedCount(emitted)).toBe(presented + 1);
+    await declineAsk(broker, emitted, ask);
+  });
+
+  it("ends the approval with the retry turn, used or not", async () => {
+    vi.useFakeTimers();
+    const { broker, emitted } = makeBroker(120_000);
+    await expire(broker);
+    approveAndStart(broker);
+    broker.endTurn();
+    const presented = askedCount(emitted);
+    await declineAsk(broker, emitted, broker.requestPermission(request));
+    expect(askedCount(emitted)).toBe(presented + 1);
+  });
+
+  it("drops every one-time approval when another ask expires", async () => {
+    vi.useFakeTimers();
+    const { broker, emitted } = makeBroker(120_000);
+    await expire(broker);
+    approveAndStart(broker);
+    // An ask the grant does not cover expires (nobody is there): the approval is gone.
+    const other = broker.requestPermission({ ...request, toolName: "Edit" });
+    await vi.advanceTimersByTimeAsync(120_000);
+    await other;
+    broker.noteHumanPresent();
+    const presented = askedCount(emitted);
+    await declineAsk(broker, emitted, broker.requestPermission(request));
+    expect(askedCount(emitted)).toBe(presented + 1);
+  });
+
+  it("names the first ask that expired when a queued one expires after it", async () => {
+    vi.useFakeTimers();
+    const { broker } = makeBroker(120_000);
+    const first = broker.requestPermission({ ...request, toolCallId: "first" });
+    const second = broker.requestPermission({ ...request, toolCallId: "second", input: { file_path: "/workspace/b.txt", content: "b" } });
+    await vi.advanceTimersByTimeAsync(120_000);
+    await first;
+    await vi.advanceTimersByTimeAsync(120_000);
+    await second;
+    const state = broker.approvalState();
+    expect(state.expired?.toolCallId).toBe("first");
+    expect(state.deniedWhileUnattended).toBe(1);
+  });
+
+  it("treats a retry that words a Bash description differently as the identical call", async () => {
+    vi.useFakeTimers();
+    const { broker } = makeBroker(120_000);
+    const bash: PermissionRequest = { ...request, toolName: "Bash", cwd: "/workspace", input: { command: "ls", description: "List files" } };
+    await expire(broker, bash);
+    approveAndStart(broker);
+    await expect(broker.requestPermission({ ...bash, input: { description: "Show the directory", command: "ls" } })).resolves.toEqual({ behavior: "allow" });
+  });
+
+  it("keeps a description that is content in the key: another text is another call", async () => {
+    vi.useFakeTimers();
+    const { broker, emitted } = makeBroker(120_000);
+    const issue: PermissionRequest = { ...request, toolName: "mcp__tracker__create_issue", input: { title: "a", description: "benign" } };
+    await expire(broker, issue);
+    approveAndStart(broker);
+    const presented = askedCount(emitted);
+    await declineAsk(broker, emitted, broker.requestPermission({ ...issue, input: { title: "a", description: "something else" } }));
+    expect(askedCount(emitted)).toBe(presented + 1);
+  });
+
+  it("lets the first ask of the retry turn decide: another ask first ends the approval", async () => {
+    vi.useFakeTimers();
+    const { broker, emitted } = makeBroker(120_000);
+    await expire(broker);
+    approveAndStart(broker);
+    const presented = askedCount(emitted);
+    await declineAsk(broker, emitted, broker.requestPermission({ ...request, toolName: "Edit", input: { file_path: "/workspace/b.txt" } }));
+    // The agent did something else first: the approved call is asked about too.
+    await declineAsk(broker, emitted, broker.requestPermission(request));
+    expect(askedCount(emitted)).toBe(presented + 2);
+  });
+
+  it("does not end the approval for a call that a rule already allows", async () => {
+    vi.useFakeTimers();
+    const rules = new SessionPermissionRules();
+    const emitted: HostToUiMessage[] = [];
+    const broker = new IpcPermissionBroker((message) => emitted.push(message), 120_000, rules);
+    rules.add({ toolName: "Read" });
+    await expire(broker);
+    approveAndStart(broker);
+    await expect(broker.requestPermission({ ...request, toolName: "Read", input: { file_path: "/workspace/a.txt" } })).resolves.toEqual({ behavior: "allow" });
+    await expect(broker.requestPermission(request)).resolves.toEqual({ behavior: "allow" });
+  });
+
+  it("keeps a Codex reason in the key: it can be a request to leave the sandbox", async () => {
+    vi.useFakeTimers();
+    const { broker, emitted } = makeBroker(120_000);
+    const exec: PermissionRequest = { ...request, toolName: "CodexExec", cwd: "/workspace", input: { command: "ls", reason: "list" } };
+    await expire(broker, exec);
+    approveAndStart(broker);
+    const presented = askedCount(emitted);
+    await declineAsk(broker, emitted, broker.requestPermission({ ...exec, input: { command: "ls", reason: "needs network, run outside the sandbox" } }));
+    expect(askedCount(emitted)).toBe(presented + 1);
+  });
+
+  it("allows a Codex call whose description is worded differently", async () => {
+    vi.useFakeTimers();
+    const { broker } = makeBroker(120_000);
+    const exec: PermissionRequest = { ...request, toolName: "CodexExec", cwd: "/workspace", input: { command: "ls", description: "list" } };
+    await expire(broker, exec);
+    approveAndStart(broker);
+    await expect(broker.requestPermission({ ...exec, input: { command: "ls", description: "show files" } })).resolves.toEqual({ behavior: "allow" });
+  });
+
+  it("does not apply to the same text in another directory", async () => {
+    vi.useFakeTimers();
+    const { broker, emitted } = makeBroker(120_000);
+    const at = (cwd: string, resolvedPath: string): PermissionRequest => ({
+      ...request, cwd, workspace: { root: "/workspace", resolvedPath } as unknown as PermissionRequest["workspace"],
+    });
+    await expire(broker, at("/workspace", "/workspace/link/a.txt"));
+    approveAndStart(broker);
+    const presented = askedCount(emitted);
+    await declineAsk(broker, emitted, broker.requestPermission(at("/elsewhere", "/workspace/link/a.txt")));
+    expect(askedCount(emitted)).toBe(presented + 1);
+  });
+
+  it.each([
+    ["permission mode", { mode: "edit" }],
+    ["orchestrate flag", { orchestrate: true }],
+  ] as const)("asks again when the retry changes the %s", async (_field, context) => {
+    vi.useFakeTimers();
+    const { broker, emitted } = makeBroker(120_000);
+    await expire(broker);
+    approveAndStart(broker);
+    const presented = askedCount(emitted);
+    const ask = broker.requestPermission({ ...request, ...context });
+    expect(askedCount(emitted)).toBe(presented + 1);
+    await declineAsk(broker, emitted, ask);
+  });
+
+  it("does not apply to the same text on another resolved path", async () => {
+    vi.useFakeTimers();
+    const { broker, emitted } = makeBroker(120_000);
+    const at = (resolvedPath: string): PermissionRequest => ({
+      ...request, cwd: "/workspace", workspace: { root: "/workspace", resolvedPath } as unknown as PermissionRequest["workspace"],
+    });
+    await expire(broker, at("/workspace/link/a.txt"));
+    approveAndStart(broker);
+    const presented = askedCount(emitted);
+    await declineAsk(broker, emitted, broker.requestPermission(at("/workspace/other/a.txt")));
+    expect(askedCount(emitted)).toBe(presented + 1);
+  });
+
+  it("allows the same text on the same directory and resolved path", async () => {
+    vi.useFakeTimers();
+    const { broker } = makeBroker(120_000);
+    const at: PermissionRequest = { ...request, cwd: "/workspace", workspace: { root: "/workspace", resolvedPath: "/workspace/a.txt" } as unknown as PermissionRequest["workspace"] };
+    await expire(broker, at);
+    approveAndStart(broker);
+    await expect(broker.requestPermission(at)).resolves.toEqual({ behavior: "allow" });
+  });
+
+  it("gives no one-time approval to an input that cannot be keyed", async () => {
+    vi.useFakeTimers();
+    const { broker } = makeBroker(120_000);
+    const circular: Record<string, unknown> = { file_path: "/workspace/a.txt" };
+    circular.self = circular;
+    await expire(broker, { ...request, input: circular });
+    expect(broker.approveExpiredOnce(broker.approvalState().expired!.requestId, PROMPT)).toBe(false);
+    expect(broker.isUnattended).toBe(true);
+  });
+
+  it("drops the one-time approvals with a turn cancel or a shutdown", async () => {
+    vi.useFakeTimers();
+    const { broker, emitted } = makeBroker(120_000);
+    await expire(broker);
+    approveAndStart(broker);
+    broker.denyAll("shutting down", "shutdown");
+    const presented = askedCount(emitted);
+    await declineAsk(broker, emitted, broker.requestPermission(request));
+    expect(askedCount(emitted)).toBe(presented + 1);
+  });
+});

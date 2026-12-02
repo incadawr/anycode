@@ -112,12 +112,15 @@ try {
   });
   await api(`/tabs/${rootTab.tabId}/prompt`, "POST", { text: "ROOT-WRITE" });
   await poll(() => evaluate("document.querySelector('.permission-modal-body')?.textContent.includes('Automatically denied in')"), 30000);
-  await poll(() => evaluate("document.querySelector('.approval-status')?.textContent.includes('denied automatically')"), 360000);
+  await poll(() => evaluate("document.querySelector('.approval-status')?.textContent.includes('expired unanswered')"), 360000);
+  // The banner names the request and offers the three ways back.
+  assert(await evaluate("document.querySelector('.approval-status')?.textContent.includes('Write')"));
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.approval-status button')].map((button) => button.textContent)"), ["Review again", "Retry, ask me first", "Resume approvals"]);
   await capture("root-expiry");
   assert(await evaluate("[...document.querySelectorAll('.tool-call-status-denied')].some(e => e.textContent.includes('Write'))"));
   assert(await evaluate("![...document.querySelectorAll('.tool-call-status-denied')].some(e => e.textContent.includes('Waiting for file snapshot'))"));
   await capture("denied-card");
-  await evaluate("document.querySelector('.approval-status button').click()");
+  await evaluate("[...document.querySelectorAll('.approval-status button')].find((button) => button.textContent === 'Resume approvals').click()");
   await poll(() => evaluate("!document.querySelector('.approval-status')"));
   await capture("root-recovery");
   console.log(`PASS: approval countdown, child handoff and expiry, recovery, and denied card. Evidence: ${profile}`);

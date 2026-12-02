@@ -451,9 +451,30 @@ export interface WireBackgroundChild {
   waitingForApproval?: boolean;
 }
 
+/** An ask that expired unanswered, as the UI needs it to name it, show it again and approve its retry once. */
+export interface WireExpiredApproval {
+  requestId: string;
+  toolCallId?: string;
+  toolName: string;
+  input: unknown;
+  mode: PermissionMode;
+  metadata: WireToolMeta;
+  orchestrate?: boolean;
+  workspaceWriteInside?: boolean;
+  /** Epoch ms when the ask expired. */
+  expiredAt: number;
+  /** False for a tool that always needs a fresh approval (a plan, for example): the retry can only be asked for again. */
+  canApproveOnce: boolean;
+}
+
 // ── renderer -> host ──
 export type UiToHostMessage =
   | { type: "approval_recover" }
+  /**
+   * Approve the expired ask `requestId` once, for the identical call, in the turn that starts with the user message `prompt`
+   * (until that turn ends); also ends the unattended latch. The host answers with `approval_state.retry`.
+   */
+  | { type: "approval_retry"; requestId: string; prompt: string }
   | { type: "approval_visibility"; requestId: string; visible: boolean }
   | { type: "ui_ready"; orchestrationProtocol?: 1 } // handshake; host replies host_ready + replay
   | {
@@ -927,6 +948,12 @@ export type HostToUiMessage =
       type: "approval_state";
       unattended: boolean;
       pending: { orchestrate?: boolean; requestId: string; toolCallId?: string; toolName: string; input: unknown; mode: PermissionMode; metadata: WireToolMeta; deadline?: number; workspaceWriteInside?: boolean } | null;
+      /** While `unattended`: the ask that expired unanswered and armed the latch. Gone once a human is back. Absent from count-only updates. */
+      expired?: WireExpiredApproval;
+      /** While `unattended`: how many asks were denied without asking since the latch armed. Absent while 0. */
+      deniedWhileUnattended?: number;
+      /** Only on the reply to `approval_retry`: whether that request was approved once (false for a stale or non-approvable one). */
+      retry?: { requestId: string; approved: boolean };
     }
   | {
       type: "permission_request";
@@ -1543,6 +1570,7 @@ export const uiToHostMessageSchema = z.discriminatedUnion("type", [
   exitWorktreeSchema,
   permissionResponseSchema,
   z.object({ type: z.literal("approval_recover") }).strict(),
+  z.object({ type: z.literal("approval_retry"), requestId: z.string().min(1).max(200), prompt: z.string().min(1).max(4000) }).strict(),
   z.object({ type: z.literal("approval_visibility"), requestId: z.string(), visible: z.boolean() }).strict(),
   setModeSchema,
   setReasoningEffortSchema,
