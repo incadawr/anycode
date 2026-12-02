@@ -5073,7 +5073,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             state.engineBackgroundAgents.count === event.count && state.engineBackgroundAgents.abandoned === event.abandoned && state.engineBackgroundAgents.settledAt === event.settledAt
               && sameWaitingAgents(state.engineBackgroundAgents.waiting, event.waiting)
               ? state
-              : { engineBackgroundAgents: { count: event.count, abandoned: event.abandoned, ...(event.settledAt === undefined ? {} : { settledAt: event.settledAt }), ...(event.waiting === undefined ? {} : { waiting: event.waiting }) } },
+              : { engineBackgroundAgents: { count: event.count, abandoned: event.abandoned, ...(event.settledAt === undefined ? {} : { settledAt: event.settledAt }), ...(event.waiting === undefined ? {} : { waiting: sameWaitingAgents(state.engineBackgroundAgents.waiting, event.waiting) ? state.engineBackgroundAgents.waiting! : event.waiting }) } },
           );
           return;
         case "claude_background_task":
@@ -6834,7 +6834,8 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
                 return {
                   claudeBackgroundTasks: current.claudeBackgroundTasks.map(orphan),
                   claudeTaskByToolCall: Object.fromEntries(Object.entries(current.claudeTaskByToolCall).map(([key, task]) => [key, orphan(task)])),
-                  engineBackgroundAgents: { ...current.engineBackgroundAgents, abandoned: true },
+                  // The CLI is gone with the tab's engine: its waiting agents went with it.
+                  engineBackgroundAgents: { count: current.engineBackgroundAgents.count, abandoned: true, ...(current.engineBackgroundAgents.settledAt === undefined ? {} : { settledAt: current.engineBackgroundAgents.settledAt }) },
                 };
               });
             }

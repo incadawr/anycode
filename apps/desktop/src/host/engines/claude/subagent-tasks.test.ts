@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent } from "@anycode/core";
 import { createDesktopStore } from "../../../renderer/src/store.js";
 import type { ClaudeStreamMessage } from "./protocol.js";
-import { BACKGROUND_AGENTS_ZERO_HOLD_MS, ClaudeSubagentTasks, isClaudeSubagentFrame } from "./subagent-tasks.js";
+import { BACKGROUND_AGENTS_ZERO_HOLD_MS, WAITING_AGENT_REMOVAL_HOLD_MS, ClaudeSubagentTasks, isClaudeSubagentFrame } from "./subagent-tasks.js";
 
 const FIXTURES_DIR = join(new URL(".", import.meta.url).pathname, "contract", "fixtures");
 
@@ -669,7 +669,8 @@ describe("ClaudeSubagentTasks — background agent count", () => {
     // The CLI restarts the agent ~15 ms after its command ends.
     vi.advanceTimersByTime(15);
     for (const frame of list.slice(restart)) tasks.onFrame(frame);
-    expect(updates.map((update) => update.count)).toEqual([1, 2, 1, 1, 1]);
+    // The waiting row is added at once and its removal is held.
+    expect(updates.map((update) => update.count)).toEqual([1, 2, 1, 1]);
     vi.advanceTimersByTime(BACKGROUND_AGENTS_ZERO_HOLD_MS);
     expect(updates).toEqual([
       { count: 1, abandoned: false },
@@ -677,8 +678,7 @@ describe("ClaudeSubagentTasks — background agent count", () => {
       { count: 1, abandoned: false },
       // The agent ended its run and waits on its own command: counted, and listed for the deck.
       { count: 1, abandoned: false, waiting: [{ toolCallId: expect.any(String), agentType: "general-purpose", description: "Run delayed echo command", startedAt: expect.any(Number) }] },
-      // It restarted: no longer waiting, still counted.
-      { count: 1, abandoned: false },
+      // It restarted and finished within the hold of its row: the 0 clears the list.
       { count: 0, abandoned: false, settledAt: expect.any(Number) },
     ]);
   });
@@ -697,10 +697,40 @@ describe("ClaudeSubagentTasks — background agent count", () => {
     // The command ends and the CLI restarts the agent: the row goes, the count stays.
     tasks.onFrame(system("task_notification", { task_id: "c", tool_use_id: "toolu_c", status: "completed" }));
     tasks.onFrame(system("task_started", { task_id: "a", tool_use_id: "toolu_a", task_type: "local_agent", is_backgrounded: true, description: "restarter" }));
+    // The row is held, so the restart's start event can reach the deck first.
+    expect(updates.at(-1)).toEqual({ count: 1, abandoned: false, waiting: [waiting] });
+    vi.advanceTimersByTime(WAITING_AGENT_REMOVAL_HOLD_MS - 1);
+    expect(updates.at(-1)).toEqual({ count: 1, abandoned: false, waiting: [waiting] });
+    vi.advanceTimersByTime(1);
     expect(updates.at(-1)).toEqual({ count: 1, abandoned: false });
     tasks.onFrame(system("task_notification", { task_id: "a", tool_use_id: "toolu_a", status: "completed" }));
     vi.runAllTimers();
     expect(updates.at(-1)).toEqual({ count: 0, abandoned: false, settledAt: expect.any(Number) });
+  });
+
+  it("publishes a waiting row before the card's end reaches the deck", () => {
+    const log: string[] = [];
+    const tasks = new ClaudeSubagentTasks((event) => log.push(event.type), (update) => log.push(update.waiting ? "waiting" : `count ${update.count}`));
+    const detached = { detached: true };
+    tasks.onFrame(system("task_started", { task_id: "a", tool_use_id: "toolu_a", task_type: "local_agent", is_backgrounded: true, description: "restarter" }), detached);
+    tasks.onFrame(system("task_started", { task_id: "c", tool_use_id: "toolu_c", task_type: "local_bash", is_backgrounded: true, parent_task_id: "a" }), detached);
+    log.length = 0;
+    tasks.onFrame(system("task_notification", { task_id: "a", tool_use_id: "toolu_a", status: "completed" }), detached);
+    expect(log).toEqual(["waiting", "subagent_end"]);
+  });
+
+  it("drops the row of an agent whose command ended without a restart, after the hold", () => {
+    const { tasks, updates } = tracker();
+    tasks.onFrame(system("task_started", { task_id: "a", tool_use_id: "toolu_a", task_type: "local_agent", is_backgrounded: true, description: "restarter" }));
+    tasks.onFrame(system("task_started", { task_id: "c", tool_use_id: "toolu_c", task_type: "local_bash", is_backgrounded: true, parent_task_id: "a" }));
+    tasks.onFrame(system("task_started", { task_id: "b", tool_use_id: "toolu_b", task_type: "local_agent", is_backgrounded: true, description: "other" }));
+    tasks.onFrame(system("task_notification", { task_id: "a", tool_use_id: "toolu_a", status: "completed" }));
+    expect(updates.at(-1)).toMatchObject({ count: 2, waiting: [{ description: "restarter" }] });
+    tasks.onFrame(system("task_notification", { task_id: "c", tool_use_id: "toolu_c", status: "killed" }));
+    // The count drops with the agent, and the row is held for the hold.
+    expect(updates.at(-1)).toMatchObject({ count: 1, waiting: [{ description: "restarter" }] });
+    vi.advanceTimersByTime(WAITING_AGENT_REMOVAL_HOLD_MS);
+    expect(updates.at(-1)).toEqual({ count: 1, abandoned: false });
   });
 
   it("drops the waiting list with the abandon", () => {

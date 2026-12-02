@@ -10197,6 +10197,14 @@ describe("runningBackgroundTasks", () => {
       expect(store.getState().engineBackgroundAgents.abandoned).toBe(true);
     });
 
+    it("drops the agents waiting on their own command with the engine that ran them", () => {
+      const store = createDesktopStore();
+      sendTask(store, { taskId: "a", toolCallId: "ca", status: "running" });
+      store.setState({ engineBackgroundAgents: { count: 1, abandoned: false, waiting: [{ toolCallId: "agent", agentType: "agent", description: "restarter", startedAt: 1 }] } } as never);
+      store.getState().applyHostMessage({ type: "engine_switched", requestId: "sw", engine: "core", previousEngine: "claude" });
+      expect(store.getState().engineBackgroundAgents).toEqual({ count: 1, abandoned: true });
+    });
+
     it("does not touch anything when switching to Claude, or when nothing was running", () => {
       const store = createDesktopStore();
       sendTask(store, { taskId: "a", toolCallId: "ca", status: "running" });

@@ -29,6 +29,9 @@ import { summarizeChildToolCall, type AgentEvent } from "@anycode/core";
 import { EMPTY_AGENT_CENSUS, hasLiveBackgroundLineage, reduceAgentCensus, retireOwnerForeground, workingBackgroundAgents, type AgentCensus } from "./agent-census.js";
 import type { ClaudeStreamMessage } from "./protocol.js";
 
+/** How long an agent that stopped waiting on its command keeps its row: its restart's start event may still be on its way to the deck. */
+export const WAITING_AGENT_REMOVAL_HOLD_MS = 250;
+
 /** How long a drop of the background agent count to 0 waits before it is reported; a rise meanwhile cancels it. */
 export const BACKGROUND_AGENTS_ZERO_HOLD_MS = 250;
 
@@ -135,6 +138,9 @@ export class ClaudeSubagentTasks {
   private publishedCount = 0;
   /** The waiting agents last reported to `onBackgroundAgents`. */
   private publishedWaiting: readonly WaitingAgent[] = [];
+  /** The census's waiting agents after the last frame; the held removal reports what is left of them. */
+  private waitingIds: readonly string[] = [];
+  private waitingRemoval: ReturnType<typeof setTimeout> | undefined;
   /** A pending report of 0, started when the count dropped to it. */
   private zeroHold: ReturnType<typeof setTimeout> | undefined;
   /** When the count dropped to the 0 that is held; reported with it, since the report itself is late. */
@@ -194,7 +200,11 @@ export class ClaudeSubagentTasks {
     const changed = next !== this.census;
     if (changed) {
       this.census = next;
-      this.countChanged(workingBackgroundAgents(next));
+      const agents = workingBackgroundAgents(next);
+      this.countChanged(agents);
+      // Rows to add go out before the card events (an agent that ended its run keeps a row across its card's end);
+      // rows to drop are held, whichever way the card events reach the deck.
+      this.publishWaiting(agents.waiting);
     }
     const { task, events } = this.translate(frame, options.detached === true);
     if (task?.detached === true) {
@@ -205,8 +215,6 @@ export class ClaudeSubagentTasks {
     if (frame.type === "system" && frame.subtype === "background_tasks_changed" && Array.isArray(frame.tasks)) {
       this.settleOmittedCards(events);
     }
-    // After the card events: a restarted agent's revived start reaches the deck before its waiting row is dropped.
-    if (changed) this.publishWaiting(workingBackgroundAgents(next).waiting);
     return events;
   }
 
@@ -278,23 +286,44 @@ export class ClaudeSubagentTasks {
   }
 
   /**
-   * Reports a change of the agents that wait on their own command while the
-   * count stays or after it moved. It runs after a frame's card events, so
-   * a restarted agent's revived start reaches the deck before its waiting
-   * row is dropped. A list under a held 0 is not touched: the row bridges
-   * the restart gap.
+   * Reports the agents that wait on their own command: a new one at once, before the frame's card events, so a row is
+   * there when its card's run ends; one that stopped waiting after `WAITING_AGENT_REMOVAL_HOLD_MS`, since its restart's
+   * start event may still be on its way to the deck by another path. A list under a held 0 is not touched: the row
+   * bridges the restart gap.
    */
   private publishWaiting(ids: readonly string[]): void {
+    this.waitingIds = ids;
     if (this.lastCount === 0 || this.disposed) return;
-    const waiting = this.waitingAgents(ids);
-    if (JSON.stringify(waiting) === JSON.stringify(this.publishedWaiting)) return;
-    this.cancelZeroHold();
-    this.publish(this.lastCount, false, undefined, waiting);
+    const next = this.waitingAgents(ids);
+    const have = new Set(this.publishedWaiting.map((agent) => agent.toolCallId));
+    const want = new Set(next.map((agent) => agent.toolCallId));
+    const added = next.filter((agent) => !have.has(agent.toolCallId));
+    if (added.length > 0) this.publish(this.lastCount, false, undefined, [...this.publishedWaiting, ...added]);
+    if (this.publishedWaiting.some((agent) => !want.has(agent.toolCallId))) this.holdWaitingRemoval();
+    else this.cancelWaitingRemoval();
+  }
+
+  private holdWaitingRemoval(): void {
+    if (this.waitingRemoval !== undefined) return;
+    this.waitingRemoval = setTimeout(() => {
+      this.waitingRemoval = undefined;
+      if (this.lastCount === 0 || this.disposed) return;
+      const next = this.waitingAgents(this.waitingIds);
+      if (JSON.stringify(next) !== JSON.stringify(this.publishedWaiting)) this.publish(this.lastCount, false, undefined, next);
+    }, WAITING_AGENT_REMOVAL_HOLD_MS);
+    this.waitingRemoval.unref?.();
+  }
+
+  private cancelWaitingRemoval(): void {
+    if (this.waitingRemoval === undefined) return;
+    clearTimeout(this.waitingRemoval);
+    this.waitingRemoval = undefined;
   }
 
   private publish(count: number, abandoned: boolean, settledAt?: number, waiting: readonly WaitingAgent[] = []): void {
     this.publishedCount = count;
     this.publishedWaiting = waiting;
+    if (count === 0) this.cancelWaitingRemoval();
     this.onBackgroundAgents({
       count, abandoned,
       ...(settledAt === undefined ? {} : { settledAt }),
@@ -312,6 +341,7 @@ export class ClaudeSubagentTasks {
   dispose(): void {
     this.disposed = true;
     this.cancelZeroHold();
+    this.cancelWaitingRemoval();
   }
 
   /**
@@ -546,7 +576,9 @@ export class ClaudeSubagentTasks {
     const hadWork = this.lastCount > 0;
     this.census = EMPTY_AGENT_CENSUS;
     this.lastCount = 0;
+    this.waitingIds = [];
     this.cancelZeroHold();
+    this.cancelWaitingRemoval();
     if (this.publishedCount > 0) this.publish(0, hadWork);
     return events;
   }
