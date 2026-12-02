@@ -213,6 +213,7 @@ function decode(request: JsonRpcServerRequest, items: TurnItemIndex | undefined)
       request: {
         toolName: "CodexExec",
         toolCallId: itemId,
+        ...(cwd === undefined || cwd === null ? {} : { cwd }),
         input: {
           ...(command === undefined || command === null ? {} : { command }),
           ...(cwd === undefined || cwd === null ? {} : { cwd }),

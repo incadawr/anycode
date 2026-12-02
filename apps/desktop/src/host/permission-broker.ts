@@ -46,6 +46,7 @@
 import { randomUUID } from "node:crypto";
 import {
   WORKSPACE_CONFINED_WRITE_TOOLS,
+  isPlaqueCommandLineTool,
   isProvablyInsideWorkspace,
   isWithinWorkspace,
   NodeFileSystemAdapter,
@@ -217,6 +218,10 @@ interface OnceGrant {
   inputKey: string;
   /** The user message whose turn arms it. */
   prompt: string;
+  /** The latest time the retry turn can start. */
+  deadline: number;
+  mode: PermissionRequest["mode"];
+  orchestrate: PermissionRequest["orchestrate"];
   cwd: string | undefined;
   resolvedPath: string | undefined;
   inside: boolean | undefined;
@@ -232,10 +237,12 @@ interface ExpiredAsk {
   request: PermissionRequest;
   expiredAt: number;
   inputKey: string | null;
+  mode: PermissionRequest["mode"];
+  orchestrate: PermissionRequest["orchestrate"];
   cwd: string | undefined;
   resolvedPath: string | undefined;
   inside: boolean | undefined;
-  /** Whether the user can approve its retry once: not for a tool that always needs a fresh approval, an input that cannot be keyed, or one the window could only show in part. */
+  /** Whether the user can approve its retry once from the banner. */
   canApproveOnce: boolean;
 }
 
@@ -286,15 +293,15 @@ function clipForWire(input: unknown): { input: unknown; clipped: boolean } {
 }
 
 function toWireExpired(expired: ExpiredAsk): WireExpiredApproval {
-  const { request } = expired;
+  const { request, mode, orchestrate } = expired;
   return {
     requestId: expired.requestId,
     ...(request.toolCallId !== undefined ? { toolCallId: request.toolCallId } : {}),
     toolName: request.toolName,
     input: clipForWire(request.input).input,
-    mode: request.mode,
+    mode,
     metadata: toWireToolMeta(request.metadata),
-    ...(request.orchestrate !== undefined ? { orchestrate: request.orchestrate } : {}),
+    ...(orchestrate !== undefined ? { orchestrate } : {}),
     workspaceWriteInside: workspaceWriteInside(request),
     expiredAt: expired.expiredAt,
     canApproveOnce: expired.canApproveOnce,
@@ -566,16 +573,16 @@ export class IpcPermissionBroker implements PermissionBroker {
   }
 
   /**
-   * The user approved the expired ask `requestId` again: the identical call (same tool, same input, same directory and resolved
-   * path) is allowed once, without asking, in the turn that starts with the user message `prompt`, until that turn ends. Until then
-   * the approval is inert: no other turn can use it. A changed call asks as usual. Ends the unattended latch. False (nothing
-   * granted, latch untouched) for another request id or a tool that needs a fresh approval every time.
+   * The user approved the expired ask `requestId` again: the identical call is allowed once in the same permission context
+   * during the turn started by `prompt`. The approval must be armed before its deadline. Ends the unattended latch.
+   * Returns false for a stale or ineligible request or an empty prompt.
    */
   approveExpiredOnce(requestId: string, prompt: string): boolean {
     const expired = this.expired;
     if (expired === null || expired.requestId !== requestId || !expired.canApproveOnce || expired.inputKey === null || prompt === "") return false;
     this.onceGrants.push({
-      toolName: expired.request.toolName, inputKey: expired.inputKey, prompt,
+      toolName: expired.request.toolName, inputKey: expired.inputKey, prompt, deadline: Date.now() + PERMISSION_ASK_TIMEOUT_MS,
+      mode: expired.mode, orchestrate: expired.orchestrate,
       cwd: expired.cwd, resolvedPath: expired.resolvedPath, inside: expired.inside, armed: false,
     });
     this.noteHumanPresent();
@@ -596,12 +603,18 @@ export class IpcPermissionBroker implements PermissionBroker {
   }
 
   /**
-   * A user turn begins with `userText`: the one-time approvals given for exactly that prompt are armed by it. Turns without a
-   * user prompt (a native Claude turn, a continuation) arm nothing.
+   * A user turn arms unexpired approvals for exactly its prompt and drops other unarmed approvals.
+   * Turns without a user prompt (a native Claude turn, a continuation) arm nothing.
    */
   beginTurn(userText?: string): void {
     if (userText === undefined) return;
-    for (const grant of this.onceGrants) if (grant.prompt === userText) grant.armed = true;
+    const now = Date.now();
+    for (let i = this.onceGrants.length - 1; i >= 0; i -= 1) {
+      const grant = this.onceGrants[i]!;
+      if (grant.armed) continue;
+      if (grant.deadline <= now || grant.prompt !== userText) this.onceGrants.splice(i, 1);
+      else grant.armed = true;
+    }
   }
 
   /** A turn ended: the one-time approvals it had armed end with it, used or not. */
@@ -625,6 +638,7 @@ export class IpcPermissionBroker implements PermissionBroker {
     const resolvedPath = request.workspace?.resolvedPath;
     const index = key === null ? -1 : this.onceGrants.findIndex((grant) =>
       grant.armed && grant.toolName === request.toolName && grant.inputKey === key
+      && grant.mode === request.mode && grant.orchestrate === request.orchestrate
       && (grant.inside !== true || inside === true)
       && grant.cwd === request.cwd && grant.resolvedPath === resolvedPath);
     if (index >= 0) {
@@ -772,10 +786,13 @@ export class IpcPermissionBroker implements PermissionBroker {
       else {
         const { request } = entry;
         const inputKey = stableInputKey(request.toolName, request.input);
+        // A shell command can affect a different target after an auto-allowed directory change.
+        const unpinnedCommand = request.cwd === undefined && isPlaqueCommandLineTool(request.toolName);
         this.expired = {
           requestId, request, expiredAt: Date.now(), inputKey,
+          mode: request.mode, orchestrate: request.orchestrate,
           cwd: request.cwd, resolvedPath: request.workspace?.resolvedPath, inside: workspaceWriteInside(request),
-          canApproveOnce: request.metadata.mandatoryApproval !== true && inputKey !== null && !clipForWire(request.input).clipped,
+          canApproveOnce: !unpinnedCommand && request.metadata.mandatoryApproval !== true && inputKey !== null && !clipForWire(request.input).clipped,
         };
         this.deniedWhileUnattended = 0;
       }

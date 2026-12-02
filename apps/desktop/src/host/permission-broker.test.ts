@@ -1358,7 +1358,7 @@ describe("expired ask: what the UI is told, and the retry approval", () => {
     expect(askedCount(emitted)).toBe(presented + 1);
   });
 
-  it("is inert until the turn that starts with its prompt, whatever runs first", async () => {
+  it("is inert until the turn that starts with its prompt", async () => {
     vi.useFakeTimers();
     const { broker, emitted } = makeBroker(120_000);
     broker.beginTurn("the running turn");
@@ -1367,18 +1367,42 @@ describe("expired ask: what the UI is told, and the retry approval", () => {
     const presented = askedCount(emitted);
     // The turn that was running retries the identical call by itself: it is asked, the approval is not spent.
     await declineAsk(broker, emitted, broker.requestPermission(request));
-    // Another prompt starts a turn first: it does not arm the approval either.
     broker.endTurn();
-    broker.beginTurn("an unrelated prompt");
-    await declineAsk(broker, emitted, broker.requestPermission(request));
-    broker.endTurn();
-    expect(askedCount(emitted)).toBe(presented + 2);
     // A turn that is not a user prompt arms nothing.
     broker.beginTurn(undefined);
     await declineAsk(broker, emitted, broker.requestPermission(request));
+    broker.endTurn();
+    expect(askedCount(emitted)).toBe(presented + 2);
     // The retry prompt starts its turn: now the identical call goes through.
     broker.beginTurn(PROMPT);
     await expect(broker.requestPermission(request)).resolves.toEqual({ behavior: "allow" });
+  });
+
+  it("cannot arm an approval after its deadline", async () => {
+    vi.useFakeTimers();
+    const { broker, emitted } = makeBroker(120_000);
+    await expire(broker);
+    expect(broker.approveExpiredOnce(broker.approvalState().expired!.requestId, PROMPT)).toBe(true);
+    await vi.advanceTimersByTimeAsync(PERMISSION_ASK_TIMEOUT_MS);
+    broker.beginTurn(PROMPT);
+    const presented = askedCount(emitted);
+    const ask = broker.requestPermission(request);
+    expect(askedCount(emitted)).toBe(presented + 1);
+    await declineAsk(broker, emitted, ask);
+  });
+
+  it("drops the unarmed approval when another user prompt starts a turn", async () => {
+    vi.useFakeTimers();
+    const { broker, emitted } = makeBroker(120_000);
+    await expire(broker);
+    expect(broker.approveExpiredOnce(broker.approvalState().expired!.requestId, PROMPT)).toBe(true);
+    broker.beginTurn("an unrelated prompt");
+    broker.endTurn();
+    broker.beginTurn(PROMPT);
+    const presented = askedCount(emitted);
+    const ask = broker.requestPermission(request);
+    expect(askedCount(emitted)).toBe(presented + 1);
+    await declineAsk(broker, emitted, ask);
   });
 
   it("ends the approval with the retry turn, used or not", async () => {
@@ -1424,7 +1448,7 @@ describe("expired ask: what the UI is told, and the retry approval", () => {
   it("treats a retry that words a Bash description differently as the identical call", async () => {
     vi.useFakeTimers();
     const { broker } = makeBroker(120_000);
-    const bash: PermissionRequest = { ...request, toolName: "Bash", input: { command: "ls", description: "List files" } };
+    const bash: PermissionRequest = { ...request, toolName: "Bash", cwd: "/workspace", input: { command: "ls", description: "List files" } };
     await expire(broker, bash);
     approveAndStart(broker);
     await expect(broker.requestPermission({ ...bash, input: { description: "Show the directory", command: "ls" } })).resolves.toEqual({ behavior: "allow" });
@@ -1468,7 +1492,7 @@ describe("expired ask: what the UI is told, and the retry approval", () => {
   it("keeps a Codex reason in the key: it can be a request to leave the sandbox", async () => {
     vi.useFakeTimers();
     const { broker, emitted } = makeBroker(120_000);
-    const exec: PermissionRequest = { ...request, toolName: "CodexExec", input: { command: "ls", reason: "list" } };
+    const exec: PermissionRequest = { ...request, toolName: "CodexExec", cwd: "/workspace", input: { command: "ls", reason: "list" } };
     await expire(broker, exec);
     approveAndStart(broker);
     const presented = askedCount(emitted);
@@ -1479,7 +1503,7 @@ describe("expired ask: what the UI is told, and the retry approval", () => {
   it("allows a Codex call whose description is worded differently", async () => {
     vi.useFakeTimers();
     const { broker } = makeBroker(120_000);
-    const exec: PermissionRequest = { ...request, toolName: "CodexExec", input: { command: "ls", description: "list" } };
+    const exec: PermissionRequest = { ...request, toolName: "CodexExec", cwd: "/workspace", input: { command: "ls", description: "list" } };
     await expire(broker, exec);
     approveAndStart(broker);
     await expect(broker.requestPermission({ ...exec, input: { command: "ls", description: "show files" } })).resolves.toEqual({ behavior: "allow" });
@@ -1496,6 +1520,20 @@ describe("expired ask: what the UI is told, and the retry approval", () => {
     const presented = askedCount(emitted);
     await declineAsk(broker, emitted, broker.requestPermission(at("/elsewhere", "/workspace/link/a.txt")));
     expect(askedCount(emitted)).toBe(presented + 1);
+  });
+
+  it.each([
+    ["permission mode", { mode: "edit" }],
+    ["orchestrate flag", { orchestrate: true }],
+  ] as const)("asks again when the retry changes the %s", async (_field, context) => {
+    vi.useFakeTimers();
+    const { broker, emitted } = makeBroker(120_000);
+    await expire(broker);
+    approveAndStart(broker);
+    const presented = askedCount(emitted);
+    const ask = broker.requestPermission({ ...request, ...context });
+    expect(askedCount(emitted)).toBe(presented + 1);
+    await declineAsk(broker, emitted, ask);
   });
 
   it("does not apply to the same text on another resolved path", async () => {
