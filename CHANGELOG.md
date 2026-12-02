@@ -7,6 +7,18 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.119] - 2026-12-02
+
+### Added
+
+- When an approval request expires unanswered, its banner names the request (tool, target and when) and how many were denied after it, and offers three ways back: **Review again** reopens that request without a countdown, and allowing it approves that exact call once for the agent's retry; **Retry, ask me first** sends the agent back to the step and asks again; **Resume approvals** only turns approvals back on. The one-time approval covers only the identical call in the same mode, lapses if the retry does not start within two minutes, and is not offered for a shell command whose working directory is unknown.
+
+### Fixed
+
+- The subscription usage block in the context popover uses the same text sizes as the rest of the popover instead of a larger font.
+
+Thanks to @gaou-piou for the expired-approval banner (#115, #116).
+
 ## [0.0.118] - 2026-12-02
 
 ### Fixed
