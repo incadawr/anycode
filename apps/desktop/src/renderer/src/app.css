@@ -9480,7 +9480,9 @@ dialog.role-picker-dialog {
 .account-budget-collapsed .account-budget-toggle { text-align: center; min-width: 28px; }
 .account-budget-collapsed .account-budget-content { width: 250px; max-height: 60vh; overflow: auto; }
 
-.ctx-popover .go-quota { display: grid; gap: 2px; white-space: normal; }
+/* Same scale as the other meta lines of the popover; the block used to inherit the body size and read as the largest text in it. */
+.ctx-popover .go-quota { display: grid; gap: 2px; white-space: normal; font-size: var(--fs-2xs); color: var(--text-3); font-variant-numeric: tabular-nums; }
+.ctx-popover .go-quota-title { font-size: var(--fs-xs); font-weight: 600; color: var(--text-1); }
 .ctx-popover .go-quota-row { display: flex; flex-wrap: wrap; gap: 0 6px; }
 .ctx-popover .go-quota-warning { color: var(--warning); }
 .ctx-popover .go-quota-danger { color: var(--danger); }
