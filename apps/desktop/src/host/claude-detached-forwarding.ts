@@ -5,8 +5,8 @@ import type { AgentEvent } from "@anycode/core";
 
 /**
  * Whether a detached event of the Claude CLI's own agents and commands reaches
- * the session. Only the engine the session runs on speaks for its live cards,
- * count and waiting agents. An engine the session already switched away from
+ * the session. Only the engine the session runs on speaks for its cards and
+ * count, with one exception: an engine the session already switched away from
  * still settles what died with it (subagent_end, a background command that
  * left "running", a zero background-agent count), or its cards and badge would
  * keep spinning in the transcript and the host would replay the command as

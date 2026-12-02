@@ -10450,6 +10450,33 @@ describe("detached subagent wire events", () => {
   } as const;
   const claudeEnd = { type: "subagent_end", toolCallId: "nested", status: "completed", turns: 1, durationMs: 12 } as const;
 
+  it("replays the agents waiting on their own command with the background count, and clears them with a 0", async () => {
+    const { engine } = createGatedStubEngine([], Promise.resolve());
+    const h = createHarness({ steps: [], engine });
+    const waiting = [{ toolCallId: "restarter", agentType: "general-purpose", description: "Run delayed echo", startedAt: 5 }];
+    const reconnected = async () => {
+      const from = h.received.length;
+      h.send({ type: "ui_ready" });
+      await h.waitUntil(() => h.received.slice(from).some(m => m.type === "approval_state"));
+      const store = createDesktopStore();
+      for (const message of h.received.slice(from)) store.getState().applyHostMessage(message);
+      return store.getState().engineBackgroundAgents;
+    };
+    try {
+      h.send({ type: "ui_ready" });
+      await h.waitFor(isHostReady);
+      h.session.emitDetachedSubagentEvent({ type: "engine_background_agents", count: 1, abandoned: false, waiting });
+      await h.flush();
+      expect(await reconnected()).toEqual({ count: 1, abandoned: false, waiting });
+      h.session.emitDetachedSubagentEvent({ type: "engine_background_agents", count: 1, abandoned: false });
+      await h.flush();
+      expect(await reconnected()).toEqual({ count: 1, abandoned: false });
+      h.session.emitDetachedSubagentEvent({ type: "engine_background_agents", count: 0, abandoned: false });
+      await h.flush();
+      expect((await reconnected()).count).toBe(0);
+    } finally { h.close(); }
+  });
+
   it("reconnects to the new detached run when it reuses a finished tool call ID", async () => {
     const { engine } = createGatedStubEngine([], Promise.resolve());
     const h = createHarness({ steps: [], engine });

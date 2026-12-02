@@ -24,7 +24,6 @@ import {
   projectHistoryToBlocks,
   SUBAGENT_ACTIVITY_RING,
   WORKFLOW_ACTIVITY_RING,
-  type DesktopState,
   type FrameScheduler,
   type GitDestructiveIntent,
   type SubagentSubStatus,
@@ -10017,6 +10016,19 @@ it("a detached engine_background_agents event sets engineBackgroundAgents with n
   expect(store.getState().engineBackgroundAgents).toEqual({ count: 2, abandoned: false });
 });
 
+it("keeps the waiting agents of an engine_background_agents event, and drops them with the next one without", () => {
+  const store = createDesktopStore();
+  const waiting = [{ toolCallId: "a", agentType: "agent", description: "restarter", startedAt: 5 }];
+  const send = (event: object) => store.getState().applyHostMessage({ type: "agent_event", turnId: "detached-subagent", event: event as never });
+  send({ type: "engine_background_agents", count: 1, abandoned: false, waiting });
+  expect(store.getState().engineBackgroundAgents).toEqual({ count: 1, abandoned: false, waiting });
+  const kept = store.getState().engineBackgroundAgents;
+  send({ type: "engine_background_agents", count: 1, abandoned: false, waiting: waiting.map(agent => ({ ...agent })) });
+  expect(store.getState().engineBackgroundAgents).toBe(kept);
+  send({ type: "engine_background_agents", count: 1, abandoned: false });
+  expect(store.getState().engineBackgroundAgents).toEqual({ count: 1, abandoned: false });
+});
+
 it("a detached engine_background_agents event sets engineBackgroundAgents during another turn", () => {
   const store = createDesktopStore();
   store.getState().applyHostMessage({ type: "host_ready", workspace: "/ws", mode: "build", model: "m", sessionId: "s" });
@@ -10025,27 +10037,6 @@ it("a detached engine_background_agents event sets engineBackgroundAgents during
   expect(store.getState().engineBackgroundAgents).toEqual({ count: 0, abandoned: true });
   store.getState().applyHostMessage({ type: "agent_event", turnId: "stale", event: { type: "engine_background_agents", count: 5, abandoned: false } });
   expect(store.getState().engineBackgroundAgents).toEqual({ count: 0, abandoned: true });
-});
-
-it("replaces the waiting list even at the same count and clears it on abandon or engine switch", () => {
-  const store = createDesktopStore();
-  store.setState({ engine: { id: "claude" } } as never);
-  const send = (update: DesktopState["engineBackgroundAgents"]) => store.getState().applyHostMessage({
-    type: "agent_event", turnId: "detached-subagent", event: { type: "engine_background_agents", ...update },
-  });
-  const running = { count: 1, abandoned: false };
-  const waiting = [{ toolCallId: "agent", agentType: "agent", description: "Check fixtures", startedAt: 1 }];
-  send(running);
-  send({ ...running, waiting });
-  expect(store.getState().engineBackgroundAgents).toEqual({ ...running, waiting });
-  send(running);
-  expect(store.getState().engineBackgroundAgents).toEqual(running);
-  send({ ...running, waiting });
-  send({ count: 0, abandoned: true });
-  expect(store.getState().engineBackgroundAgents).toEqual({ count: 0, abandoned: true });
-  send({ ...running, waiting });
-  store.getState().applyHostMessage({ type: "engine_switched", requestId: "sw", engine: "core", previousEngine: "claude" });
-  expect(store.getState().engineBackgroundAgents.waiting).toBeUndefined();
 });
 
 it("never lists a foreground-tracked task, and lists it once the CLI moves it to the background", () => {
@@ -10204,6 +10195,14 @@ describe("runningBackgroundTasks", () => {
       expect(store.getState().claudeBackgroundTasks.every((task) => task.status === "unknown")).toBe(true);
       expect(store.getState().claudeTaskByToolCall.ca?.status).toBe("unknown");
       expect(store.getState().engineBackgroundAgents.abandoned).toBe(true);
+    });
+
+    it("drops the agents waiting on their own command with the engine that ran them", () => {
+      const store = createDesktopStore();
+      sendTask(store, { taskId: "a", toolCallId: "ca", status: "running" });
+      store.setState({ engineBackgroundAgents: { count: 1, abandoned: false, waiting: [{ toolCallId: "agent", agentType: "agent", description: "restarter", startedAt: 1 }] } } as never);
+      store.getState().applyHostMessage({ type: "engine_switched", requestId: "sw", engine: "core", previousEngine: "claude" });
+      expect(store.getState().engineBackgroundAgents).toEqual({ count: 1, abandoned: true });
     });
 
     it("does not touch anything when switching to Claude, or when nothing was running", () => {

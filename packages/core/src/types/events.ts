@@ -246,10 +246,15 @@ export type AgentEvent =
    * transient 0 (an agent restarted right after its command ended). A consumer
    * that cares whether anyone was looking at the moment the work finished reads
    * it instead of the arrival time.
-   * `waiting` lists the counted agents waiting on their own background commands
-   * that can be attributed to a tool call.
    */
-  | { type: "engine_background_agents"; count: number; abandoned: boolean; settledAt?: number; waiting?: readonly { toolCallId: string; agentType: string; description: string; startedAt: number }[] }
+  | {
+      type: "engine_background_agents";
+      count: number;
+      abandoned: boolean;
+      settledAt?: number;
+      /** Counted agents whose run ended while their own background command keeps running; each restarts when the command ends. */
+      waiting?: Array<{ toolCallId: string; agentType: string; description: string; startedAt: number }>;
+    }
   /** Ephemeral unassigned Claude output; never a transcript or history item. */
   | { type: "claude_turn_preview"; preview: { text: string; tools: Array<{ id: string; name: string; status: "preparing" | "requested" | "completed" | "failed" }> } | null }
   | { type: "turn_start"; turn: number }

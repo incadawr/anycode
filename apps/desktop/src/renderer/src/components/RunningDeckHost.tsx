@@ -85,13 +85,10 @@ function taskTitle(task: ClaudeBackgroundTask, calls: ReadonlyMap<string, ToolCa
 
 type DeckSources = Pick<DesktopState, "claudeBackgroundTasks" | "backgroundTasks" | "backgroundChildren" | "engine" | "liveClaudeAgents" | "engineBackgroundAgents">;
 const NO_AGENTS: DesktopState["liveClaudeAgents"] = new Map();
-const NO_WAITING_AGENTS: readonly never[] = [];
+const NO_WAITING: NonNullable<DesktopState["engineBackgroundAgents"]["waiting"]> = [];
 
 /** Stand-in when no tab provides a store (render tests): no rows, no deck. */
-const EMPTY_STORE: StoreApi<DeckSources> = createStore<DeckSources>(() => ({
-  claudeBackgroundTasks: [], backgroundTasks: [], backgroundChildren: [], engine: null, liveClaudeAgents: NO_AGENTS,
-  engineBackgroundAgents: { count: 0, abandoned: false },
-}));
+const EMPTY_STORE: StoreApi<DeckSources> = createStore<DeckSources>(() => ({ claudeBackgroundTasks: [], backgroundTasks: [], backgroundChildren: [], engine: null, liveClaudeAgents: NO_AGENTS, engineBackgroundAgents: { count: 0, abandoned: false } }));
 
 /**
  * Per-tab "folded" flag, keyed by the tab's store. MessageList is remounted per tab (key={tabId}), so the flag lives at module
@@ -321,12 +318,7 @@ export function RunningDeckHost(props: RunningDeckHostProps) {
     (ctx?.store ?? EMPTY_STORE) as StoreApi<DeckSources>,
     useShallow((state: DeckSources) => {
       const lists = tasksForEngine(state.engine?.id, state.claudeBackgroundTasks, state.backgroundTasks);
-      const claude = state.engine?.id === "claude";
-      return {
-        tasks: lists.claude, coreTasks: lists.core, children: state.backgroundChildren,
-        claudeAgents: claude ? state.liveClaudeAgents : NO_AGENTS,
-        waitingAgents: (claude ? state.engineBackgroundAgents.waiting : undefined) ?? NO_WAITING_AGENTS,
-      };
+      return { tasks: lists.claude, coreTasks: lists.core, children: state.backgroundChildren, claudeAgents: state.engine?.id === "claude" ? state.liveClaudeAgents : NO_AGENTS, waitingAgents: state.engine?.id === "claude" ? state.engineBackgroundAgents.waiting ?? NO_WAITING : NO_WAITING };
     }),
   );
   const hasCalls = tasks.some(task => task.status === "running" && task.foreground !== true)
@@ -340,10 +332,11 @@ export function RunningDeckHost(props: RunningDeckHostProps) {
       rows.push({ key: `claude-agent:${toolCallId}`, kind: "child", toolCallId, title: agent.description || "Background agent",
         typeLabel: agent.agentType, startedAt: agent.startedAt, detail: agentDetail(toolCalls.get(toolCallId)?.subagent) });
     }
-    for (const { toolCallId, agentType, description, startedAt } of waitingAgents) {
-      if (claudeAgents.has(toolCallId)) continue;
-      rows.push({ key: `claude-agent:${toolCallId}`, kind: "child", toolCallId, title: description || "Background agent",
-        typeLabel: agentType, startedAt, detail: "waiting on its command" });
+    // An agent between runs, waiting on its own command, is not in `claudeAgents`; its revival replaces this row with the live one.
+    for (const agent of waitingAgents) {
+      if (claudeAgents.has(agent.toolCallId)) continue;
+      rows.push({ key: `claude-agent:${agent.toolCallId}`, kind: "child", toolCallId: agent.toolCallId, title: agent.description || "Background agent",
+        typeLabel: agent.agentType, startedAt: agent.startedAt, detail: "Waiting on its background command" });
     }
     return rows;
   }, [tasks, coreTasks, children, claudeAgents, waitingAgents, toolCalls]);
