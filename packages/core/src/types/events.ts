@@ -247,7 +247,14 @@ export type AgentEvent =
    * that cares whether anyone was looking at the moment the work finished reads
    * it instead of the arrival time.
    */
-  | { type: "engine_background_agents"; count: number; abandoned: boolean; settledAt?: number }
+  | {
+      type: "engine_background_agents";
+      count: number;
+      abandoned: boolean;
+      settledAt?: number;
+      /** Counted agents whose run ended while their own background command keeps running; each restarts when the command ends. */
+      waiting?: Array<{ toolCallId: string; agentType: string; description: string; startedAt: number }>;
+    }
   /** Ephemeral unassigned Claude output; never a transcript or history item. */
   | { type: "claude_turn_preview"; preview: { text: string; tools: Array<{ id: string; name: string; status: "preparing" | "requested" | "completed" | "failed" }> } | null }
   | { type: "turn_start"; turn: number }

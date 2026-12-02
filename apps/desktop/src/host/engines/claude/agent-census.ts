@@ -363,21 +363,27 @@ export function hasLiveBackgroundLineage(census: AgentCensus, taskId: string): b
   return entry?.kind === "agent" && entry.running && lineageBackgrounded(census, entry);
 }
 
-export function countWorkingBackgroundAgents(census: AgentCensus): number {
+/** The agents the census counts, as `{ working, waiting }`: waiting ones have ended their run but their own background command still runs. */
+export function workingBackgroundAgents(census: AgentCensus): { working: string[]; waiting: string[] } {
   const delegating = new Set<string>();
-  const waiting = new Set<string>();
+  const commandOwners = new Set<string>();
   for (const entry of census.values()) {
     if (!entry.running || entry.parentTaskId === undefined) continue;
     if (entry.kind === "command") {
-      if (entry.backgrounded) waiting.add(entry.parentTaskId);
+      if (entry.backgrounded) commandOwners.add(entry.parentTaskId);
     } else if (!entry.backgrounded) delegating.add(entry.parentTaskId);
   }
-  let total = 0;
+  const working: string[] = [];
+  const waiting: string[] = [];
   for (const [taskId, entry] of census) {
     if (entry.kind !== "agent") continue;
-    const working = entry.running && !delegating.has(taskId) && lineageBackgrounded(census, entry);
-    const waits = !entry.running && entry.backgrounded && waiting.has(taskId);
-    if (working || waits) total += 1;
+    if (entry.running && !delegating.has(taskId) && lineageBackgrounded(census, entry)) working.push(taskId);
+    else if (!entry.running && entry.backgrounded && commandOwners.has(taskId)) waiting.push(taskId);
   }
-  return total;
+  return { working, waiting };
+}
+
+export function countWorkingBackgroundAgents(census: AgentCensus): number {
+  const { working, waiting } = workingBackgroundAgents(census);
+  return working.length + waiting.length;
 }

@@ -1545,7 +1545,7 @@ export interface DesktopState {
    * The engine's background agent count as the host last reported it (Claude CLI today). `abandoned` = the session ended with work unsettled
    * (it stays true until new work starts). `settledAt` = when a count of 0 really happened, which is earlier than its report.
    */
-  engineBackgroundAgents: { count: number; abandoned: boolean; settledAt?: number };
+  engineBackgroundAgents: { count: number; abandoned: boolean; settledAt?: number; waiting?: ReadonlyArray<WaitingClaudeAgent> };
   /** Running Bash/monitor tasks the composer lists (`claudeBackgroundTasks`), kept in step so the per-tab status derivation stays O(1). */
   runningBackgroundTasks: number;
   recentBackgroundChildren: WireBackgroundChild[];
@@ -1967,7 +1967,7 @@ interface SessionSlice {
    * The engine's background agent count as the host last reported it (Claude CLI today). `abandoned` = the session ended with work unsettled
    * (it stays true until new work starts). `settledAt` = when a count of 0 really happened, which is earlier than its report.
    */
-  engineBackgroundAgents: { count: number; abandoned: boolean; settledAt?: number };
+  engineBackgroundAgents: { count: number; abandoned: boolean; settledAt?: number; waiting?: ReadonlyArray<WaitingClaudeAgent> };
   /** Running Bash/monitor tasks the composer lists (`claudeBackgroundTasks`), kept in step so the per-tab status derivation stays O(1). */
   runningBackgroundTasks: number;
   recentBackgroundChildren: WireBackgroundChild[];
@@ -2585,6 +2585,16 @@ export function snapshotBlockAnchor(
  * New running work makes an earlier abandon history: the flag says the work that just ended did so because its engine went away, so it
  * must not outlive that work and swallow the completion of the next command. Spread into the update that raises the running count.
  */
+/** A counted Claude agent whose run ended while its own background command runs on (`engine_background_agents.waiting`). */
+export type WaitingClaudeAgent = { toolCallId: string; agentType: string; description: string; startedAt: number };
+
+function sameWaitingAgents(a: ReadonlyArray<WaitingClaudeAgent> | undefined, b: ReadonlyArray<WaitingClaudeAgent> | undefined): boolean {
+  if (a === b) return true;
+  const left = a ?? [];
+  const right = b ?? [];
+  return left.length === right.length && left.every((agent, i) => agent.toolCallId === right[i]!.toolCallId && agent.startedAt === right[i]!.startedAt && agent.description === right[i]!.description);
+}
+
 function abandonEnded(state: Pick<DesktopState, "runningBackgroundTasks" | "engineBackgroundAgents">, nextRunning: number): Partial<Pick<DesktopState, "engineBackgroundAgents">> {
   return nextRunning > state.runningBackgroundTasks && state.engineBackgroundAgents.abandoned
     ? { engineBackgroundAgents: { ...state.engineBackgroundAgents, abandoned: false } }
@@ -5061,8 +5071,9 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
         case "engine_background_agents":
           set(state =>
             state.engineBackgroundAgents.count === event.count && state.engineBackgroundAgents.abandoned === event.abandoned && state.engineBackgroundAgents.settledAt === event.settledAt
+              && sameWaitingAgents(state.engineBackgroundAgents.waiting, event.waiting)
               ? state
-              : { engineBackgroundAgents: { count: event.count, abandoned: event.abandoned, ...(event.settledAt === undefined ? {} : { settledAt: event.settledAt }) } },
+              : { engineBackgroundAgents: { count: event.count, abandoned: event.abandoned, ...(event.settledAt === undefined ? {} : { settledAt: event.settledAt }), ...(event.waiting === undefined ? {} : { waiting: event.waiting }) } },
           );
           return;
         case "claude_background_task":

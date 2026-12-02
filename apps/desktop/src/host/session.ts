@@ -1359,6 +1359,8 @@ export class Session {
   private readonly claudeBackgroundTasks = new Map<string, Extract<WireAgentEvent, { type: "claude_background_task" }>>();
   /** Latest background-agent count of the engine (Claude CLI today); replayed as a single event, never as history. */
   private engineBackgroundAgentCount = 0;
+  /** The agents of the last reported count that wait on their own background command; replayed with it. */
+  private engineBackgroundAgentWaiting: NonNullable<Extract<AgentEvent, { type: "engine_background_agents" }>["waiting"]> = [];
   private claudeTurnPreview: { turnId: string; event: Extract<WireAgentEvent, { type: "claude_turn_preview" }> } | null = null;
   private readonly outbound: Outbound;
   /**
@@ -3219,6 +3221,7 @@ export class Session {
     this.detachedCardStates.clear();
     this.claudeBackgroundTasks.clear();
     this.engineBackgroundAgentCount = 0;
+    this.engineBackgroundAgentWaiting = [];
   }
 
   private route(raw: unknown, canonicalHydrated = false): void {
@@ -3494,7 +3497,7 @@ export class Session {
           }
         }
         for (const event of this.claudeBackgroundTasks.values()) this.outbound.sendDirect({ type: "agent_event", turnId: "detached-subagent", event });
-        if (this.engineBackgroundAgentCount > 0) this.outbound.sendDirect({ type: "agent_event", turnId: "detached-subagent", event: { type: "engine_background_agents", count: this.engineBackgroundAgentCount, abandoned: false } });
+        if (this.engineBackgroundAgentCount > 0) this.outbound.sendDirect({ type: "agent_event", turnId: "detached-subagent", event: { type: "engine_background_agents", count: this.engineBackgroundAgentCount, abandoned: false, ...(this.engineBackgroundAgentWaiting.length === 0 ? {} : { waiting: this.engineBackgroundAgentWaiting }) } });
         this.outbound.sendDirect(this.broker.approvalState());
         this.outbound.sendDirect({ type: "context_usage_checkpoint", contextUsage: this.checkpointContextUsage });
         // GitHub #19: re-assert the authoritative title on every ui_ready, as
@@ -5299,6 +5302,7 @@ export class Session {
     const wire = sanitizeAgentEvent(event, this.engine.id);
     if (wire.type === "engine_background_agents") {
       this.engineBackgroundAgentCount = wire.count;
+      this.engineBackgroundAgentWaiting = wire.waiting ?? [];
       this.outbound.sendDirect({ type: "agent_event", turnId: "detached-subagent", event: wire });
       return;
     }

@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ClaudeStreamMessage } from "./protocol.js";
-import { countWorkingBackgroundAgents, EMPTY_AGENT_CENSUS, reduceAgentCensus, retireOwnerForeground, type AgentCensus } from "./agent-census.js";
+import { countWorkingBackgroundAgents, EMPTY_AGENT_CENSUS, reduceAgentCensus, retireOwnerForeground, workingBackgroundAgents, type AgentCensus } from "./agent-census.js";
 
 const FIXTURES_DIR = join(new URL(".", import.meta.url).pathname, "contract", "fixtures");
 
@@ -455,5 +455,17 @@ describe("agent census from background_tasks_changed", () => {
     expect(countWorkingBackgroundAgents(census)).toBe(0);
     const next = reduceAgentCensus(census, snapshot({ task_id: "a", task_type: "local_agent" }));
     expect(countWorkingBackgroundAgents(next)).toBe(1);
+  });
+
+  it("splits the count into agents working and agents waiting on their own background command", () => {
+    let census = EMPTY_AGENT_CENSUS;
+    census = reduceAgentCensus(census, system("task_started", { task_id: "agent", task_type: "local_agent", run_id: "agent-run", is_backgrounded: true }));
+    census = reduceAgentCensus(census, system("task_started", { task_id: "bash", task_type: "local_bash", run_id: "bash-run", parent_task_id: "agent", is_backgrounded: true }));
+    expect(workingBackgroundAgents(census)).toEqual({ working: ["agent"], waiting: [] });
+    census = reduceAgentCensus(census, system("task_updated", { task_id: "agent", patch: { status: "completed" } }));
+    expect(workingBackgroundAgents(census)).toEqual({ working: [], waiting: ["agent"] });
+    expect(countWorkingBackgroundAgents(census)).toBe(1);
+    census = reduceAgentCensus(census, system("task_notification", { task_id: "bash", status: "completed" }));
+    expect(workingBackgroundAgents(census)).toEqual({ working: [], waiting: [] });
   });
 });

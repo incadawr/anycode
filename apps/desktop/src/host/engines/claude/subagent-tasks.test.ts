@@ -618,7 +618,7 @@ describe("ClaudeSubagentTasks — an agent resumed by SendMessage", () => {
 });
 
 describe("ClaudeSubagentTasks — background agent count", () => {
-  type Update = { count: number; abandoned: boolean; settledAt?: number };
+  type Update = { count: number; abandoned: boolean; settledAt?: number; waiting?: { toolCallId: string; agentType: string; description: string; startedAt: number }[] };
   function tracker(): { tasks: ClaudeSubagentTasks; updates: Update[] } {
     const updates: Update[] = [];
     return { tasks: new ClaudeSubagentTasks(() => {}, (update) => updates.push(update)), updates };
@@ -669,14 +669,47 @@ describe("ClaudeSubagentTasks — background agent count", () => {
     // The CLI restarts the agent ~15 ms after its command ends.
     vi.advanceTimersByTime(15);
     for (const frame of list.slice(restart)) tasks.onFrame(frame);
-    expect(updates.map((update) => update.count)).toEqual([1, 2, 1]);
+    expect(updates.map((update) => update.count)).toEqual([1, 2, 1, 1, 1]);
     vi.advanceTimersByTime(BACKGROUND_AGENTS_ZERO_HOLD_MS);
     expect(updates).toEqual([
       { count: 1, abandoned: false },
       { count: 2, abandoned: false },
       { count: 1, abandoned: false },
+      // The agent ended its run and waits on its own command: counted, and listed for the deck.
+      { count: 1, abandoned: false, waiting: [{ toolCallId: expect.any(String), agentType: "general-purpose", description: "Run delayed echo command", startedAt: expect.any(Number) }] },
+      // It restarted: no longer waiting, still counted.
+      { count: 1, abandoned: false },
       { count: 0, abandoned: false, settledAt: expect.any(Number) },
     ]);
+  });
+
+  it("lists an agent that ended its run while its own background command runs, until it restarts", () => {
+    const { tasks, updates } = tracker();
+    tasks.onFrame(system("task_started", { task_id: "a", tool_use_id: "toolu_a", task_type: "local_agent", is_backgrounded: true, description: "restarter" }));
+    tasks.onFrame(system("task_started", { task_id: "c", tool_use_id: "toolu_c", task_type: "local_bash", is_backgrounded: true, parent_task_id: "a" }));
+    expect(updates).toEqual([{ count: 1, abandoned: false }]);
+    tasks.onFrame(system("task_notification", { task_id: "a", tool_use_id: "toolu_a", status: "completed" }));
+    const waiting = { toolCallId: "toolu_a", agentType: "agent", description: "restarter", startedAt: expect.any(Number) };
+    expect(updates.at(-1)).toEqual({ count: 1, abandoned: false, waiting: [waiting] });
+    // Nothing else changed: no repeat.
+    tasks.onFrame(system("task_progress", { task_id: "c", description: "still running" }));
+    expect(updates).toHaveLength(2);
+    // The command ends and the CLI restarts the agent: the row goes, the count stays.
+    tasks.onFrame(system("task_notification", { task_id: "c", tool_use_id: "toolu_c", status: "completed" }));
+    tasks.onFrame(system("task_started", { task_id: "a", tool_use_id: "toolu_a", task_type: "local_agent", is_backgrounded: true, description: "restarter" }));
+    expect(updates.at(-1)).toEqual({ count: 1, abandoned: false });
+    tasks.onFrame(system("task_notification", { task_id: "a", tool_use_id: "toolu_a", status: "completed" }));
+    vi.runAllTimers();
+    expect(updates.at(-1)).toEqual({ count: 0, abandoned: false, settledAt: expect.any(Number) });
+  });
+
+  it("drops the waiting list with the abandon", () => {
+    const { tasks, updates } = tracker();
+    tasks.onFrame(system("task_started", { task_id: "a", tool_use_id: "toolu_a", task_type: "local_agent", is_backgrounded: true, description: "restarter" }));
+    tasks.onFrame(system("task_started", { task_id: "c", tool_use_id: "toolu_c", task_type: "local_bash", is_backgrounded: true, parent_task_id: "a" }));
+    tasks.onFrame(system("task_notification", { task_id: "a", tool_use_id: "toolu_a", status: "completed" }));
+    tasks.abandonAll();
+    expect(updates.at(-1)).toEqual({ count: 0, abandoned: true });
   });
 
   it("publishes a real drop to 0 only after the hold", () => {

@@ -26,7 +26,7 @@
  */
 
 import { summarizeChildToolCall, type AgentEvent } from "@anycode/core";
-import { countWorkingBackgroundAgents, EMPTY_AGENT_CENSUS, hasLiveBackgroundLineage, reduceAgentCensus, retireOwnerForeground, type AgentCensus } from "./agent-census.js";
+import { EMPTY_AGENT_CENSUS, hasLiveBackgroundLineage, reduceAgentCensus, retireOwnerForeground, workingBackgroundAgents, type AgentCensus } from "./agent-census.js";
 import type { ClaudeStreamMessage } from "./protocol.js";
 
 /** How long a drop of the background agent count to 0 waits before it is reported; a rise meanwhile cancels it. */
@@ -110,6 +110,10 @@ export function isClaudeSubagentFrame(frame: ClaudeStreamMessage): boolean {
   return frame.type === "system" && TASK_SUBTYPES.has((frame as { subtype?: string }).subtype ?? "");
 }
 
+/** An agent whose run ended while its own background command runs on: the fields its deck row needs. */
+type WaitingAgent = { toolCallId: string; agentType: string; description: string; startedAt: number };
+type BackgroundAgentsUpdate = { count: number; abandoned: boolean; settledAt?: number; waiting?: WaitingAgent[] };
+
 export class ClaudeSubagentTasks {
   /** Live agent tasks keyed by the CLI's `task_id`; removed when the task settles. */
   private readonly tasks = new Map<string, TrackedTask>();
@@ -122,13 +126,15 @@ export class ClaudeSubagentTasks {
    * finished agent under the same task_id, and its new run still needs the
    * original Agent call (the child frames' parent) and the cumulative count.
    */
-  private readonly history = new Map<string, { agentCall: string; toolUses: number }>();
+  private readonly history = new Map<string, { agentCall: string; toolUses: number; card: WaitingAgent }>();
   /** Immutable; only ever reassigned. */
   private census: AgentCensus = EMPTY_AGENT_CENSUS;
   /** The census's count after the last frame. */
   private lastCount = 0;
   /** The count last reported to `onBackgroundAgents`. */
   private publishedCount = 0;
+  /** The waiting agents last reported to `onBackgroundAgents`. */
+  private publishedWaiting: readonly WaitingAgent[] = [];
   /** A pending report of 0, started when the count dropped to it. */
   private zeroHold: ReturnType<typeof setTimeout> | undefined;
   /** When the count dropped to the 0 that is held; reported with it, since the report itself is late. */
@@ -144,7 +150,7 @@ export class ClaudeSubagentTasks {
   constructor(
     private readonly detach: (event: AgentEvent) => void = () => {},
     /** Receives the number of agents working in the background whenever it changes. */
-    private readonly onBackgroundAgents: (update: { count: number; abandoned: boolean; settledAt?: number }) => void = () => {},
+    private readonly onBackgroundAgents: (update: BackgroundAgentsUpdate) => void = () => {},
   ) {}
 
   restorePendingAgentCards(cards: readonly RecoveredClaudeAgentCard[]): void {
@@ -188,7 +194,7 @@ export class ClaudeSubagentTasks {
     const changed = next !== this.census;
     if (changed) {
       this.census = next;
-      this.countChanged(countWorkingBackgroundAgents(next));
+      this.countChanged(workingBackgroundAgents(next));
     }
     const { task, events } = this.translate(frame, options.detached === true);
     if (task?.detached === true) {
@@ -199,6 +205,8 @@ export class ClaudeSubagentTasks {
     if (frame.type === "system" && frame.subtype === "background_tasks_changed" && Array.isArray(frame.tasks)) {
       this.settleOmittedCards(events);
     }
+    // After the card events: a restarted agent's revived start reaches the deck before its waiting row is dropped.
+    if (changed) this.publishWaiting(workingBackgroundAgents(next).waiting);
     return events;
   }
 
@@ -234,11 +242,25 @@ export class ClaudeSubagentTasks {
     }
   }
 
+  /** The counted agents that ended their run and wait on their own command, in census order, as the deck lists them. */
+  private waitingAgents(ids: readonly string[]): WaitingAgent[] {
+    const agents: WaitingAgent[] = [];
+    for (const id of ids) {
+      const task = this.tasks.get(id);
+      const card = task === undefined ? this.history.get(id)?.card : { toolCallId: task.toolCallId, agentType: task.agentType, description: task.description, startedAt: task.startedAt };
+      if (card !== undefined) agents.push(card);
+    }
+    return agents;
+  }
+
   /**
    * Reports a non-zero count at once; a 0 only when it outlasts the hold, so
    * an agent restarted right after its command ends never reads as finished.
+   * The count goes out with the waiting list last published; `publishWaiting`
+   * changes the list afterwards.
    */
-  private countChanged(count: number): void {
+  private countChanged({ working, waiting }: { working: readonly string[]; waiting: readonly string[] }): void {
+    const count = working.length + waiting.length;
     if (count === this.lastCount) return;
     this.lastCount = count;
     if (count === 0) {
@@ -252,12 +274,32 @@ export class ClaudeSubagentTasks {
       return;
     }
     this.cancelZeroHold();
-    if (count !== this.publishedCount) this.publish(count, false);
+    if (count !== this.publishedCount) this.publish(count, false, undefined, this.publishedWaiting);
   }
 
-  private publish(count: number, abandoned: boolean, settledAt?: number): void {
+  /**
+   * Reports a change of the agents that wait on their own command while the
+   * count stays or after it moved. It runs after a frame's card events, so
+   * a restarted agent's revived start reaches the deck before its waiting
+   * row is dropped. A list under a held 0 is not touched: the row bridges
+   * the restart gap.
+   */
+  private publishWaiting(ids: readonly string[]): void {
+    if (this.lastCount === 0 || this.disposed) return;
+    const waiting = this.waitingAgents(ids);
+    if (JSON.stringify(waiting) === JSON.stringify(this.publishedWaiting)) return;
+    this.cancelZeroHold();
+    this.publish(this.lastCount, false, undefined, waiting);
+  }
+
+  private publish(count: number, abandoned: boolean, settledAt?: number, waiting: readonly WaitingAgent[] = []): void {
     this.publishedCount = count;
-    this.onBackgroundAgents({ count, abandoned, ...(settledAt === undefined ? {} : { settledAt }) });
+    this.publishedWaiting = waiting;
+    this.onBackgroundAgents({
+      count, abandoned,
+      ...(settledAt === undefined ? {} : { settledAt }),
+      ...(waiting.length === 0 ? {} : { waiting: [...waiting] }),
+    });
   }
 
   private cancelZeroHold(): void {
@@ -316,7 +358,11 @@ export class ClaudeSubagentTasks {
   private settle(taskId: string, task: TrackedTask): void {
     this.tasks.delete(taskId);
     this.history.delete(taskId);
-    this.history.set(taskId, { agentCall: task.agentCall, toolUses: task.baseToolUses + task.toolCalls });
+    this.history.set(taskId, {
+      agentCall: task.agentCall,
+      toolUses: task.baseToolUses + task.toolCalls,
+      card: { toolCallId: task.toolCallId, agentType: task.agentType, description: task.description, startedAt: task.startedAt },
+    });
   }
 
   private translate(frame: ClaudeStreamMessage, outsideTurn: boolean): { task?: TrackedTask; events: AgentEvent[] } {

@@ -10016,6 +10016,19 @@ it("a detached engine_background_agents event sets engineBackgroundAgents with n
   expect(store.getState().engineBackgroundAgents).toEqual({ count: 2, abandoned: false });
 });
 
+it("keeps the waiting agents of an engine_background_agents event, and drops them with the next one without", () => {
+  const store = createDesktopStore();
+  const waiting = [{ toolCallId: "a", agentType: "agent", description: "restarter", startedAt: 5 }];
+  const send = (event: object) => store.getState().applyHostMessage({ type: "agent_event", turnId: "detached-subagent", event: event as never });
+  send({ type: "engine_background_agents", count: 1, abandoned: false, waiting });
+  expect(store.getState().engineBackgroundAgents).toEqual({ count: 1, abandoned: false, waiting });
+  const kept = store.getState().engineBackgroundAgents;
+  send({ type: "engine_background_agents", count: 1, abandoned: false, waiting: waiting.map(agent => ({ ...agent })) });
+  expect(store.getState().engineBackgroundAgents).toBe(kept);
+  send({ type: "engine_background_agents", count: 1, abandoned: false });
+  expect(store.getState().engineBackgroundAgents).toEqual({ count: 1, abandoned: false });
+});
+
 it("a detached engine_background_agents event sets engineBackgroundAgents during another turn", () => {
   const store = createDesktopStore();
   store.getState().applyHostMessage({ type: "host_ready", workspace: "/ws", mode: "build", model: "m", sessionId: "s" });

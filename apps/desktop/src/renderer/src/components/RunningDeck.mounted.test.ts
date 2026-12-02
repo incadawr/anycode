@@ -818,6 +818,51 @@ describe("RunningDeckHost", () => {
     expect(labels().sort()).toEqual(["general-purpose: Run sleep 12 echo A, running", "general-purpose: Run sleep 18 echo B, running"]);
   });
 
+  it("lists an agent waiting on its own command until it restarts, then shows it once", () => {
+    const list = document.createElement("div");
+    document.body.append(list);
+    const store = createDesktopStore();
+    store.setState({ engine: { id: "claude" } } as never);
+    const deliver = (event: AgentEvent) => store.getState().applyHostMessage({ type: "agent_event", turnId: "detached-subagent", event } as never);
+    mountInto(createElement(TabContext.Provider, { value: { tabId: "t", store } },
+      createElement(RunningDeckHost, { listRef: { current: list }, blocks: [], onJumpToBlock: () => undefined })), list);
+    const waiting = [{ toolCallId: "agent", agentType: "general-purpose", description: "restarter", startedAt: 1 }];
+    act(() => {
+      deliver({ type: "subagent_start", toolCallId: "agent", description: "restarter", agentType: "general-purpose", claudeBackground: { startedAt: 1 } });
+      deliver({ type: "engine_background_agents", count: 1, abandoned: false });
+    });
+    expect(labels()).toEqual(["general-purpose: restarter, running"]);
+    // The run ends while its command runs on: the row stays, now as the waiting one.
+    act(() => {
+      deliver({ type: "subagent_end", toolCallId: "agent", status: "completed", turns: 1, durationMs: 1 });
+      deliver({ type: "engine_background_agents", count: 1, abandoned: false, waiting });
+    });
+    expect(labels()).toEqual(["general-purpose: restarter, running"]);
+    expect(store.getState().liveClaudeAgents.size).toBe(0);
+    // It restarts: the live row replaces the waiting one, never both.
+    act(() => {
+      deliver({ type: "subagent_start", toolCallId: "agent", description: "restarter", agentType: "general-purpose", claudeBackground: { startedAt: 2, revived: true } });
+      expect(labels()).toHaveLength(1);
+      deliver({ type: "engine_background_agents", count: 1, abandoned: false });
+    });
+    expect(labels()).toEqual(["general-purpose: restarter, running"]);
+    act(() => {
+      deliver({ type: "subagent_end", toolCallId: "agent", status: "completed", turns: 2, durationMs: 1 });
+      deliver({ type: "engine_background_agents", count: 0, abandoned: false });
+    });
+    expect(labels()).toEqual([]);
+  });
+
+  it("does not list waiting agents of another engine", () => {
+    const list = document.createElement("div");
+    document.body.append(list);
+    const store = createDesktopStore();
+    store.setState({ engine: { id: "codex" }, engineBackgroundAgents: { count: 1, abandoned: false, waiting: [{ toolCallId: "agent", agentType: "agent", description: "restarter", startedAt: 1 }] } } as never);
+    mountInto(createElement(TabContext.Provider, { value: { tabId: "t", store } },
+      createElement(RunningDeckHost, { listRef: { current: list }, blocks: [], onJumpToBlock: () => undefined })), list);
+    expect(labels()).toEqual([]);
+  });
+
   it("shows a task's own description once it has one, even if a title was cached for it", () => {
     const list = document.createElement("div");
     document.body.append(list);
