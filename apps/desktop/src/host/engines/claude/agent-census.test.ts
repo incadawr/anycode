@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ClaudeStreamMessage } from "./protocol.js";
-import { countWorkingBackgroundAgents, EMPTY_AGENT_CENSUS, reduceAgentCensus, retireOwnerForeground, type AgentCensus } from "./agent-census.js";
+import { countWorkingBackgroundAgents, EMPTY_AGENT_CENSUS, reduceAgentCensus, retireOwnerForeground, summarizeWorkingBackgroundAgents, type AgentCensus } from "./agent-census.js";
 
 const FIXTURES_DIR = join(new URL(".", import.meta.url).pathname, "contract", "fixtures");
 
@@ -67,10 +67,13 @@ describe("agent census over real captures", () => {
   it("w0-23 keeps counting the nested agent while it waits on its own background Bash", () => {
     const list = frames("w0-23-agent-restarted-by-own-task.jsonl");
     const counts: number[] = [];
+    const waiting: string[][] = [];
     let census: AgentCensus = EMPTY_AGENT_CENSUS;
     for (const frame of list) {
       census = reduceAgentCensus(census, frame);
-      counts.push(countWorkingBackgroundAgents(census));
+      const summary = summarizeWorkingBackgroundAgents(census);
+      counts.push(summary.count);
+      waiting.push(summary.waiting.map(([taskId]) => taskId));
     }
     const field = (frame: ClaudeStreamMessage, key: string): unknown => (frame as Record<string, unknown>)[key];
     const settles = (taskId: string) => list.findIndex((frame) =>
@@ -81,6 +84,9 @@ describe("agent census over real captures", () => {
     expect(bashEnd).toBeGreaterThan(agentSettle);
     expect(counts.slice(agentSettle, bashEnd)).toEqual(Array(bashEnd - agentSettle).fill(1));
     expect(counts[bashEnd]).toBe(0);
+    expect(waiting[agentSettle - 1]).toEqual([]);
+    expect(waiting.slice(agentSettle, bashEnd)).toEqual(Array(bashEnd - agentSettle).fill(["ac68cc72eaa3f0ca0"]));
+    expect(waiting[bashEnd]).toEqual([]);
   });
 });
 

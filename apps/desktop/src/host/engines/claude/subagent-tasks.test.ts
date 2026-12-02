@@ -618,7 +618,7 @@ describe("ClaudeSubagentTasks — an agent resumed by SendMessage", () => {
 });
 
 describe("ClaudeSubagentTasks — background agent count", () => {
-  type Update = { count: number; abandoned: boolean; settledAt?: number };
+  type Update = Omit<Extract<AgentEvent, { type: "engine_background_agents" }>, "type">;
   function tracker(): { tasks: ClaudeSubagentTasks; updates: Update[] } {
     const updates: Update[] = [];
     return { tasks: new ClaudeSubagentTasks(() => {}, (update) => updates.push(update)), updates };
@@ -628,6 +628,7 @@ describe("ClaudeSubagentTasks — background agent count", () => {
   };
   const started = (taskId: string): ClaudeStreamMessage => system("task_started", { task_id: taskId, tool_use_id: `toolu_${taskId}`, task_type: "local_agent" });
   const settled = (taskId: string): ClaudeStreamMessage => system("task_updated", { task_id: taskId, patch: { status: "completed" } });
+  const command = (parentTaskId: string): ClaudeStreamMessage => system("task_started", { task_id: "bash", task_type: "local_bash", parent_task_id: parentTaskId });
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -660,22 +661,76 @@ describe("ClaudeSubagentTasks — background agent count", () => {
     expect(updates.every((update) => !update.abandoned)).toBe(true);
   });
 
-  it("w0-23 publishes no 0 while the nested agent waits on its Bash or restarts, only the final one", () => {
+  it("w0-23 publishes the waiting agent and holds its row until the agent restarts", () => {
     const { tasks, updates } = tracker();
     const list = frames("w0-23-agent-restarted-by-own-task.jsonl");
-    const restart = list.findIndex((frame, index) => index > 0 && (frame as { subtype?: string; run_id?: string }).subtype === "task_started" && (frame as { run_id?: string }).run_id === "0mwuleame-d87af27b");
+    const restart = list.findIndex(frame => frame.type === "system" && frame.subtype === "background_tasks_changed"
+      && Array.isArray(frame.tasks) && frame.tasks.some(task => task.run_id === "0mwuleame-d87af27b"));
     expect(restart).toBeGreaterThan(0);
+    vi.setSystemTime(10_000);
     for (const frame of list.slice(0, restart)) tasks.onFrame(frame);
     // The CLI restarts the agent ~15 ms after its command ends.
     vi.advanceTimersByTime(15);
+    expect(updates.at(-1)).toEqual({ count: 1, abandoned: false,
+      waiting: [{ toolCallId: "toolu_01PuFSMmG8MFcirhpVfuSpA4", agentType: "general-purpose", description: "Run delayed echo command", startedAt: 10_000 }],
+    });
     for (const frame of list.slice(restart)) tasks.onFrame(frame);
-    expect(updates.map((update) => update.count)).toEqual([1, 2, 1]);
+    expect(updates.map((update) => update.count)).toEqual([1, 2, 1, 1, 1]);
     vi.advanceTimersByTime(BACKGROUND_AGENTS_ZERO_HOLD_MS);
     expect(updates).toEqual([
       { count: 1, abandoned: false },
       { count: 2, abandoned: false },
       { count: 1, abandoned: false },
+      { count: 1, abandoned: false, waiting: [expect.objectContaining({ toolCallId: "toolu_01PuFSMmG8MFcirhpVfuSpA4" })] },
+      { count: 1, abandoned: false },
       { count: 0, abandoned: false, settledAt: expect.any(Number) },
+    ]);
+  });
+
+  it.each(["hold", "abandon"] as const)("clears a waiting agent when the count drops to zero on %s", (end) => {
+    const { tasks, updates } = tracker();
+    tasks.onFrame(started("a"));
+    tasks.onFrame(command("a"));
+    tasks.onFrame(system("task_notification", { task_id: "a", status: "completed" }));
+    expect(updates).toEqual([
+      { count: 1, abandoned: false },
+      { count: 1, abandoned: false, waiting: [{ toolCallId: "toolu_a", agentType: "agent", description: "", startedAt: expect.any(Number) }] },
+    ]);
+    if (end === "abandon") {
+      tasks.abandonAll();
+      expect(updates.at(-1)).toEqual({ count: 0, abandoned: true });
+    } else {
+      const settledAt = Date.now();
+      tasks.onFrame(settled("bash"));
+      vi.advanceTimersByTime(BACKGROUND_AGENTS_ZERO_HOLD_MS - 1);
+      expect(updates).toHaveLength(2);
+      vi.advanceTimersByTime(1);
+      expect(updates.at(-1)).toEqual({ count: 0, abandoned: false, settledAt });
+    }
+  });
+
+  it("drops a revived agent from the waiting list only after its subagent_start", () => {
+    const log: string[] = [];
+    const tasks = new ClaudeSubagentTasks((event) => log.push(event.type), (update) => log.push(`agents:${update.count}:${update.waiting?.length ?? 0}`));
+    tasks.onFrame(started("a"), { detached: true });
+    tasks.onFrame(command("a"));
+    tasks.onFrame(system("task_notification", { task_id: "a", status: "completed" }));
+    expect(log.slice(-2)).toEqual(["agents:1:1", "subagent_end"]);
+    log.length = 0;
+    tasks.onFrame(started("a"), { detached: true });
+    expect(log).toEqual(["subagent_start", "agents:1:0"]);
+  });
+
+  it.each([true, false])("uses settled task metadata for a late Bash when the tool call is known (%s)", (known) => {
+    const { tasks, updates } = tracker();
+    tasks.onFrame(known ? started("a") : system("task_started", { task_id: "a", task_type: "local_agent" }));
+    tasks.onFrame(system("task_notification", { task_id: "a", status: "completed" }));
+    tasks.onFrame(command("a"));
+    expect(updates).toEqual([
+      { count: 1, abandoned: false },
+      ...(known ? [{ count: 1, abandoned: false,
+        waiting: [{ toolCallId: "toolu_a", agentType: "agent", description: "", startedAt: expect.any(Number) }],
+      }] : []),
     ]);
   });
 

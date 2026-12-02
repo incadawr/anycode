@@ -1357,8 +1357,8 @@ export class Session {
   private readonly presentationJournal: PresentationJournal;
   private readonly detachedCardStates = new Map<string, { start?: WireAgentEvent; startInRing?: boolean; latest?: WireAgentEvent; finished: boolean }>();
   private readonly claudeBackgroundTasks = new Map<string, Extract<WireAgentEvent, { type: "claude_background_task" }>>();
-  /** Latest background-agent count of the engine (Claude CLI today); replayed as a single event, never as history. */
-  private engineBackgroundAgentCount = 0;
+  /** Latest nonzero background-agent update, replayed as a single event, never as history. */
+  private engineBackgroundAgents: Extract<WireAgentEvent, { type: "engine_background_agents" }> | null = null;
   private claudeTurnPreview: { turnId: string; event: Extract<WireAgentEvent, { type: "claude_turn_preview" }> } | null = null;
   private readonly outbound: Outbound;
   /**
@@ -3218,7 +3218,7 @@ export class Session {
     this.presentationJournal.clear();
     this.detachedCardStates.clear();
     this.claudeBackgroundTasks.clear();
-    this.engineBackgroundAgentCount = 0;
+    this.engineBackgroundAgents = null;
   }
 
   private route(raw: unknown, canonicalHydrated = false): void {
@@ -3494,7 +3494,7 @@ export class Session {
           }
         }
         for (const event of this.claudeBackgroundTasks.values()) this.outbound.sendDirect({ type: "agent_event", turnId: "detached-subagent", event });
-        if (this.engineBackgroundAgentCount > 0) this.outbound.sendDirect({ type: "agent_event", turnId: "detached-subagent", event: { type: "engine_background_agents", count: this.engineBackgroundAgentCount, abandoned: false } });
+        if (this.engineBackgroundAgents) this.outbound.sendDirect({ type: "agent_event", turnId: "detached-subagent", event: this.engineBackgroundAgents });
         this.outbound.sendDirect(this.broker.approvalState());
         this.outbound.sendDirect({ type: "context_usage_checkpoint", contextUsage: this.checkpointContextUsage });
         // GitHub #19: re-assert the authoritative title on every ui_ready, as
@@ -5085,6 +5085,7 @@ export class Session {
       committed = true;
       candidate = undefined;
       this.engine = next;
+      this.engineBackgroundAgents = null;
       announceSwitch = () => this.outbound.sendDirect({ type: "engine_switched", requestId: message.requestId, engine: next.id, previousEngine: previousEngine.id,
         ...(this.engineSwitchCoordinator ? { generation: this.engineSwitchCoordinator.generation } : {}),
         projection,
@@ -5298,7 +5299,7 @@ export class Session {
   emitDetachedSubagentEvent(event: AgentEvent): void {
     const wire = sanitizeAgentEvent(event, this.engine.id);
     if (wire.type === "engine_background_agents") {
-      this.engineBackgroundAgentCount = wire.count;
+      this.engineBackgroundAgents = wire.count > 0 ? wire : null;
       this.outbound.sendDirect({ type: "agent_event", turnId: "detached-subagent", event: wire });
       return;
     }

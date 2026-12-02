@@ -363,21 +363,27 @@ export function hasLiveBackgroundLineage(census: AgentCensus, taskId: string): b
   return entry?.kind === "agent" && entry.running && lineageBackgrounded(census, entry);
 }
 
-export function countWorkingBackgroundAgents(census: AgentCensus): number {
+export function summarizeWorkingBackgroundAgents(census: AgentCensus): { count: number; waiting: Array<[string, AgentCensusAgent]> } {
   const delegating = new Set<string>();
-  const waiting = new Set<string>();
+  const commandOwners = new Set<string>();
   for (const entry of census.values()) {
     if (!entry.running || entry.parentTaskId === undefined) continue;
     if (entry.kind === "command") {
-      if (entry.backgrounded) waiting.add(entry.parentTaskId);
+      if (entry.backgrounded) commandOwners.add(entry.parentTaskId);
     } else if (!entry.backgrounded) delegating.add(entry.parentTaskId);
   }
-  let total = 0;
+  let count = 0;
+  const waiting: Array<[string, AgentCensusAgent]> = [];
   for (const [taskId, entry] of census) {
     if (entry.kind !== "agent") continue;
     const working = entry.running && !delegating.has(taskId) && lineageBackgrounded(census, entry);
-    const waits = !entry.running && entry.backgrounded && waiting.has(taskId);
-    if (working || waits) total += 1;
+    const waits = !entry.running && entry.backgrounded && commandOwners.has(taskId);
+    if (working || waits) count += 1;
+    if (waits) waiting.push([taskId, entry]);
   }
-  return total;
+  return { count, waiting };
+}
+
+export function countWorkingBackgroundAgents(census: AgentCensus): number {
+  return summarizeWorkingBackgroundAgents(census).count;
 }

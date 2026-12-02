@@ -251,27 +251,29 @@ it("answers a subagent transcript request from the Claude engine's own session f
 });
 
 const backgroundAgents = (count: number) => ({ type: "engine_background_agents" as const, count, abandoned: false });
+const waitingAgents = { ...backgroundAgents(1), waiting: [{ toolCallId: "agent-call", agentType: "agent", description: "Check fixtures", startedAt: 1 }] };
 const countEvents = (received: HostToUiMessage[]) => received.filter((m) => m.type === "agent_event" && m.event.type === "engine_background_agents");
 
-it("delivers the count live outside the replay ring", async () => {
+it("delivers the count and waiting agents live outside the replay ring", async () => {
   const { received, send, settle, close, session } = await wireFixture();
   try {
     await settle();
     received.length = 0;
-    session.emitDetachedSubagentEvent(backgroundAgents(2));
+    session.emitDetachedSubagentEvent(waitingAgents);
     await settle();
-    expect(countEvents(received)).toEqual([{ type: "agent_event", turnId: "detached-subagent", event: backgroundAgents(2) }]);
+    expect(countEvents(received)).toEqual([{ type: "agent_event", turnId: "detached-subagent", event: waitingAgents }]);
     received.length = 0;
     send({ type: "ui_ready" });
     await settle();
     // one replayed copy (the remembered count), not a ring copy plus a replay
-    expect(countEvents(received)).toHaveLength(1);
+    expect(countEvents(received)).toEqual([{ type: "agent_event", turnId: "detached-subagent", event: waitingAgents }]);
   } finally { await close(); }
 });
 
 it("ui_ready delivers exactly one count event and no history", async () => {
   const { received, send, settle, close, session } = await wireFixture();
   try {
+    session.emitDetachedSubagentEvent(waitingAgents);
     for (const count of [1, 2, 1]) session.emitDetachedSubagentEvent(backgroundAgents(count));
     await settle();
     received.length = 0;
@@ -284,7 +286,7 @@ it("ui_ready delivers exactly one count event and no history", async () => {
 it.each([[[0]], [[1, 0]]])("ui_ready sends no count event when the count is 0 (%j)", async (counts) => {
   const { received, send, settle, close, session } = await wireFixture();
   try {
-    for (const count of counts) session.emitDetachedSubagentEvent(backgroundAgents(count));
+    for (const count of counts) session.emitDetachedSubagentEvent(count === 1 ? waitingAgents : backgroundAgents(count));
     await settle();
     received.length = 0;
     send({ type: "ui_ready" });

@@ -1545,7 +1545,7 @@ export interface DesktopState {
    * The engine's background agent count as the host last reported it (Claude CLI today). `abandoned` = the session ended with work unsettled
    * (it stays true until new work starts). `settledAt` = when a count of 0 really happened, which is earlier than its report.
    */
-  engineBackgroundAgents: { count: number; abandoned: boolean; settledAt?: number };
+  engineBackgroundAgents: Omit<Extract<WireAgentEvent, { type: "engine_background_agents" }>, "type">;
   /** Running Bash/monitor tasks the composer lists (`claudeBackgroundTasks`), kept in step so the per-tab status derivation stays O(1). */
   runningBackgroundTasks: number;
   recentBackgroundChildren: WireBackgroundChild[];
@@ -1967,7 +1967,7 @@ interface SessionSlice {
    * The engine's background agent count as the host last reported it (Claude CLI today). `abandoned` = the session ended with work unsettled
    * (it stays true until new work starts). `settledAt` = when a count of 0 really happened, which is earlier than its report.
    */
-  engineBackgroundAgents: { count: number; abandoned: boolean; settledAt?: number };
+  engineBackgroundAgents: DesktopState["engineBackgroundAgents"];
   /** Running Bash/monitor tasks the composer lists (`claudeBackgroundTasks`), kept in step so the per-tab status derivation stays O(1). */
   runningBackgroundTasks: number;
   recentBackgroundChildren: WireBackgroundChild[];
@@ -5058,13 +5058,16 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
         case "claude_turn_preview":
           set({ claudeTurnPreview: event.preview });
           return;
-        case "engine_background_agents":
-          set(state =>
-            state.engineBackgroundAgents.count === event.count && state.engineBackgroundAgents.abandoned === event.abandoned && state.engineBackgroundAgents.settledAt === event.settledAt
+        case "engine_background_agents": {
+          const { type: _, ...engineBackgroundAgents } = event;
+          set(state => {
+            const { count, abandoned, settledAt, waiting } = state.engineBackgroundAgents;
+            return count === event.count && abandoned === event.abandoned && settledAt === event.settledAt && waiting === event.waiting
               ? state
-              : { engineBackgroundAgents: { count: event.count, abandoned: event.abandoned, ...(event.settledAt === undefined ? {} : { settledAt: event.settledAt }) } },
-          );
+              : { engineBackgroundAgents };
+          });
           return;
+        }
         case "claude_background_task":
           set(state => {
             // A foreground-tracked call is not a background task: never listed (a later move to the background arrives unflagged).
@@ -6799,6 +6802,10 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             const state = get();
             const pending = state.pendingEngineSwitch;
             if (state.engineSwitch && (!pending || pending.requestId !== message.requestId || pending.generation !== message.generation)) return;
+            if (state.engineBackgroundAgents.waiting !== undefined) {
+              const { waiting: _, ...engineBackgroundAgents } = state.engineBackgroundAgents;
+              set({ engineBackgroundAgents });
+            }
             if (message.projection) {
               const { orchestration, ...projection } = message.projection;
               causalFoldEngaged = message.engine === "core";

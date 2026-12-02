@@ -24,6 +24,7 @@ import {
   projectHistoryToBlocks,
   SUBAGENT_ACTIVITY_RING,
   WORKFLOW_ACTIVITY_RING,
+  type DesktopState,
   type FrameScheduler,
   type GitDestructiveIntent,
   type SubagentSubStatus,
@@ -10024,6 +10025,27 @@ it("a detached engine_background_agents event sets engineBackgroundAgents during
   expect(store.getState().engineBackgroundAgents).toEqual({ count: 0, abandoned: true });
   store.getState().applyHostMessage({ type: "agent_event", turnId: "stale", event: { type: "engine_background_agents", count: 5, abandoned: false } });
   expect(store.getState().engineBackgroundAgents).toEqual({ count: 0, abandoned: true });
+});
+
+it("replaces the waiting list even at the same count and clears it on abandon or engine switch", () => {
+  const store = createDesktopStore();
+  store.setState({ engine: { id: "claude" } } as never);
+  const send = (update: DesktopState["engineBackgroundAgents"]) => store.getState().applyHostMessage({
+    type: "agent_event", turnId: "detached-subagent", event: { type: "engine_background_agents", ...update },
+  });
+  const running = { count: 1, abandoned: false };
+  const waiting = [{ toolCallId: "agent", agentType: "agent", description: "Check fixtures", startedAt: 1 }];
+  send(running);
+  send({ ...running, waiting });
+  expect(store.getState().engineBackgroundAgents).toEqual({ ...running, waiting });
+  send(running);
+  expect(store.getState().engineBackgroundAgents).toEqual(running);
+  send({ ...running, waiting });
+  send({ count: 0, abandoned: true });
+  expect(store.getState().engineBackgroundAgents).toEqual({ count: 0, abandoned: true });
+  send({ ...running, waiting });
+  store.getState().applyHostMessage({ type: "engine_switched", requestId: "sw", engine: "core", previousEngine: "claude" });
+  expect(store.getState().engineBackgroundAgents.waiting).toBeUndefined();
 });
 
 it("never lists a foreground-tracked task, and lists it once the CLI moves it to the background", () => {
