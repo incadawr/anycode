@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ExecResult } from "../ports/execution.js";
+import type { BinaryExecRequest, ExecResult } from "../ports/execution.js";
 import type { ToolContext } from "../types/tools.js";
+import { DEFAULT_TOOL_TIMEOUT_MS } from "../types/config.js";
 import type { GrepInput } from "./schemas.js";
 import {
   __resetRgPathCacheForTests,
   buildRgArgs,
   buildTgrepArgs,
+  GrepTimeoutError,
   parseRgJsonEvents,
   resolveRgPath,
   searchWithRipgrep,
@@ -29,6 +31,14 @@ function contextEvent(path: string, lineNumber: number, line: string): string {
   return JSON.stringify({
     type: "context",
     data: { path: { text: path }, lines: { text: `${line}\n` }, line_number: lineNumber },
+  });
+}
+
+/** rg's end-of-scan event: present exactly when the scan reached the end of the tree. */
+function summaryEvent(): string {
+  return JSON.stringify({
+    type: "summary",
+    data: { elapsed_total: { secs: 0, nanos: 1 }, stats: { matches: 0, searches: 1 } },
   });
 }
 
@@ -265,16 +275,51 @@ describe("searchWithRipgrep", () => {
     expect(output.totalMatches).toBe(0);
   });
 
-  it("throws on an unexpected non-zero/non-one exit code so the caller can fall back", async () => {
-    const { ctx } = ctxWithRunBinary(completedResult("regex parse error", 2));
+  it("exit 2 with no summary event (invalid regex / bad arguments) still throws so the caller falls back", async () => {
+    const { ctx } = ctxWithRunBinary(completedResult("", 2));
     await expect(searchWithRipgrep(baseInput(), ctx, "/rg", "/repo", true)).rejects.toThrow();
   });
 
-  it("throws when the process is cancelled or times out", async () => {
+  it("exit 2 with match events but no summary event is not trusted as an answer", async () => {
+    // Only the summary proves rg reached the end of the tree; a mid-scan death
+    // with a few lines of output is an error, not a result.
+    const { ctx } = ctxWithRunBinary(completedResult(matchEvent("/repo/a.ts", 1, "needle"), 2));
+    await expect(searchWithRipgrep(baseInput(), ctx, "/rg", "/repo", true)).rejects.toThrow();
+  });
+
+  it("exit 2 + capture-cap truncation without a summary → answered by rg, truncated, cap named in the warning", async () => {
+    // The cap keeps the HEAD of the stream, so the trailing `summary` event can
+    // be cut off; stdoutTruncated alone proves the scan ran.
+    const result: ExecResult = {
+      ...completedResult(matchEvent("/repo/a.ts", 1, "needle"), 2),
+      stdoutTruncated: true,
+    };
+    const { ctx } = ctxWithRunBinary(result);
+    const warnings: string[] = [];
+
+    const output = await searchWithRipgrep(
+      baseInput({ output_mode: "files_with_matches" }),
+      ctx,
+      "/rg",
+      "/repo",
+      true,
+      DEFAULT_TOOL_TIMEOUT_MS,
+      (warning) => warnings.push(warning),
+    );
+
+    expect(output.files).toEqual(["/repo/a.ts"]);
+    expect(output.totalMatches).toBe(1);
+    expect(output.truncated).toBe(true);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("capture cap");
+    expect(warnings[0]).toContain("exit code 2");
+  });
+
+  it("cancelled still throws", async () => {
     const { ctx } = ctxWithRunBinary({
-      status: "timed_out",
+      status: "cancelled",
       exitCode: null,
-      signal: null,
+      signal: "SIGTERM",
       stdout: "",
       stderr: "",
       stdoutTruncated: false,
@@ -282,6 +327,33 @@ describe("searchWithRipgrep", () => {
       durationMs: 1,
     });
     await expect(searchWithRipgrep(baseInput(), ctx, "/rg", "/repo", true)).rejects.toThrow();
+  });
+
+  it("timed_out with no events → GrepTimeoutError with a narrowing hint (never an empty answer)", async () => {
+    const { ctx } = ctxWithRunBinary({
+      status: "timed_out",
+      exitCode: null,
+      signal: "SIGTERM",
+      stdout: "",
+      stderr: "",
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      durationMs: 120_000,
+    });
+
+    const attempt = searchWithRipgrep(
+      baseInput({ output_mode: "files_with_matches" }),
+      ctx,
+      "/rg",
+      "/repo",
+      true,
+      DEFAULT_TOOL_TIMEOUT_MS,
+      () => {},
+    );
+
+    await expect(attempt).rejects.toBeInstanceOf(GrepTimeoutError);
+    await expect(attempt).rejects.toThrow(/timed out after 120 s/);
+    await expect(attempt).rejects.toThrow(/`path`.*`glob`.*`head_limit`/);
   });
 
   it("throws when ExecutionPort.runBinary is unavailable", async () => {
@@ -293,6 +365,119 @@ describe("searchWithRipgrep", () => {
     } as unknown as ToolContext;
     await expect(searchWithRipgrep(baseInput(), ctx, "/rg", "/repo", true)).rejects.toThrow();
   });
+
+  it("passes a capture cap well above the host's 256 KiB default", async () => {
+    const { ctx, runBinary } = ctxWithRunBinary(completedResult(matchEvent("/repo/a.ts", 1, "needle")));
+
+    await searchWithRipgrep(baseInput(), ctx, "/rg", "/repo", true);
+
+    const request = runBinary.mock.calls[0]?.[0] as BinaryExecRequest;
+    expect(request.maxOutputBytes).toBeGreaterThan(262_144);
+  });
+
+  it("exit 2 + summary with matches → rg's complete-for-readable-paths answer plus a warning, no throw", async () => {
+    const stdout = [
+      matchEvent("/repo/a.ts", 1, "needle"),
+      matchEvent("/repo/a.ts", 5, "needle again"),
+      summaryEvent(),
+    ].join("\n");
+    const { ctx } = ctxWithRunBinary(completedResult(stdout, 2));
+    const warnings: string[] = [];
+
+    const output = await searchWithRipgrep(
+      baseInput({ output_mode: "files_with_matches" }),
+      ctx,
+      "/rg",
+      "/repo",
+      true,
+      DEFAULT_TOOL_TIMEOUT_MS,
+      (warning) => warnings.push(warning),
+    );
+
+    expect(output.files).toEqual(["/repo/a.ts"]);
+    expect(output.totalMatches).toBe(1);
+    expect(output.truncated).toBe(false); // complete for the paths that could be read
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("some paths were unreadable");
+    expect(warnings[0]).toContain("complete for the paths that could be read");
+  });
+
+  it("exit 2 + summary-only stdout (all matches absent, one path unreadable) → empty answer, not a throw", async () => {
+    const { ctx } = ctxWithRunBinary(completedResult(summaryEvent(), 2));
+    const warnings: string[] = [];
+
+    const output = await searchWithRipgrep(
+      baseInput({ output_mode: "files_with_matches" }),
+      ctx,
+      "/rg",
+      "/repo",
+      true,
+      DEFAULT_TOOL_TIMEOUT_MS,
+      (warning) => warnings.push(warning),
+    );
+
+    expect(output.files).toEqual([]);
+    expect(output.totalMatches).toBe(0);
+    expect(output.truncated).toBe(false);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("some paths were unreadable");
+  });
+
+  it("timeout with usable stdout → partial result plus a warning", async () => {
+    const stdout = matchEvent("/repo/a.ts", 1, "needle");
+    const { ctx } = ctxWithRunBinary({
+      status: "timed_out",
+      exitCode: null,
+      signal: "SIGTERM",
+      stdout,
+      stderr: "",
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      durationMs: 120_000,
+    });
+    const warnings: string[] = [];
+
+    const output = await searchWithRipgrep(
+      baseInput(),
+      ctx,
+      "/rg",
+      "/repo",
+      true,
+      DEFAULT_TOOL_TIMEOUT_MS,
+      (warning) => warnings.push(warning),
+    );
+
+    expect(output.matches).toHaveLength(1);
+    expect(output.totalMatches).toBe(1);
+    expect(output.truncated).toBe(true);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("timed out");
+  });
+
+  it("still throws on exit code 2 when there is neither a summary event nor a match", async () => {
+    const { ctx: exitTwo } = ctxWithRunBinary(completedResult("regex parse error", 2));
+    await expect(searchWithRipgrep(baseInput(), exitTwo, "/rg", "/repo", true)).rejects.toThrow();
+  });
+
+  it("a truncated stdout is reported as truncated, never as a complete result", async () => {
+    const { ctx } = ctxWithRunBinary({ ...completedResult(matchEvent("/repo/a.ts", 1, "needle")), stdoutTruncated: true });
+    const warnings: string[] = [];
+
+    const output = await searchWithRipgrep(
+      baseInput({ output_mode: "files_with_matches" }),
+      ctx,
+      "/rg",
+      "/repo",
+      true,
+      DEFAULT_TOOL_TIMEOUT_MS,
+      (warning) => warnings.push(warning),
+    );
+
+    expect(output.files).toEqual(["/repo/a.ts"]);
+    expect(output.truncated).toBe(true);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("capture cap");
+  });
 });
 
 describe("resolveRgPath", () => {
@@ -302,30 +487,102 @@ describe("resolveRgPath", () => {
 
   it("memoizes a successful import across calls", async () => {
     const importer = vi.fn().mockResolvedValue({ rgPath: "/opt/rg" });
-    expect(await resolveRgPath(importer)).toBe("/opt/rg");
-    expect(await resolveRgPath(importer)).toBe("/opt/rg");
+    // Existence is injected: every candidate is verified, and a real rg binary
+    // in this checkout must not stand in for the fixture path.
+    const options = { candidates: () => [], exists: () => true };
+    expect(await resolveRgPath(importer, options)).toBe("/opt/rg");
+    expect(await resolveRgPath(importer, options)).toBe("/opt/rg");
     expect(importer).toHaveBeenCalledTimes(1);
   });
 
   it("caches undefined when the import fails, without retrying", async () => {
     const importer = vi.fn().mockRejectedValue(new Error("module not found"));
-    expect(await resolveRgPath(importer)).toBeUndefined();
-    expect(await resolveRgPath(importer)).toBeUndefined();
+    // No fallbacks: a real rg binary on this machine would otherwise win.
+    const options = { candidates: () => [] };
+    expect(await resolveRgPath(importer, options)).toBeUndefined();
+    expect(await resolveRgPath(importer, options)).toBeUndefined();
     expect(importer).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to a direct candidate when the wrapper import fails (packaged app: platform package is unpacked-only)", async () => {
+    const importer = vi.fn().mockRejectedValue(new Error("Could not find @vscode/ripgrep-darwin-arm64"));
+    const packed =
+      "/Applications/AnyCode.app/Contents/Resources/app.asar/node_modules/@vscode/ripgrep-darwin-arm64/bin/rg";
+    const unpackedPath =
+      "/Applications/AnyCode.app/Contents/Resources/app.asar.unpacked/node_modules/@vscode/ripgrep-darwin-arm64/bin/rg";
+    const seen: string[] = [];
+
+    const resolved = await resolveRgPath(importer, {
+      candidates: () => [packed],
+      exists: (path) => {
+        seen.push(path);
+        return path === unpackedPath;
+      },
+    });
+
+    expect(resolved).toBe(unpackedPath);
+    expect(seen).toEqual([unpackedPath]); // the unpacked rewrite wins, the packed path is never probed
+  });
+
+  it("returns undefined when neither the wrapper nor a direct candidate exists", async () => {
+    const importer = vi.fn().mockRejectedValue(new Error("module not found"));
+    expect(await resolveRgPath(importer, { candidates: () => ["/nope/rg"], exists: () => false })).toBeUndefined();
+  });
+
+  it("does not return a wrapper rgPath that does not exist on disk; falls through to candidates", async () => {
+    const importer = vi.fn().mockResolvedValue({ rgPath: "/opt/missing-rg" });
+    const seen: string[] = [];
+    const resolved = await resolveRgPath(importer, {
+      candidates: () => ["/opt/fallback-rg"],
+      exists: (path) => {
+        seen.push(path);
+        return path === "/opt/fallback-rg";
+      },
+    });
+
+    expect(resolved).toBe("/opt/fallback-rg");
+    expect(seen).toEqual(["/opt/missing-rg", "/opt/fallback-rg"]);
+  });
+
+  it("returns undefined when the wrapper rgPath does not exist and there are no fallbacks", async () => {
+    const importer = vi.fn().mockResolvedValue({ rgPath: "/opt/missing-rg" });
+    expect(await resolveRgPath(importer, { candidates: () => [], exists: () => false })).toBeUndefined();
+  });
+
+  it("returns an already-unpacked path byte-identical (the rewrite is idempotent)", async () => {
+    const alreadyUnpacked =
+      "/Applications/AnyCode.app/Contents/Resources/app.asar.unpacked/node_modules/@vscode/ripgrep-darwin-arm64/bin/rg";
+    const importer = vi.fn().mockResolvedValue({ rgPath: alreadyUnpacked });
+    const seen: string[] = [];
+
+    const resolved = await resolveRgPath(importer, {
+      candidates: () => [],
+      exists: (path) => {
+        seen.push(path);
+        return true;
+      },
+    });
+
+    expect(resolved).toBe(alreadyUnpacked);
+    expect(seen).toEqual([alreadyUnpacked]); // probed exactly once, never re-rewritten
+    expect(resolved).not.toContain("app.asar.unpacked.unpacked");
   });
 
   it("rewrites an app.asar path to app.asar.unpacked (packaged Electron asar fix)", async () => {
     const importer = vi.fn().mockResolvedValue({
       rgPath: "/Applications/AnyCode.app/Contents/Resources/app.asar/node_modules/@vscode/ripgrep-darwin-arm64/bin/rg",
     });
-    expect(await resolveRgPath(importer)).toBe(
-      "/Applications/AnyCode.app/Contents/Resources/app.asar.unpacked/node_modules/@vscode/ripgrep-darwin-arm64/bin/rg",
+    const unpackedPath =
+      "/Applications/AnyCode.app/Contents/Resources/app.asar.unpacked/node_modules/@vscode/ripgrep-darwin-arm64/bin/rg";
+
+    expect(await resolveRgPath(importer, { candidates: () => [], exists: (path) => path === unpackedPath })).toBe(
+      unpackedPath,
     );
   });
 
   it("leaves a path without app.asar byte-identical (inert outside packaged Electron)", async () => {
     const plain = "/Users/dev/anycode/node_modules/@vscode/ripgrep-darwin-arm64/bin/rg";
     const importer = vi.fn().mockResolvedValue({ rgPath: plain });
-    expect(await resolveRgPath(importer)).toBe(plain);
+    expect(await resolveRgPath(importer, { candidates: () => [], exists: () => true })).toBe(plain);
   });
 });

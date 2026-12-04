@@ -194,7 +194,11 @@ describe("grepTool — ripgrep fallback (hermetic, no binary required)", () => {
     // exactly the "@vscode/ripgrep import throws" scenario grep.ts's internal
     // (argument-less) resolveRgPath() call reads on its next invocation.
     __resetRgPathCacheForTests();
-    await resolveRgPath(() => Promise.reject(new Error("no binary in this environment")));
+    // `{ candidates: () => [] }` keeps the direct fallbacks out of it: a real rg
+    // binary on this machine would otherwise rescue the "no binary" scenario.
+    await resolveRgPath(() => Promise.reject(new Error("no binary in this environment")), {
+      candidates: () => [],
+    });
 
     tmpDir = await setupParityTree();
     const result = await grepTool.handler(
@@ -221,6 +225,59 @@ describe("grepTool — ripgrep fallback (hermetic, no binary required)", () => {
     expect(result.ok).toBe(true);
     expect(result.output?.files?.length).toBe(3);
   });
+
+  it("JS path skips hidden entries, like the rg tier's default", async () => {
+    __resetRgPathCacheForTests();
+    await resolveRgPath(() => Promise.reject(new Error("no binary in this environment")), { candidates: () => [] });
+
+    tmpDir = await setupParityTree();
+    await fs.writeFile(join(tmpDir, ".hidden.ts"), "needle in a hidden file\n");
+    await fs.mkdir(join(tmpDir, ".hiddendir"));
+    await fs.writeFile(join(tmpDir, ".hiddendir", "x.ts"), "needle in a hidden dir\n");
+
+    const result = await grepTool.handler(
+      { pattern: "needle", output_mode: "files_with_matches", "-n": true, head_limit: 0, multiline: false },
+      ctxFor(tmpDir),
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.output?.files?.length).toBe(3);
+    expect((result.output?.files ?? []).some((p) => p.includes(".hidden"))).toBe(false);
+  });
+
+  it("JS path skips binary files instead of regex-matching their bytes", async () => {
+    __resetRgPathCacheForTests();
+    await resolveRgPath(() => Promise.reject(new Error("no binary in this environment")), { candidates: () => [] });
+
+    tmpDir = await setupParityTree();
+    await fs.writeFile(join(tmpDir, "blob.bin"), "needle\u0000\u0001binary payload\n");
+
+    const result = await grepTool.handler(
+      { pattern: "needle", output_mode: "files_with_matches", "-n": true, head_limit: 0, multiline: false },
+      ctxFor(tmpDir),
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.output?.files?.length).toBe(3);
+    expect((result.output?.files ?? []).some((p) => p.endsWith("blob.bin"))).toBe(false);
+  });
+
+  it("JS path skips files above the read ceiling instead of reading them whole", async () => {
+    __resetRgPathCacheForTests();
+    await resolveRgPath(() => Promise.reject(new Error("no binary in this environment")), { candidates: () => [] });
+
+    tmpDir = await setupParityTree();
+    await fs.writeFile(join(tmpDir, "huge.ts"), `${"x".repeat(9 * 1024 * 1024)}\nneedle\n`);
+
+    const result = await grepTool.handler(
+      { pattern: "needle", output_mode: "files_with_matches", "-n": true, head_limit: 0, multiline: false },
+      ctxFor(tmpDir),
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.output?.files?.length).toBe(3);
+    expect((result.output?.files ?? []).some((p) => p.endsWith("huge.ts"))).toBe(false);
+  });
 });
 
 describe.skipIf(!rgAvailable)("grepTool — rg/JS backend parity", () => {
@@ -235,7 +292,9 @@ describe.skipIf(!rgAvailable)("grepTool — rg/JS backend parity", () => {
     // Same memoization caveat as the fallback tests above: clear the cache
     // before forcing a rejection, otherwise an already-cached real path wins.
     __resetRgPathCacheForTests();
-    await resolveRgPath(() => Promise.reject(new Error("forced JS path for parity comparison")));
+    await resolveRgPath(() => Promise.reject(new Error("forced JS path for parity comparison")), {
+      candidates: () => [],
+    });
     const result = await grepTool.handler(input, ctx);
     __resetRgPathCacheForTests();
     return result;
@@ -479,7 +538,10 @@ describe("grepTool — tgrep backend selection", () => {
     // deterministic rg tier regardless of the host environment: the forced
     // path is what grep.ts spawns, and the stub answers it with the fresh scan
     __resetRgPathCacheForTests();
-    await resolveRgPath(() => Promise.resolve({ rgPath: "/usr/bin/rg-stub" }));
+    await resolveRgPath(() => Promise.resolve({ rgPath: "/usr/bin/rg-stub" }), {
+      candidates: () => [],
+      exists: (path) => path === "/usr/bin/rg-stub",
+    });
 
     const result = await grepTool.handler(
       { pattern: "needle", output_mode: "files_with_matches", "-n": true, head_limit: 0, multiline: false },
@@ -506,7 +568,10 @@ describe("grepTool — tgrep backend selection", () => {
     tmpDir = await setupTree();
     const { ctx, runBinary } = tgrepStubCtx(tmpDir); // non-zero NDJSON by default
     __resetRgPathCacheForTests();
-    await resolveRgPath(() => Promise.resolve({ rgPath: "/usr/bin/rg-stub" }));
+    await resolveRgPath(() => Promise.resolve({ rgPath: "/usr/bin/rg-stub" }), {
+      candidates: () => [],
+      exists: (path) => path === "/usr/bin/rg-stub",
+    });
 
     const result = await grepTool.handler(
       { pattern: "needle", output_mode: "files_with_matches", "-n": true, head_limit: 0, multiline: false },
@@ -529,7 +594,10 @@ describe("grepTool — tgrep backend selection", () => {
     // both tiers answer zero: tgrep exit 1 + an rg re-check with empty stdout
     const { ctx, runBinary } = tgrepStubCtx(tmpDir, { tgrepZeroMatch: true, rgServes: true, rgZeroMatch: true });
     __resetRgPathCacheForTests();
-    await resolveRgPath(() => Promise.resolve({ rgPath: "/usr/bin/rg-stub" }));
+    await resolveRgPath(() => Promise.resolve({ rgPath: "/usr/bin/rg-stub" }), {
+      candidates: () => [],
+      exists: (path) => path === "/usr/bin/rg-stub",
+    });
 
     const result = await grepTool.handler(
       { pattern: "needle", output_mode: "files_with_matches", "-n": true, head_limit: 0, multiline: false },
@@ -601,7 +669,10 @@ describe("grepTool — tgrep capped stdout falls through the ladder (cross-revie
     tmpDir = await mkdtemp(join(tmpdir(), "anycode-grep-cap-"));
     await fs.writeFile(join(tmpDir, "a.ts"), "needle one\n");
     await fs.writeFile(join(tmpDir, "b.ts"), "needle two\n");
-    await resolveRgPath(() => Promise.resolve({ rgPath: "/usr/bin/rg-stub" }));
+    await resolveRgPath(() => Promise.resolve({ rgPath: "/usr/bin/rg-stub" }), {
+      candidates: () => [],
+      exists: (path) => path === "/usr/bin/rg-stub",
+    });
 
     const rgEvent = (file: string, n: number): string =>
       JSON.stringify({ type: "match", data: { path: { text: file }, lines: { text: "needle\n" }, line_number: n, absolute_offset: 0, submatches: [] } });
@@ -666,7 +737,10 @@ describe("grepTool — tgrep + rg re-check stay inside the tool budget (cross-re
   it("a slow zero-match tgrep scan leaves the rg re-check only the remaining budget; tgrep's own spawn is capped", async () => {
     tmpDir = await mkdtemp(join(tmpdir(), "anycode-grep-budget-"));
     await fs.writeFile(join(tmpDir, "a.ts"), "needle\n");
-    await resolveRgPath(() => Promise.resolve({ rgPath: "/usr/bin/rg-stub" }));
+    await resolveRgPath(() => Promise.resolve({ rgPath: "/usr/bin/rg-stub" }), {
+      candidates: () => [],
+      exists: (path) => path === "/usr/bin/rg-stub",
+    });
 
     const runBinary = vi.fn((req: BinaryExecRequest): Promise<ExecResult> => {
       const base = { signal: null, stderr: "", stderrTruncated: false, stdoutTruncated: false, durationMs: 1 };
@@ -700,5 +774,243 @@ describe("grepTool — tgrep + rg re-check stay inside the tool budget (cross-re
     expect(rgRecheck).toBeDefined();
     // tgrep spent 70 s of the 120 s tool budget; rg may only use what is left
     expect(rgRecheck?.timeoutMs).toBeLessThanOrEqual(DEFAULT_TOOL_TIMEOUT_MS - 70_000);
+  });
+});
+
+// ── tier visibility — hermetic, no real binaries ──
+
+describe("grepTool — tier visibility (which backend answered)", () => {
+  let tmpDir: string;
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    __resetRgPathCacheForTests();
+    __resetTgrepPathCacheForTests();
+    if (tmpDir) await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  async function setupTree(): Promise<string> {
+    const dir = await mkdtemp(join(tmpdir(), "anycode-grep-tier-"));
+    await fs.writeFile(join(dir, "a.ts"), "const needle = 1;\n");
+    return dir;
+  }
+
+  function rgNdjson(path: string): string {
+    return JSON.stringify({
+      type: "match",
+      data: {
+        path: { text: path },
+        lines: { text: "needle\n" },
+        line_number: 1,
+        absolute_offset: 0,
+        submatches: [{ match: { text: "needle" }, start: 0, end: 6 }],
+      },
+    });
+  }
+
+  /** rg's end-of-scan event: proof that rg finished walking the tree. */
+  function rgSummary(): string {
+    return JSON.stringify({
+      type: "summary",
+      data: { elapsed_total: { secs: 0, nanos: 1 }, stats: { matches: 0, searches: 1 } },
+    });
+  }
+
+  function resetToStubRg(): Promise<string | undefined> {
+    __resetRgPathCacheForTests();
+    return resolveRgPath(() => Promise.resolve({ rgPath: "/usr/bin/rg-stub" }), {
+      candidates: () => [],
+      exists: (path) => path === "/usr/bin/rg-stub",
+    });
+  }
+
+  function ctxWithRgStub(cwd: string, result: ExecResult): ToolContext {
+    const runBinary = vi.fn((_req: BinaryExecRequest): Promise<ExecResult> => Promise.resolve(result));
+    return {
+      toolCallId: "t1",
+      abortSignal: new AbortController().signal,
+      cwd,
+      ports: { fs, exec: { run: vi.fn(), runBinary }, http: new NodeHttpAdapter(), todos: new InMemoryTodoStore() },
+    };
+  }
+
+  function loggedWarnings(warn: { mock: { calls: unknown[][] } }): string {
+    return warn.mock.calls.map((call) => call.map(String).join(" ")).join("\n");
+  }
+
+  it("a clean rg answer emits no console.warn", async () => {
+    tmpDir = await setupTree();
+    await resetToStubRg();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const result = await grepTool.handler(
+      { pattern: "needle", output_mode: "files_with_matches", "-n": true, head_limit: 0, multiline: false },
+      ctxWithRgStub(tmpDir, completedResult([rgNdjson(join(tmpDir, "a.ts")), rgSummary()].join("\n"))),
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.output?.files).toEqual([join(tmpDir, "a.ts")]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("exit 2 + summary with matches → warned but answered by rg (complete for readable paths, not truncated)", async () => {
+    tmpDir = await setupTree();
+    await resetToStubRg();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const result = await grepTool.handler(
+      { pattern: "needle", output_mode: "files_with_matches", "-n": true, head_limit: 0, multiline: false },
+      ctxWithRgStub(tmpDir, completedResult([rgNdjson(join(tmpDir, "a.ts")), rgSummary()].join("\n"), 2)),
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.output?.files).toEqual([join(tmpDir, "a.ts")]); // rg's answer, not the JS walk
+    expect(result.output?.truncated).toBe(false); // not a size cap: complete for readable paths
+    const logged = loggedWarnings(warn);
+    expect(logged).toContain("some paths were unreadable");
+    expect(logged).toContain("complete for the paths that could be read");
+    expect(logged).not.toContain("js tier");
+  });
+
+  it("exit 2 + summary-only stdout → empty rg answer; the matching file on disk is NOT walked by JS", async () => {
+    tmpDir = await setupTree(); // a.ts matches "needle": the JS walker would return it
+    await resetToStubRg();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const result = await grepTool.handler(
+      { pattern: "needle", output_mode: "files_with_matches", "-n": true, head_limit: 0, multiline: false },
+      ctxWithRgStub(tmpDir, completedResult(rgSummary(), 2)),
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.output?.files).toEqual([]); // zero matches is a valid answer, not a reason to walk
+    expect(result.output?.totalMatches).toBe(0);
+    expect(loggedWarnings(warn)).toContain("some paths were unreadable");
+  });
+
+  it("exit 2 without a summary event (invalid regex shape) → throws inside rg and the JS walker answers", async () => {
+    tmpDir = await setupTree();
+    await resetToStubRg();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const result = await grepTool.handler(
+      { pattern: "needle", output_mode: "files_with_matches", "-n": true, head_limit: 0, multiline: false },
+      ctxWithRgStub(tmpDir, completedResult("", 2)),
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.output?.files).toEqual([join(tmpDir, "a.ts")]); // JS fallback found it
+    const logged = loggedWarnings(warn);
+    expect(logged).toContain("rg tier unavailable");
+    expect(logged).toContain("js tier");
+  });
+
+  it("timed_out with no events → ok:false with a narrowing hint, no JS walk", async () => {
+    tmpDir = await setupTree(); // a.ts matches: the JS walker would return it
+    await resetToStubRg();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const result = await grepTool.handler(
+      { pattern: "needle", output_mode: "files_with_matches", "-n": true, head_limit: 0, multiline: false },
+      ctxWithRgStub(tmpDir, {
+        status: "timed_out",
+        exitCode: null,
+        signal: "SIGTERM",
+        stdout: "",
+        stderr: "",
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        durationMs: DEFAULT_TOOL_TIMEOUT_MS,
+      }),
+    );
+
+    expect(result.ok).toBe(false);
+    expect(result.output).toBeUndefined(); // no false "0 matches"
+    expect(result.error).toContain("timed out");
+    expect(result.error).toContain("120 s");
+    expect(result.error).toContain("`glob`");
+    expect(result.error).toContain("`head_limit`");
+    expect(loggedWarnings(warn)).not.toContain("js tier"); // the walker never answered
+  });
+
+  it("exit 2 + capture-cap truncation without a summary → answered by rg, not the JS walker", async () => {
+    tmpDir = await setupTree();
+    await resetToStubRg();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const result = await grepTool.handler(
+      { pattern: "needle", output_mode: "files_with_matches", "-n": true, head_limit: 0, multiline: false },
+      ctxWithRgStub(tmpDir, {
+        ...completedResult(rgNdjson(join(tmpDir, "a.ts")), 2),
+        stdoutTruncated: true,
+      }),
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.output?.files).toEqual([join(tmpDir, "a.ts")]);
+    expect(result.output?.truncated).toBe(true);
+    const logged = loggedWarnings(warn);
+    expect(logged).toContain("capture cap");
+    expect(logged).toContain("exit code 2");
+    expect(logged).not.toContain("rg tier unavailable");
+  });
+
+  it("tgrep zero-match + rg re-check timing out with no events → ok:false; the stale zero is never returned", async () => {
+    vi.stubEnv("ANYCODE_GREP_BACKEND", "tgrep");
+    vi.stubEnv("ANYCODE_TGREP_BIN", "/usr/bin/tgrep");
+    __resetTgrepPathCacheForTests();
+    tmpDir = await setupTree(); // a.ts matches: neither rg nor the JS walker may answer "0"
+    await resetToStubRg();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const runBinary = vi.fn((req: BinaryExecRequest): Promise<ExecResult> => {
+      if (req.args.includes("--version")) return Promise.resolve(completedResult("tgrep 0.1.0"));
+      if (req.args.includes("--no-max-filesize")) return Promise.resolve(completedResult("", 1)); // stale index: zero
+      return Promise.resolve({
+        status: "timed_out",
+        exitCode: null,
+        signal: "SIGTERM",
+        stdout: "",
+        stderr: "",
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        durationMs: 1_000,
+      });
+    });
+    const ctx: ToolContext = {
+      toolCallId: "t1",
+      abortSignal: new AbortController().signal,
+      cwd: tmpDir,
+      ports: { fs, exec: { run: vi.fn(), runBinary }, http: new NodeHttpAdapter(), todos: new InMemoryTodoStore() },
+    };
+
+    const result = await grepTool.handler(
+      { pattern: "needle", output_mode: "files_with_matches", "-n": true, head_limit: 0, multiline: false },
+      ctx,
+    );
+
+    expect(result.ok).toBe(false);
+    expect(result.output).toBeUndefined(); // tgrep's zero and an empty "0 matches" are both wrong answers
+    expect(result.error).toContain("timed out");
+    const rgRecheck = runBinary.mock.calls.find((call) => (call[0] as BinaryExecRequest).file === "/usr/bin/rg-stub");
+    expect(rgRecheck).toBeDefined();
+    expect(loggedWarnings(warn)).not.toContain("js tier"); // the walker never answered
+  });
+
+  it("names the js tier when no rg binary resolves", async () => {
+    tmpDir = await setupTree();
+    __resetRgPathCacheForTests();
+    await resolveRgPath(() => Promise.reject(new Error("no binary in this environment")), { candidates: () => [] });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const result = await grepTool.handler(
+      { pattern: "needle", output_mode: "files_with_matches", "-n": true, head_limit: 0, multiline: false },
+      ctxFor(tmpDir),
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.output?.files).toEqual([join(tmpDir, "a.ts")]);
+    expect(loggedWarnings(warn)).toContain("js tier");
   });
 });
