@@ -33,6 +33,14 @@ export const MINIMAX_PROVIDER_NAMES = ["MiniMax", "MiniMax (China)"] as const;
 /** The MiniMax model that supports the effort enum. */
 export const MINIMAX_EFFORT_MODEL = "MiniMax-M3.1-Flash";
 
+/**
+ * Every MiniMax model that rides the effort enum. The Anthropic-API page
+ * (checked 2026-12-04) lists MiniMax-M4 next to M3.1-Flash: "accepts low,
+ * medium, high, xhigh, and max", "both default to max when omitted", and M4
+ * "always think[s]; sending disabled returns 400".
+ */
+export const MINIMAX_EFFORT_MODELS = [MINIMAX_EFFORT_MODEL, "MiniMax-M4"] as const;
+
 /** The MiniMax model with no effort vocabulary and thinking off by default. */
 export const MINIMAX_PLAIN_MODEL = "MiniMax-M3";
 
@@ -56,11 +64,11 @@ export function isMiniMaxModel(providerName?: string, modelId?: string): boolean
   if (!isMiniMaxProvider(providerName)) {
     return false;
   }
-  return modelId === MINIMAX_EFFORT_MODEL || modelId === MINIMAX_PLAIN_MODEL;
+  return isMiniMaxEffortModelId(modelId) || modelId === MINIMAX_PLAIN_MODEL;
 }
 
 /**
- * True when this MiniMax model rides the effort enum (M3.1-Flash).
+ * True when this MiniMax model rides the effort enum (M4, M3.1-Flash).
  *
  * `MiniMax-M3` documents no effort levels at all ("output_config.effort —
  * Fully Supported: Tunes thinking depth for MiniMax-M3.1-Flash"), so it is
@@ -68,7 +76,11 @@ export function isMiniMaxModel(providerName?: string, modelId?: string): boolean
  * endpoint may reject.
  */
 export function isMiniMaxEffortModel(providerName?: string, modelId?: string): boolean {
-  return isMiniMaxProvider(providerName) && modelId === MINIMAX_EFFORT_MODEL;
+  return isMiniMaxProvider(providerName) && isMiniMaxEffortModelId(modelId);
+}
+
+function isMiniMaxEffortModelId(modelId?: string): boolean {
+  return (MINIMAX_EFFORT_MODELS as readonly string[]).includes(modelId ?? "");
 }
 
 /** Identify a balance error locally without exposing the key or provider body. */

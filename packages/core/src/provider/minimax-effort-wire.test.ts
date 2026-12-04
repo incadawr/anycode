@@ -180,6 +180,28 @@ describe("MiniMax reasoning-effort mapping over the real @ai-sdk/anthropic wire"
     }
   });
 
+  it("MiniMax-M4 rides the same effort enum, with no thinking key", async () => {
+    stubFetch();
+    const { port, requestFor } = minimaxPort("MiniMax", "MiniMax-M4");
+
+    for (const level of EFFORT_LEVELS) {
+      const events = await drain(port.streamText(requestFor(level)));
+      expect(events.filter((event) => event.type === "error")).toEqual([]);
+    }
+
+    // Without the enum the endpoint applies its own `max` to every turn.
+    expect(captured.map((capture) => capture.body.output_config)).toMatchObject([
+      { effort: "low" },
+      { effort: "medium" },
+      { effort: "high" },
+      { effort: "xhigh" },
+      { effort: "max" },
+    ]);
+    for (const capture of captured) {
+      expect(capture.body.thinking).toBeUndefined();
+    }
+  });
+
   it("max_tokens is the requested ceiling, with no budget added on top", async () => {
     stubFetch();
     const { port, requestFor } = minimaxPort("MiniMax", "MiniMax-M3.1-Flash");
