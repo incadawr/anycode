@@ -26,17 +26,25 @@ vi.mock("./TodoPanel.js", () => ({
   },
 }));
 
-const SPACING = { gap: 8, chipZone: 56, floorRows: 3, rowHeight: 44, defaultTop: 12 } as const;
+const SPACING = { gap: 8, chipZone: 56, floorRows: 3, rowHeight: 44, defaultTop: 12, minWidth: 320 } as const;
 const card = (left: number, right: number, bottom: number) => ({ left, right, bottom });
 
 describe("deckPlacement", () => {
-  it("drops below the todo card when the card overlaps the deck horizontally", () => {
+  it("keeps the default top and ends the rows beside the todo card when the card overlaps the deck horizontally", () => {
+    // Deck 100..700, card from 500: the rows end at 492 (the card's left minus the gap), so 208px stay free on the right.
     const p = deckPlacement({ left: 100, width: 600 }, card(500, 760, 200), SPACING, 900);
-    expect(p).toEqual({ top: 208, chipOnly: false, maxHeight: 900 - 208 - 56 });
+    expect(p).toEqual({ top: "default", chipOnly: false, maxHeight: 900 - 12 - 56, insetRight: 208 });
+  });
+
+  it("needs minWidth beside the card for rows, and shows the chip only below it", () => {
+    // Room beside the card is 500 - 8 - 172 = 320: exactly minWidth keeps the rows.
+    expect(deckPlacement({ left: 172, width: 528 }, card(500, 760, 200), SPACING, 900)).toMatchObject({ top: "default", chipOnly: false, insetRight: 208 });
+    // One pixel less: the chip only, still at the default top and still clear of the card.
+    expect(deckPlacement({ left: 173, width: 527 }, card(500, 760, 200), SPACING, 900, { width: 90, height: 24 })).toEqual({ top: "default", chipOnly: true, maxHeight: 900 - 12 - 56, insetRight: 208 });
   });
 
   it("stays at the default top with no card, or a card beside the deck", () => {
-    expect(deckPlacement({ left: 100, width: 600 }, null, SPACING, 900)).toEqual({ top: "default", chipOnly: false, maxHeight: 900 - 12 - 56 });
+    expect(deckPlacement({ left: 100, width: 600 }, null, SPACING, 900)).toEqual({ top: "default", chipOnly: false, maxHeight: 900 - 12 - 56, insetRight: 0 });
     expect(deckPlacement({ left: 100, width: 600 }, card(720, 980, 400), SPACING, 900).top).toBe("default");
     expect(deckPlacement({ left: 100, width: 600 }, card(700, 960, 400), SPACING, 900).top).toBe("default");
   });
@@ -56,7 +64,7 @@ describe("deckPlacement", () => {
   it("drops the chip below the todo card in a narrow pane where it would paint over the card", () => {
     // The pane is so narrow that the card (from 40) covers the start of the deck's box (from 16): a chip at the default top paints over its header.
     const p = deckPlacement({ left: 16, width: 280 }, card(40, 296, 400), SPACING, 520, { width: 90, height: 24 });
-    expect(p).toEqual({ top: 408, chipOnly: true, maxHeight: 520 - 408 - 56 });
+    expect(p).toEqual({ top: 408, chipOnly: true, maxHeight: 520 - 408 - 56, insetRight: 0 });
     // The chip is measured only once it has rendered, so the first pass has no box and keeps the default top.
     expect(deckPlacement({ left: 16, width: 280 }, card(40, 296, 400), SPACING, 520).top).toBe("default");
   });
@@ -76,11 +84,12 @@ describe("deckPlacement", () => {
     expect(deckPlacement({ left: 16, width: 340 }, card(300, 560, 400), SPACING, 520, { width: 285, height: 24 }).top).toBe(408);
   });
 
-  it("computes maxHeight from the list height, the top and the chip zone", () => {
-    expect(deckPlacement({ left: 0, width: 600 }, card(300, 560, 100), SPACING, 700).maxHeight).toBe(700 - 108 - 56);
+  it("computes maxHeight from the list height, the default top and the chip zone", () => {
+    // Deck 0..600, card from 400: 392px beside the card.
+    expect(deckPlacement({ left: 0, width: 600 }, card(400, 660, 100), SPACING, 700).maxHeight).toBe(700 - 12 - 56);
     // exactly the floor (3 rows) is enough room
-    expect(deckPlacement({ left: 0, width: 600 }, card(300, 560, 100), SPACING, 108 + 56 + 132).chipOnly).toBe(false);
-    expect(deckPlacement({ left: 0, width: 600 }, card(300, 560, 100), SPACING, 108 + 56 + 131).chipOnly).toBe(true);
+    expect(deckPlacement({ left: 0, width: 600 }, card(400, 660, 100), SPACING, 12 + 56 + 132).chipOnly).toBe(false);
+    expect(deckPlacement({ left: 0, width: 600 }, card(400, 660, 100), SPACING, 12 + 56 + 131).chipOnly).toBe(true);
   });
 
   it("is a pure function of its inputs (no oscillation)", () => {
@@ -1114,17 +1123,28 @@ describe("RunningDeckHost machinery", () => {
   });
 
   it("places the deck in a layout effect, before the first paint", () => {
-    const { list } = listWithCard();
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => ({ top: 0, left: 0, right: 100, bottom: CARD_BOTTOM, width: 100, height: CARD_BOTTOM }) as DOMRect);
-    let placedAtLayout: string | null = null;
+    const { list, todo } = listWithCard();
+    const rect = (left: number, top: number, width: number, height: number) =>
+      ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === list) return rect(0, 0, 900, 800);
+      if (this === todo) return rect(600, 12, 256, CARD_BOTTOM - 12);
+      if (this.classList.contains("running-deck-wrap")) return rect(0, 12, 800, 0);
+      return rect(0, 0, 0, 0);
+    });
+    let placedAtLayout: { top: string; inset: string } | null = null;
     function After() {
-      useLayoutEffect(() => { placedAtLayout = document.querySelector<HTMLElement>(".running-deck-wrap")?.style.getPropertyValue("--deck-top") ?? null; }, []);
+      useLayoutEffect(() => {
+        const wrap = document.querySelector<HTMLElement>(".running-deck-wrap");
+        placedAtLayout = wrap === null ? null : { top: wrap.style.getPropertyValue("--deck-top"), inset: wrap.style.getPropertyValue("--deck-inset") };
+      }, []);
       return null;
     }
     mountInto(createElement("div", null,
       hostIn("A", storeWith(["x"]), { current: list }),
       createElement(After)), list);
-    expect(placedAtLayout).toBe(`${CARD_BOTTOM + SPACING_GAP_PX}px`);
+    // The rows keep the default top and end beside the card: 800 - (600 - gap) px stay free on the right.
+    expect(placedAtLayout).toEqual({ top: "", inset: `${800 - (600 - SPACING_GAP_PX)}px` });
   });
 });
 
