@@ -68,7 +68,7 @@ describe("unknownModelReasoning profile", () => {
     expect(resolveReasoningEffort("MiniMax-M3.2-Flash", minimax, undefined)).toBe("max");
     expect(resolveReasoningEffort("MiniMax-M3.2-Flash", minimax, "off")).toBe("max");
     expect(resolveEffortLevels("MiniMax-M3", minimax)).toBeUndefined();
-    expect(resolveEffortLevels("MiniMax-M4", minimax)).toBeUndefined();
+    expect(resolveEffortLevels("MiniMax-M5", minimax)).toBeUndefined();
   });
 
   it("DeepSeek: unlisted V-series pro/flash get low/high/max, legacy ids do not", () => {

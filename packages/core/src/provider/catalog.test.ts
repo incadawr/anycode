@@ -200,11 +200,11 @@ describe("built-in catalog v1 (slice 2.5 §2.2 + W5)", () => {
     expect(resolveEndpoint(findCatalogEntry("minimax-cn")!, "MiniMax-M3.1-Flash", "sk-test").baseUrl)
       .toBe("https://api.minimaxi.com/anthropic");
 
-    // Both regions serve the same two models (the Anthropic-compatible
-    // interface exposes MiniMax-M3.1-Flash and MiniMax-M3 on either host).
+    // Both regions serve the same models (the Anthropic-compatible interface
+    // exposes MiniMax-M3.1-Flash, MiniMax-M4 and MiniMax-M3 on either host).
     for (const id of ["minimax", "minimax-cn"]) {
       const entry = findCatalogEntry(id)!;
-      expect(entry.models.map((model) => model.id)).toEqual(["MiniMax-M3.1-Flash", "MiniMax-M3"]);
+      expect(entry.models.map((model) => model.id)).toEqual(["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"]);
       const flash = entry.models[0]!;
       expect(flash).toMatchObject({
         contextWindow: 1_000_000,
@@ -231,7 +231,25 @@ describe("built-in catalog v1 (slice 2.5 §2.2 + W5)", () => {
       // M3's rate and output ceiling are UNVERIFIED: no `pricing`, and no
       // `maxOutputTokens` copied from its sibling (the Kimi precedent: a
       // sibling product's number is not evidence for this one).
-      const m3 = entry.models[1]!;
+      // M4 shares the effort enum and the provider default, at its own rate.
+      const m4 = entry.models[1]!;
+      expect(m4).toMatchObject({
+        thinkingAlwaysOn: true,
+        contextWindow: 1_000_000,
+        maxOutputTokens: 131_072,
+        imageInput: true,
+        reasoning: true,
+        effortLevels: ["low", "medium", "high", "xhigh", "max"],
+        defaultEffort: "max",
+      });
+      expect(m4.supportsExplicitOff).toBeUndefined();
+      expect(m4.pricing).toEqual({
+        basisId: "MiniMax-M4-minimax-2026-12-04",
+        input: 0.8,
+        cachedInput: 0.05,
+        output: 3.1,
+      });
+      const m3 = entry.models[2]!;
       expect(m3).toMatchObject({ contextWindow: 1_000_000, imageInput: true });
       expect(m3.pricing).toBeUndefined();
       expect(m3.maxOutputTokens).toBeUndefined();
@@ -668,8 +686,8 @@ describe("model pricing", () => {
     "xiaomi-mimo-cn": ["mimo-v2.6-pro", "mimo-v2.6-flash"],
     "xiaomi-mimo-ams": ["mimo-v2.6-pro", "mimo-v2.6-flash"],
     moonshot: ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3", "kimi-k2.7-code", "kimi-k2.7-code-highspeed", "kimi-k2.6"],
-    minimax: ["MiniMax-M3.1-Flash"],
-    "minimax-cn": ["MiniMax-M3.1-Flash"],
+    minimax: ["MiniMax-M3.1-Flash", "MiniMax-M4"],
+    "minimax-cn": ["MiniMax-M3.1-Flash", "MiniMax-M4"],
     openai: ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6-astra", "gpt-6-sol"],
   };
 

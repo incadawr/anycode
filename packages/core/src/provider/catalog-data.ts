@@ -87,8 +87,18 @@ const MIMO_MODELS: CatalogProviderEntry["models"] = [
 // The M3 rate is NOT published in the owner's notes and is deliberately left
 // unpriced rather than guessed: the context popover then says "price
 // unknown" instead of inventing one.
+//
+// MiniMax-M4 (added 2026-12-04): the same Anthropic-API page lists it with a
+// 1,000,000 context window, the same effort enum ("both default to max when
+// omitted") and always-on thinking. Pay-as-you-go rate from
+// platform.minimax.io/docs/guides/pricing: "MiniMax-M4 | $0.80 | $3.10 |
+// $0.05" (input / output / cache read per 1M). No output ceiling is
+// published; `maxOutputTokens: 131_072` is the live figure — six full agent
+// runs on 2026-12-03 sent `max_tokens: 131072` to MiniMax-M4 and the endpoint
+// accepted every request.
 const MINIMAX_MODELS: CatalogProviderEntry["models"] = [
   { id: "MiniMax-M3.1-Flash", thinkingAlwaysOn: true, pricing: { basisId: "MiniMax-M3.1-Flash-minimax-2026-10-31", input: 0.15, cachedInput: 0.015, output: 0.6 }, name: "MiniMax M3.1 Flash", contextWindow: 1_000_000, maxOutputTokens: 131_072, imageInput: true, reasoning: true, effortLevels: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "max" },
+  { id: "MiniMax-M4", thinkingAlwaysOn: true, pricing: { basisId: "MiniMax-M4-minimax-2026-12-04", input: 0.8, cachedInput: 0.05, output: 3.1 }, name: "MiniMax M4", contextWindow: 1_000_000, maxOutputTokens: 131_072, imageInput: true, reasoning: true, effortLevels: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "max" },
   // M3's rate is unverified — no `pricing` on purpose (see the comment above).
   // Its OUTPUT CEILING is unverified too, so `maxOutputTokens` is deliberately
   // omitted rather than copied from M3.1-Flash: the provider publishes no

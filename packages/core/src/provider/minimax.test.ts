@@ -57,6 +57,7 @@ describe("isMiniMaxModel", () => {
     expect(isMiniMaxModel("MiniMax", MINIMAX_EFFORT_MODEL)).toBe(true);
     expect(isMiniMaxModel("MiniMax (China)", MINIMAX_EFFORT_MODEL)).toBe(true);
     expect(isMiniMaxModel("MiniMax", MINIMAX_PLAIN_MODEL)).toBe(true);
+    expect(isMiniMaxModel("MiniMax", "MiniMax-M4")).toBe(true);
     // A MiniMax endpoint serving something else is not given MiniMax's
     // mapping.
     expect(isMiniMaxModel("MiniMax", "some-other-model")).toBe(false);
@@ -67,9 +68,13 @@ describe("isMiniMaxModel", () => {
 });
 
 describe("isMiniMaxEffortModel", () => {
-  it("is true only for MiniMax-M3.1-Flash", () => {
-    // The docs scope `output_config.effort` to M3.1-Flash: M3 has no effort
-    // vocabulary, so sending it an enum is a request the endpoint may reject.
+  it("is true only for MiniMax-M4 and MiniMax-M3.1-Flash", () => {
+    // The docs scope `output_config.effort` to M4 and M3.1-Flash: M3 has no
+    // effort vocabulary, so sending it an enum is a request the endpoint may
+    // reject.
+    expect(isMiniMaxEffortModel("MiniMax", "MiniMax-M4")).toBe(true);
+    expect(isMiniMaxEffortModel("MiniMax (China)", "MiniMax-M4")).toBe(true);
+    expect(isMiniMaxEffortModel("Z.AI (GLM)", "MiniMax-M4")).toBe(false);
     expect(isMiniMaxEffortModel("MiniMax", MINIMAX_EFFORT_MODEL)).toBe(true);
     expect(isMiniMaxEffortModel("MiniMax (China)", MINIMAX_EFFORT_MODEL)).toBe(true);
     expect(isMiniMaxEffortModel("MiniMax", MINIMAX_PLAIN_MODEL)).toBe(false);
