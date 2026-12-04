@@ -3320,17 +3320,21 @@ button.environment-menu-row:hover,
    right after .todo-panel, so the transcript never shifts; z-index 6 like the
    todo, DOM order puts it above on a tie. In normal flow (no counter-margin):
    it takes the column's measure, centring and the has-rail padding.
-   RunningDeckHost writes --deck-top (below the todo card when they overlap
-   horizontally) and --deck-max onto this wrapper. The stack itself is the
+   RunningDeckHost writes --deck-inset (the rows end beside the todo card when
+   they overlap it horizontally), --deck-top (below the card only for a chip
+   that would paint over it) and --deck-max onto this wrapper. The inset is
+   padding on a border-box wrapper, so the box the host measures never changes. The stack itself is the
    kit's RunningStack (ui/ui.css); this wrapper only places it and hands it the
    row height and the room it may use. --deck-row-h and --deck-chip-zone must
-   resolve to a literal rem: the host reads them. ── */
+   resolve to a literal rem: the host reads them (so must --deck-min-w). ── */
 .running-deck-wrap {
   --deck-row-h: var(--runningstack-row-h);  /* the stack's row: card + a transparent tail, so rows are contiguous */
   --deck-chip-zone: 3.5rem;  /* the jump-to-latest chip and its inset */
-  /* Defaults; RunningDeckHost overrides both inline from its measured read. */
+  --deck-min-w: 20rem;  /* narrowest rows beside the todo card; below it, the chip only */
+  /* Defaults; RunningDeckHost overrides them inline from its measured read. */
   --deck-top: var(--sp-3);
   --deck-max: 50dvh;
+  --deck-inset: 0px;
   --runningstack-max: var(--deck-max);
   position: sticky;
   top: var(--deck-top);
@@ -3339,6 +3343,8 @@ button.environment-menu-row:hover,
   overflow: visible;
   max-width: var(--content-measure);
   margin: 0 auto;
+  box-sizing: border-box;
+  padding-right: var(--deck-inset);
   pointer-events: none;
 }
 

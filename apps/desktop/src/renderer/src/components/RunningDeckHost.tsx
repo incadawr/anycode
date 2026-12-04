@@ -21,24 +21,31 @@ export interface DeckSpacing {
   readonly rowHeight: number;
   /** The deck's top when nothing is in the way (--sp-3). */
   readonly defaultTop: number;
+  /** Narrowest the rows may get beside the todo card (--deck-min-w); below it the deck shows its chip only. */
+  readonly minWidth: number;
 }
 
 export interface DeckPlacement {
   readonly top: "default" | number;
   readonly chipOnly: boolean;
   readonly maxHeight: number;
+  /** Width kept free at the deck's right edge so its rows end beside the todo card (0 when nothing is in the way). */
+  readonly insetRight: number;
 }
 
 /**
  * Where the deck sits, all values in the list's coordinates (px from the
  * scrollport's top/left). Only HORIZONTAL overlap between the deck's default
  * box and the todo card is tested: the card is always top-anchored, and the
- * result never feeds back into its own input, so it cannot oscillate.
+ * result never feeds back into its own input (the inset narrows the deck's
+ * content, not the box measured here), so it cannot oscillate.
  *
- * Whether the deck shows rows or only its chip depends on the room alone. In chip-only mode the chip sits left-aligned at the default
- * top, and `chipBox` (its measured size; absent until it has been laid out) says whether that spot is clear of the todo card: when
- * the pane is so narrow that the chip would paint over the card's header, the chip drops below the card like the rows would, unless
- * that leaves no room for it above the jump-to-latest chip: a chip nobody can reach is worse than one beside the card.
+ * The deck keeps its default top whenever it can. When the todo card overlaps its box, the rows are narrowed to end beside the card
+ * (`insetRight`) instead of being dropped below it, where they used to hang in the middle of the transcript. When the room beside
+ * the card is under `minWidth`, or the window is too short for the floor rows, the deck shows its chip only. The chip sits
+ * left-aligned at the default top, and `chipBox` (its measured size; absent until it has been laid out) says whether that spot is
+ * clear of the card: when the pane is so narrow that the chip would paint over the card's header, the chip drops below the card,
+ * unless that leaves no room for it above the jump-to-latest chip: a chip nobody can reach is worse than one beside the card.
  */
 export function deckPlacement(
   deckBoxDefault: { readonly left: number; readonly width: number },
@@ -47,13 +54,16 @@ export function deckPlacement(
   listClientHeight: number,
   chipBox?: { readonly width: number; readonly height: number },
 ): DeckPlacement {
+  const deckRight = deckBoxDefault.left + deckBoxDefault.width;
   const overlaps = todoCard !== null
-    && todoCard.left < deckBoxDefault.left + deckBoxDefault.width
+    && todoCard.left < deckRight
     && deckBoxDefault.left < todoCard.right;
-  const top = overlaps ? todoCard.bottom + spacing.gap : "default";
-  const maxHeight = listClientHeight - (top === "default" ? spacing.defaultTop : top) - spacing.chipZone;
-  if (maxHeight >= spacing.floorRows * spacing.rowHeight) {
-    return { top, chipOnly: false, maxHeight };
+  const besideEnd = todoCard === null ? deckRight : todoCard.left - spacing.gap;
+  const insetRight = overlaps ? Math.max(0, deckRight - besideEnd) : 0;
+  const fitsBeside = !overlaps || besideEnd - deckBoxDefault.left >= spacing.minWidth;
+  const defaultMax = listClientHeight - spacing.defaultTop - spacing.chipZone;
+  if (fitsBeside && defaultMax >= spacing.floorRows * spacing.rowHeight) {
+    return { top: "default", chipOnly: false, maxHeight: defaultMax, insetRight };
   }
   let chipTop: "default" | number = "default";
   if (todoCard !== null && chipBox !== undefined && todoCard.left < deckBoxDefault.left + chipBox.width && deckBoxDefault.left < todoCard.right) {
@@ -62,7 +72,12 @@ export function deckPlacement(
       chipTop = dropped;
     }
   }
-  return { top: chipTop, chipOnly: true, maxHeight: listClientHeight - (chipTop === "default" ? spacing.defaultTop : chipTop) - spacing.chipZone };
+  return {
+    top: chipTop,
+    chipOnly: true,
+    maxHeight: listClientHeight - (chipTop === "default" ? spacing.defaultTop : chipTop) - spacing.chipZone,
+    insetRight: chipTop === "default" ? insetRight : 0,
+  };
 }
 
 /** Nothing to show until the first anchor read: a row for a card that is on screen would otherwise flash on a remount of the list. */
@@ -120,6 +135,7 @@ function readSpacing(wrap: HTMLElement): DeckSpacing {
     defaultTop: lengthVar(style, rootPx, "--sp-3", 0.75),
     rowHeight: lengthVar(style, rootPx, "--deck-row-h", 2.75),
     chipZone: lengthVar(style, rootPx, "--deck-chip-zone", 3.5),
+    minWidth: lengthVar(style, rootPx, "--deck-min-w", 20),
     floorRows: FLOOR_ROWS,
   };
 }
@@ -157,7 +173,7 @@ function DeckMachinery({ listRef, columnRef, blocks, onJumpToBlock, rows, toolCa
   const cardRef = useRef<HTMLElement | null>(null);
   const spacingRef = useRef<DeckSpacing | null>(null);
   const [chipOnly, setChipOnly] = useState(false);
-  const written = useRef<{ top: string | null; max: string | null }>({ top: null, max: null });
+  const written = useRef<{ top: string | null; max: string | null; inset: string | null }>({ top: null, max: null, inset: null });
   const anchorBottom = useRef(Number.NEGATIVE_INFINITY);
 
   /** Measure, then write --deck-top/--deck-max straight onto the wrapper (never React state). */
@@ -185,7 +201,15 @@ function DeckMachinery({ listRef, columnRef, blocks, onJumpToBlock, rows, toolCa
     );
     const top = p.top === "default" ? null : `${p.top}px`;
     const max = `${Math.max(0, p.maxHeight)}px`;
+    const inset = p.insetRight > 0 ? `${p.insetRight}px` : null;
     const last = written.current;
+    if (inset !== last.inset) {
+      if (inset === null) {
+        wrap.style.removeProperty("--deck-inset");
+      } else {
+        wrap.style.setProperty("--deck-inset", inset);
+      }
+    }
     if (top !== last.top) {
       if (top === null) {
         wrap.style.removeProperty("--deck-top");
@@ -196,7 +220,7 @@ function DeckMachinery({ listRef, columnRef, blocks, onJumpToBlock, rows, toolCa
     if (max !== last.max) {
       wrap.style.setProperty("--deck-max", max);
     }
-    written.current = { top, max };
+    written.current = { top, max, inset };
     setChipOnly(p.chipOnly);
     return originTop + (p.top === "default" ? spacing.defaultTop : p.top) + spacing.rowHeight;
   }, [listRef]);
@@ -251,7 +275,7 @@ function DeckMachinery({ listRef, columnRef, blocks, onJumpToBlock, rows, toolCa
       resize.disconnect();
       mutations?.disconnect();
       cardRef.current = null;
-      written.current = { top: null, max: null };
+      written.current = { top: null, max: null, inset: null };
     };
   }, [listRef, place, schedule]);
 
