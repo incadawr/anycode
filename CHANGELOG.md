@@ -7,6 +7,17 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.120] - 2026-12-05
+
+### Added
+
+- MiniMax-M4 is in the model list for MiniMax connections, with reasoning effort from low to max (max by default, as the provider documents) and its published price. Before, a connection on M4 sent no effort, so every turn ran at max.
+
+### Fixed
+
+- Grep keeps answering from ripgrep when a search finishes but some files could not be read, including when nothing matched. Before, such a search was thrown away and repeated with a much slower built-in scan. A search that runs out of time without results now fails with a hint to narrow it instead of reporting no matches, and a very large result is marked as cut off instead of looking complete.
+- The Running stack stays at the top of the transcript beside the todo card instead of dropping below it into the middle of the text. In a narrow window it shows only its count chip in the same place.
+
 ## [0.0.119] - 2026-12-02
 
 ### Added
