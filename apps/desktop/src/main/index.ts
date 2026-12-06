@@ -1,3 +1,4 @@
+import { rebuildProviderState as rebuildRuntimeProviderState } from "./runtime/rebuild-provider-state.js";
 import { ensurePinnedEnv as ensureRuntimePinnedEnv } from "./runtime/ensure-pinned-env.js";
 import { resolveResumePin as resolveRuntimeResumePin } from "./runtime/resolve-resume-pin.js";
 import { resolveCatalog, authKindFor, activeCredential, selectedTransportInfo as runtimeSelectedTransportInfo } from "./runtime/provider-selection.js";
@@ -153,7 +154,6 @@ import { createSessionPeerOpener } from "./session-peer-open.js";
 import { createSessionForAgent as createSessionForAgentImpl, type CreateSessionByAgentDeps } from "./create-session-by-agent.js";
 import { createAgentTitlePushes, createAgentTitleRecoveryDeps, recoverAgentSessionTitleOnRegister, type AgentTitlePushes, type AgentTitleRecoveryDeps } from "./agent-session-title.js";
 import type { CreateSessionRequest } from "./communication-server.js";
-import { rebuildHostEnvCache } from "./host-env-cache.js";
 import { recordHostFailure } from "../host/error-diagnostics.js";
 import {
   RECOGNIZER_CONFIG_CHANGED_TYPE,
@@ -167,6 +167,7 @@ import {
   computeProviderReady,
   computeProviderReadiness,
   connectionSecretKey,
+  applySubagentsHomeOverride,
   customProviderIds,
   applyConnectionProxy,
   engineProxyCarrierValue,
@@ -1571,7 +1572,8 @@ async function buildHostEnvFor(current: AnycodeSettings): Promise<NodeJS.Process
       getApiKey: (connectionId) => getSecret(connectionSecretKey(connectionId, "api_key")),
       getAccessToken: getAccessTokenFor,
     });
-  return buildRuntimeHostEnvFor({
+  const skillsHome = selfCheckProfile ?? resolveSkillsProfileHome(bootEnv, app.isPackaged);
+  const env = await buildRuntimeHostEnvFor({
     nativeSessionsEnabled: nativeSessionsOn(),
     bootEnv,
     settings: current,
@@ -1591,11 +1593,14 @@ async function buildHostEnvFor(current: AnycodeSettings): Promise<NodeJS.Process
     // provider ladder above already resolves through — no second catalog dep.
     recognizerCatalogFor: resolveCatalog,
   }, {
-    skillsHome: selfCheckProfile ?? resolveSkillsProfileHome(bootEnv, app.isPackaged),
+    skillsHome,
     codexProfilesHome: codexProfilesHome ?? null,
     diagnosticsDir: hostDiagnosticsDir(),
     appVersion: app.getVersion(),
   });
+  // Keep the desktop's explicit profile handoff visible to its wiring check.
+  applySubagentsHomeOverride(env, skillsHome);
+  return env;
 
 }
 
@@ -1627,67 +1632,25 @@ function refreshProviderState(): Promise<void> {
 
 async function rebuildProviderState(): Promise<void> {
   const current = currentSettings();
-  const epoch = providerRefreshEpoch;
-  // §4/§5: the system-resolve and password caches
-  // `proxyMaterialization` exposes are refreshed HERE, before the env below is
-  // composed and — since every mutating handler calls this through `onMutation`
-  // — before the renderer is told the mutation landed. Refreshing after would
-  // let the first spawn following a save go out on the previous value.
-  //
-  // Neither refresh may abort the state rebuild: a proxy the OS cannot be asked
-  // about, or a vault read that fails, must leave the app running on its last
-  // good answer rather than leaving `currentHostEnv` stale forever.
-  await refreshProxyPasswordCache().catch(() => undefined);
-  // rework: prewarm the per-upstream relay registry before the
-  // env below is composed, so the engine carriers `buildHostEnv` materialises
-  // through `relayFor` find their relays already started (the sync lookup
-  // answers only started relays). Fail-soft per upstream: a refusal (https://,
-  // no port, bind failure) warns once and that upstream's carriers go
-  // fail-closed `direct` — never a credentialed URL across the boundary.
-  await prewarmProxyRelays(current).catch(() => undefined);
-  await (systemProxyCache?.refreshAll() ?? Promise.resolve());
-  const nextHostEnv = await buildHostEnvFor(current);
-  currentHostEnv = nextHostEnv;
-  const transportInfo = selectedTransportInfo(current);
-  const credential = activeCredential(current);
-  providerReady = await computeProviderReady({
-    bootEnv,
-    settings: current,
-    getSecret,
-    credentialKey: credential.credentialKey,
-    authOptional: transportInfo.authOptional,
-    resolvedTransport: transportInfo.resolvedTransport,
-    supportedTransports: transportInfo.supportedTransports,
-  });
-
-  const activeId = current.provider.activeConnectionId;
-  // the pin set is snapshotted inside the rebuild BEFORE its
-  // awaits; a pin reserved or registered mid-rebuild is absent from that
-  // snapshot, so the result is MERGED over the live cache instead of replacing
-  // it wholesale — a refresh can never drop a newer primed/live env.
-  const cacheAtStart = new Map(hostEnvByConnection);
-  const rebuiltCache = await rebuildHostEnvCache({
-    previous: hostEnvByConnection,
-    pinned: manager?.pinnedConnectionIds() ?? new Set<string>(),
-    ...(activeId !== undefined ? { activeConnectionId: activeId } : {}),
-    // A pin equal to the active connection uses `currentHostEnv`; a deleted pin
-    // (blocked from deletion while live, but defensive) has no env to build.
-    connectionExists: (id) => connectionById(current, id) !== undefined,
-    buildEnv: async (id) => {
-      const env = await buildHostEnvFor(settingsPinnedTo(current, id));
-      hostEnvSettings.set(env, { settings: current, epoch });
-      return env;
+  await rebuildRuntimeProviderState({
+    settings: current, epoch: providerRefreshEpoch,
+    refreshProxySecrets: refreshProxyPasswordCache,
+    prewarmProxyRelays,
+    refreshSystemProxy: () => systemProxyCache?.refreshAll() ?? Promise.resolve(),
+    build: buildHostEnvFor,
+    ready: settings => {
+      const transportInfo = selectedTransportInfo(settings);
+      return computeProviderReady({ bootEnv, settings, getSecret, credentialKey: activeCredential(settings).credentialKey,
+        authOptional: transportInfo.authOptional, resolvedTransport: transportInfo.resolvedTransport,
+        supportedTransports: transportInfo.supportedTransports });
     },
-    reserved: (id) => pinReservations.has(id),
-    livePin: (id) => manager?.pinnedConnectionIds().has(id) ?? false,
+    pinned: () => manager?.pinnedConnectionIds() ?? new Set<string>(),
+    reserved: id => pinReservations.has(id), cache: () => hostEnvByConnection,
+    remember: (env, settings, epoch) => hostEnvSettings.set(env, { settings, epoch }),
+    publishActive: env => { currentHostEnv = env; },
+    publishReady: ready => { providerReady = ready; },
+    publishCache: (cache, settings, epoch) => { hostEnvByConnection = cache; currentHostEnvSettings = settings; currentHostEnvEpoch = epoch; },
   });
-  for (const [id, env] of hostEnvByConnection) {
-    if ((pinReservations.has(id) || manager?.pinnedConnectionIds().has(id)) &&
-        (!rebuiltCache.has(id) || cacheAtStart.get(id) !== env)) rebuiltCache.set(id, env);
-  }
-  hostEnvByConnection = rebuiltCache;
-  currentHostEnvSettings = current;
-  currentHostEnvEpoch = epoch;
 }
 
 /**
