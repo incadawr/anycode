@@ -1,3 +1,4 @@
+import { ensurePinnedEnv as ensureRuntimePinnedEnv } from "./runtime/ensure-pinned-env.js";
 import { resolveResumePin as resolveRuntimeResumePin } from "./runtime/resolve-resume-pin.js";
 import { resolveCatalog, authKindFor, activeCredential, selectedTransportInfo as runtimeSelectedTransportInfo } from "./runtime/provider-selection.js";
 import { createSessionStores } from "./runtime/session-stores.js";
@@ -1718,18 +1719,14 @@ function hostEnvForConnection(connectionId?: string): NodeJS.ProcessEnv | undefi
  * Primes the per-connection env cache for a pinned connection before its tab
  * spawns. A missing connection has already been refused by the caller.
  */
-async function ensurePinnedEnv(connectionId: string): Promise<void> {
-  for (;;) {
-    const current = currentSettings();
-    const epoch = providerRefreshEpoch;
-    if (connectionById(current, connectionId) === undefined) return;
-    const env = await buildHostEnvFor(settingsPinnedTo(current, connectionId));
-    // A settings mutation can complete while the vault or proxy lookup awaits.
-    if (currentSettings() !== current || providerRefreshEpoch !== epoch) continue;
-    hostEnvSettings.set(env, { settings: current, epoch });
-    hostEnvByConnection.set(connectionId, env);
-    return;
-  }
+function ensurePinnedEnv(connectionId: string): Promise<void> {
+  return ensureRuntimePinnedEnv(connectionId, {
+    settings: currentSettings, epoch: () => providerRefreshEpoch, build: buildHostEnvFor,
+    publish: (id, env, current, epoch) => {
+      hostEnvSettings.set(env, { settings: current, epoch });
+      hostEnvByConnection.set(id, env);
+    },
+  });
 }
 
 /**
