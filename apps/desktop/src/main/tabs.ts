@@ -745,6 +745,10 @@ export function guardedHostForwarder(stream: NodeJS.WriteStream, usable: boolean
 }
 
 export interface TabHostManagerDeps {
+  /** Allow closing the last healthy root; defaults to false for desktop. */
+  closeLastRootAllowed?: boolean;
+  /** Persist close intent before sealing or stopping an agent-owned root. */
+  beforeRootClose?: (session: { sessionId: string; workspace: string }) => void;
   readSessionTitles?(id: string): import("../shared/tabs.js").TabTitleSnapshot;
   readSessionSelection?(id: string): Promise<{ connectionId?: string; model: string } | null>;
   clearUnmaterializedSessionUserTitle?(id: string): void;
@@ -4807,9 +4811,10 @@ export class TabHostManager {
     // still the application's only root and must not be closable, and
     // conversely a root's children must never inflate the denominator into
     // falsely allowing (or blocking) a close.
-    if (this.rootCount() <= 1 && tab.state !== "crash_looped") {
+    if (!this.deps.closeLastRootAllowed && this.rootCount() <= 1 && tab.state !== "crash_looped") {
       return { ok: false, reason: "last_tab" };
     }
+    this.deps.beforeRootClose?.({ sessionId: tab.sessionId, workspace: tab.workspace });
     // Seal FIRST, synchronously, before any await (cut §2.6.4/anti-facade
     // §5.8): a spawn request racing in after this line sees `state !==
     // "running"` and is rejected `closing` by `spawnChild`'s admission

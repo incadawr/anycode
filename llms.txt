@@ -27,6 +27,7 @@ Check the session's engine and installed version before applying instructions.
 - [Browser](https://raw.githubusercontent.com/incadawr/anycode/master/docs/user/browser.md): Operate the preview with browser tools and understand access boundaries.
 - [Proxy](https://raw.githubusercontent.com/incadawr/anycode/master/docs/user/proxy.md): Configure network profiles and per-connection proxy routing.
 - [Sessions API](https://raw.githubusercontent.com/incadawr/anycode/master/docs/user/sessions-api.md): Share live sessions and communicate through the local API or MCP adapter.
+- [Server](https://raw.githubusercontent.com/incadawr/anycode/master/docs/user/server.md): Run AnyCode headless on a Linux server and drive its sessions through the Sessions API (experimental).
 - [Remote control](https://raw.githubusercontent.com/incadawr/anycode/master/docs/user/remote-control.md): Control shared sessions and approvals through Telegram.
 - [CLI and commands](https://raw.githubusercontent.com/incadawr/anycode/master/docs/user/cli.md): Use terminal flags, slash commands, keyboard shortcuts and updates.
 - [Files and paths](https://raw.githubusercontent.com/incadawr/anycode/master/docs/user/files-and-paths.md): Locate configuration, extension roots, state, logs and packaged documentation.

@@ -1,22 +1,20 @@
+import { createNativePeerRuntime } from "./runtime/native-peer-runtime.js";
+import { rebuildProviderState as rebuildRuntimeProviderState } from "./runtime/rebuild-provider-state.js";
+import { ensurePinnedEnv as ensureRuntimePinnedEnv } from "./runtime/ensure-pinned-env.js";
+import { resolveResumePin as resolveRuntimeResumePin } from "./runtime/resolve-resume-pin.js";
+import { resolveCatalog, authKindFor, activeCredential, selectedTransportInfo as runtimeSelectedTransportInfo } from "./runtime/provider-selection.js";
+import { createSessionRuntime, type SessionRuntime } from "./runtime/create-session-runtime.js";
+import { openSessionPersistence, sweepManagedWorktrees } from "./runtime/persistence-boot.js";
+import { buildHostEnvFor as buildRuntimeHostEnvFor } from "./runtime/build-host-env-for.js";
 import { registerClaudeTaskOutputIpc } from "./claude-task-output-ipc.js";
 import { registerChildWorktreeIpc } from "./child-worktree-ipc.js";
 import { ChildWorktreeResources } from "./child-worktree-resource.js";
 import { recordReasoningReplayRejection } from "./reasoning-replay.js";
 import { registerSettingsIpcWithProbe } from "./connection-probe.js";
 import { registerAgentMessageLinks } from "./agent-message-links.js";
-import { createSessionPeerDrain } from "./session-peer-drain.js";
-import { createSessionPeerReplyCoordinator } from "./session-peer-reply-coordinator.js";
-import { createSessionPeerReplies } from "./session-peer-replies.js";
-import { createFileActivityIngress } from "./file-activity-ingress.js";
-import { createSessionPeersHandler } from "./session-peers.js";
-import { createSessionPeerAccess } from "./session-peer-access.js";
 import { registerSessionPeerIpc } from "./session-peer-ipc.js";
-import { createSessionPeerPolicyStore } from "./session-peer-policy.js";
 import { nativeSessionsEnabledForBoot } from "./host-env.js";
 import { claudeOrchestrationEnabled } from "./claude-orchestration-feature.js";
-import { connectionContextWindow } from "../shared/connection-context-window.js";
-import type { RecognizerCatalogInfo } from "./host-env.js";
-import { automaticGoBootRoute } from "./go-route.js";
 import { installProcessDiagnostics } from "./process-diagnostics.js";
 import { startLocalCrashReporting } from "./crash-reporting.js";
 import { createDiagnosticLog, installConsoleLog } from "./diagnostic-log.js";
@@ -29,11 +27,11 @@ import { resolveCoreConnectionForModel } from "../shared/core-model-connection.j
 import { initializeIsolatedSmoke, isolatedNativeBinaryFs, isolatedSmokeStorage } from "./isolated-smoke.js";
 import { closeSessionForAgent } from "./communication-close-session.js";
 import { TAB_CLOSED_ENVELOPE_TYPE } from "../shared/envelopes.js";
-import { applyInputFromBlock, createCommunicationController, type CommunicationController } from "./communication-controller.js";
-import { createSessionAccessStore, defaultSessionAccessFromSettingsFile, normalizeHandle, type SessionAccessStore } from "./communication-sessions.js";
+import { applyInputFromBlock, type CommunicationController, type CommunicationControllerDeps } from "./communication-controller.js";
+import { normalizeHandle, type SessionAccessStore } from "./communication-sessions.js";
 import { registerCommunicationIpc } from "./communication-ipc.js";
-import { createAgentProjectsStore, type AgentProjectsStore } from "./communication-agent-projects.js";
-import { createBrowserAccessStore, defaultBrowserFullAccessFromSettingsFile, type BrowserAccessStore } from "./browser-access.js";
+import { type AgentProjectsStore } from "./communication-agent-projects.js";
+import { type BrowserAccessStore } from "./browser-access.js";
 import { attachNetworkHintForwarders, type NetHintSource } from "./network-hints.js";
 import {
   createBrowserAccessNotifier,
@@ -72,7 +70,7 @@ import { assertChildModel, connectionChildModels, connectionRoutingSettings } fr
 import { randomUUID } from "node:crypto";
 import { CODEX_LOGIN_PROGRESS_CHANNEL } from "../shared/codex-login.js";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, watch as fsWatch } from "node:fs";
-import { access, chmod, realpath as fsRealpath, stat as fsStat, writeFile } from "node:fs/promises";
+import { chmod, realpath as fsRealpath, stat as fsStat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import {
   nodeTrustStoreFs,
@@ -128,7 +126,6 @@ import {
   findCatalogEntry,
   getBuiltinCatalog,
   isCustomProvider,
-  resolveEndpoint,
 } from "@anycode/core/catalog";
 import type { FileIoLogger } from "../settings/files.js";
 import { defaultSecretsPath, defaultSettingsPath, loadSettings, readTrustedBinaryConsentsSync, saveSettings, withSettingsFileLock } from "../settings/files.js";
@@ -152,7 +149,6 @@ import { createSessionPeerOpener } from "./session-peer-open.js";
 import { createSessionForAgent as createSessionForAgentImpl, type CreateSessionByAgentDeps } from "./create-session-by-agent.js";
 import { createAgentTitlePushes, createAgentTitleRecoveryDeps, recoverAgentSessionTitleOnRegister, type AgentTitlePushes, type AgentTitleRecoveryDeps } from "./agent-session-title.js";
 import type { CreateSessionRequest } from "./communication-server.js";
-import { rebuildHostEnvCache } from "./host-env-cache.js";
 import { recordHostFailure } from "../host/error-diagnostics.js";
 import {
   RECOGNIZER_CONFIG_CHANGED_TYPE,
@@ -162,25 +158,15 @@ import {
   type RecognizerFingerprint,
 } from "../shared/recognizer.js";
 import {
-  ENV_APP_VERSION,
-  applyCodexProfilesHomeOverride,
-  applySubagentsHomeOverride,
-  buildHostEnv,
   resolveProxyFor,
   computeProviderReady,
   computeProviderReadiness,
   connectionSecretKey,
-  acceptsKeylessTransport,
-  customKindDefaultTransport,
+  applySubagentsHomeOverride,
   customProviderIds,
-  customProviderSecretKey,
-  customSupportedTransports,
   applyConnectionProxy,
   engineProxyCarrierValue,
   engineProxyCarriers,
-  findCustomProviderRecord,
-  isCustomProviderRecordId,
-  resolveEffectiveTransport,
   resolveRecognizerConfig,
   scrubSecretEnv,
   shellOwnsProxyFamily,
@@ -281,9 +267,9 @@ import {
   type SettingsIpcDeps,
 } from "./settings-ipc.js";
 import type { ProviderHealthEvent } from "../shared/provider-health.js";
-import { TabHostManager, canonicalWorkspace, createPinReservations, workspaceMissing } from "./tabs.js";
+import { type TabHostManager, type TabHostManagerDeps, canonicalWorkspace, createPinReservations, workspaceMissing } from "./tabs.js";
 import { createChildConnectionPreparer } from "./child-connection-preparation.js";
-import { TokenBroker, resolveProviderSelection, type CatalogSelectionInfo } from "./token-broker.js";
+import { TokenBroker, resolveProviderSelection } from "./token-broker.js";
 import { handleCreate, registerTabIpc, type ResolveCodexProfileResult, type TabIpcDeps } from "./tab-ipc.js";
 import { runtimeResumeIdentity } from "./runtime-resume.js";
 import { ENV_CODEX_BIN, ENV_ENGINE, ENV_HOST_GENERATION, type EngineId } from "../shared/engines.js";
@@ -337,7 +323,6 @@ import { ENV_CODEX_SUPPORT_POLICY, encodeCodexSupportPolicy } from "../shared/co
 import { closeAllCodexChildren, installCodexChildExitGuard, liveCodexChildCount } from "./codex-children.js";
 import { createEngineProcessReaper } from "./engine-reaper.js";
 import { registerUpdater, type UpdaterController } from "./updater.js";
-import { runWorktreeJanitor } from "./worktree-janitor.js";
 
 /** Replaced by electron-vite: true in `dev`, false in production builds. */
 declare const __ANYCODE_DEV_AUTOMATION__: boolean;
@@ -588,6 +573,7 @@ let win: BrowserWindow | null = null;
 let persistence: SqlitePersistenceAdapter | null = null;
 /** Multi-host lifecycle manager (§2.2); null until boot wires it. */
 let manager: TabHostManager | null = null;
+let sessionRuntime: SessionRuntime | null = null;
 /**
  * GitHub #18: bounded main-process control-plane ring (message shapes only,
  * no payloads) — one of the sources of the diagnostics export. Lives for the
@@ -1084,59 +1070,6 @@ let tokenBroker: TokenBroker | null = null;
 let oauthEngine: OAuthEngine | null = null;
 
 /**
- * Core-backed catalog projection for host-env (which is core-free): a catalog id
- * -> {baseUrl, authKind, isCustom}, or undefined for an unknown id (legacy
- * fallback). baseUrl is the resolveEndpoint projection; a `custom` entry has an
- * empty baseUrl and the caller substitutes settings.provider.baseUrl.
- */
-function resolveCatalog(id: string): (CatalogSelectionInfo & RecognizerCatalogInfo) | undefined {
-  const entry = findCatalogEntry(id);
-  if (entry === undefined) {
-    return undefined;
-  }
-  return {
-    contextWindowFor: (connection, model) => connectionContextWindow(connection, model, entry).tokens,
-    baseUrl: resolveEndpoint(entry, "", "").baseUrl,
-    authKind: entry.auth.kind,
-    isCustom: isCustomProvider(id),
-    needsBaseUrl: entry.baseUrl === "",
-    defaultTransport: entry.defaultTransport,
-    supportedTransports: entry.supportedTransports,
-  };
-}
-
-/** Auth kind of a catalog id (undefined = unknown id). */
-function authKindFor(id: string): "api_key" | "oauth" | undefined {
-  return findCatalogEntry(id)?.auth.kind;
-}
-
-/**
- * The active connection's credential key (v2): its own connection key.
- * `{}` when no connection is active.
- *
- * FX4: a `custom:*` providerId routes at the custom provider's OWN shared
- * vault key (`provider.<custom-id>.apiKey`, host-env.ts's
- * `customProviderSecretKey`) instead of the connection key — mirroring
- * `buildHostEnv`'s custom-provider route, which never reads the connection
- * key for a custom id. Deliberately NO record look-up: a deleted custom
- * provider still yields its (now-orphaned) secret key, so the vault read
- * naturally comes back unset and the fail-closed default gate does the rest.
- */
-function activeCredential(current: AnycodeSettings): { credentialKey?: SecretKey } {
-  const connection = activeConnection(current);
-  if (connection === undefined) {
-    return {};
-  }
-  const providerId = connection.providerId;
-  if (isCustomProviderRecordId(providerId)) {
-    return { credentialKey: customProviderSecretKey(providerId) };
-  }
-  const kind = providerId === "" ? undefined : authKindFor(providerId);
-  const authKind: "api_key" | "oauth" = kind === "oauth" ? "oauth" : "api_key";
-  return { credentialKey: connectionSecretKey(connection.id, authKind) };
-}
-
-/**
  * buildHostEnv's legacy/custom/no-active branch credential: the active
  * connection's api-key connection key. An oauth connection never reaches this
  * branch (it takes the catalog path).
@@ -1150,122 +1083,7 @@ const resolveActiveCredential = (current: AnycodeSettings): (() => Promise<strin
 const getAccessTokenFor = (connectionId: string, providerId: string): Promise<string | undefined> =>
   tokenBroker === null ? Promise.resolve(undefined) : tokenBroker.getAccessToken(connectionId, providerId);
 
-/**
- * Auth-policy + transport-guard inputs for `computeProviderReady` (W5,
- * cut Risk #3) — the core-aware counterpart of settings-ipc.ts's own
- * `selectedTransportInfo` (that module stays core-free, so it re-derives the
- * same thing off the projected `CatalogSummary` instead of `findCatalogEntry`).
- * `authOptional` is true either statically (a catalog entry marked
- * `authOptional`, e.g. vLLM) or dynamically for `custom` once its resolved
- * transport is an OpenAI-family one (mirrors core's `loadEnvConfig`), or —
- * since — by the ACTIVE CONNECTION's own `authOptional` declaration
- * — but that connection-level waiver is TRANSPORT-GATED the same way
- * (`acceptsKeylessTransport`, mirroring core's `loadEnvConfig`: no key only
- * on OpenAI-family transports, never on undefined or anthropic-messages, so
- * the gate can never say "ready" for a fork core would refuse to boot).
- * The catalog branch also mirrors `buildHostEnv`'s keyless-sentinel default
- * rung: a bare `custom` sentinel with authOptional and no explicit transport
- * resolves `openai-chat-completions` as its default, so readiness and the
- * fork env see the SAME transport.
- *
- * FX4: a `custom:*` providerId with a live record resolves its OWN kind-implied
- * ladder (`customKindDefaultTransport`/`customSupportedTransports`, mirroring
- * `buildHostEnv`'s custom-provider route) BEFORE `findCatalogEntry` is even
- * consulted — `findCatalogEntry` only knows builtin ids, so it would otherwise
- * fall through to the generic no-catalog-entry branch below (no supported-
- * transport guard, `authOptional` always false, wrongly blocking a keyless
- * openai-family custom provider). A deleted record (providerId still
- * `custom:*` but no matching entry in `settings.provider.custom[]`) falls
- * through unchanged to that same generic fail-closed branch.
- */
-function selectedTransportInfo(current: AnycodeSettings): {
-  authOptional: boolean;
-  resolvedTransport?: string;
-  supportedTransports?: readonly string[];
-} {
-  const view = activeProviderView(current);
-  const id = view.id;
-  // the active connection's own "no API key" declaration waives auth
-  // — but TRANSPORT-GATED exactly like core's own rule (`acceptsKeylessTransport`):
-  // only when the transport the host will actually get is OpenAI-family, never
-  // on undefined or anthropic-messages (core's loadEnvConfig demands a key in
-  // both of those, so an ungated waiver here would let the gate say "ready"
-  // for a fork core refuses to boot).
-  const connectionAuthOptional = view.authOptional === true;
-  const goRoute = automaticGoBootRoute(activeConnection(current), bootEnv);
-  if (goRoute) return goRoute.kind === "route"
-    ? { authOptional: false, resolvedTransport: goRoute.route.transport, supportedTransports: [goRoute.route.transport] }
-    : { authOptional: false, resolvedTransport: "unavailable-model", supportedTransports: [] };
-  // Legacy / no-catalog branches: still apply the env rung over the active
-  // connection's transport, but there is no catalog entry to validate against.
-  const resolveLegacy = (): string | undefined =>
-    resolveEffectiveTransport({ bootEnv, settingsTransport: view.transport }).value;
-  if (id === undefined || id.trim() === "") {
-    return { authOptional: connectionAuthOptional && acceptsKeylessTransport(resolveLegacy()), resolvedTransport: resolveLegacy() };
-  }
-  const customRecord = isCustomProviderRecordId(id) ? findCustomProviderRecord(current, id) : undefined;
-  if (customRecord !== undefined) {
-    // resolvedTransport is always defined here: customKindDefaultTransport
-    // always supplies a defaultTransport rung, so resolveEffectiveTransport's
-    // ladder never falls through to "unset".
-    const resolvedTransport = resolveEffectiveTransport({
-      bootEnv,
-      settingsTransport: view.transport,
-      defaultTransport: customKindDefaultTransport(customRecord.kind),
-    }).value;
-    return {
-      authOptional:
-        (connectionAuthOptional && acceptsKeylessTransport(resolvedTransport)) ||
-        resolvedTransport !== "anthropic-messages",
-      resolvedTransport,
-      supportedTransports: customSupportedTransports(customRecord.kind),
-    };
-  }
-  if (isCustomProviderRecordId(id)) {
-    // W4-R3-1: a `custom:*` id with NO live record (deleted while a connection
-    // still names it — e.g. removed via the generic settings-patch channel,
-    // which skips handleCustomProviderDelete's clear-first, leaving an orphaned
-    // vault key). `buildHostEnv` fail-closes here (neither baseUrl nor key), so
-    // readiness MUST be false even if that orphaned key or ANYCODE_API_KEY is
-    // present. An empty supportedTransports set trips computeProviderReady's
-    // transport guard — but only when resolvedTransport is defined, so pin a
-    // non-empty sentinel when neither env nor the connection selects one (a bare
-    // resolveLegacy() can be undefined, which would SKIP the guard entirely).
-    // The connection-level waiver still ORs in here (transport-gated),
-    // but it cannot rescue readiness: the empty supportedTransports guard above
-    // is what keeps this branch fail-closed, and it trips regardless of authOptional.
-    return {
-      authOptional: connectionAuthOptional && acceptsKeylessTransport(resolveLegacy()),
-      resolvedTransport: resolveLegacy() ?? "custom-provider-deleted",
-      supportedTransports: [],
-    };
-  }
-  const entry = findCatalogEntry(id);
-  if (entry === undefined) {
-    return { authOptional: connectionAuthOptional && acceptsKeylessTransport(resolveLegacy()), resolvedTransport: resolveLegacy() };
-  }
-  // Env-inclusive ladder (env > active-connection transport > catalog default)
-  // so the readiness guard + the custom auth-waiver see the SAME transport the
-  // fork runs. (b): the bare `custom` sentinel with authOptional and
-  // no higher rung resolves the keyless OpenAI-compatible default instead of
-  // the entry's anthropic-messages default — mirroring `buildHostEnv`'s own
-  // keyless-sentinel default rung, so the gate and the fork env agree. The
-  // ladder's precedence (env > settings > default) already guarantees explicit
-  // choices win.
-  const resolvedTransport = resolveEffectiveTransport({
-    bootEnv,
-    settingsTransport: view.transport,
-    defaultTransport:
-      isCustomProvider(id) && connectionAuthOptional
-        ? customKindDefaultTransport("openai-compatible")
-        : entry.defaultTransport,
-  }).value;
-  const authOptional =
-    (connectionAuthOptional && acceptsKeylessTransport(resolvedTransport)) ||
-    entry.authOptional === true ||
-    (isCustomProvider(id) && acceptsKeylessTransport(resolvedTransport));
-  return { authOptional, resolvedTransport, supportedTransports: entry.supportedTransports };
-}
+const selectedTransportInfo = (current: AnycodeSettings) => runtimeSelectedTransportInfo(current, bootEnv);
 
 /** Current settings, or the empty v2 default (pre-load / fresh install). */
 function currentSettings(): AnycodeSettings {
@@ -1750,7 +1568,8 @@ async function buildHostEnvFor(current: AnycodeSettings): Promise<NodeJS.Process
       getApiKey: (connectionId) => getSecret(connectionSecretKey(connectionId, "api_key")),
       getAccessToken: getAccessTokenFor,
     });
-  const env = await buildHostEnv({
+  const skillsHome = selfCheckProfile ?? resolveSkillsProfileHome(bootEnv, app.isPackaged);
+  const env = await buildRuntimeHostEnvFor({
     nativeSessionsEnabled: nativeSessionsOn(),
     bootEnv,
     settings: current,
@@ -1769,27 +1588,16 @@ async function buildHostEnvFor(current: AnycodeSettings): Promise<NodeJS.Process
     // fallback for a CATALOG connection is the SAME projection the primary
     // provider ladder above already resolves through — no second catalog dep.
     recognizerCatalogFor: resolveCatalog,
+  }, {
+    skillsHome,
+    codexProfilesHome: codexProfilesHome ?? null,
+    diagnosticsDir: hostDiagnosticsDir(),
+    appVersion: app.getVersion(),
   });
-  const skillsHome = selfCheckProfile ?? resolveSkillsProfileHome(bootEnv, app.isPackaged);
+  // Keep the desktop's explicit profile handoff visible to its wiring check.
   applySubagentsHomeOverride(env, skillsHome);
-  delete env.ANYCODE_SKILLS_IMPORT_HOME;
-  // W4-F0b host lever forward (Fable ruling iter-10): set-or-DELETE, so a raw
-  // ambient var can never ride the bootEnv spread into a host fork ungated.
-  // Consumes the module-scope `codexProfilesHome` const (W4-F0d single eager
-  // resolution) — F0b's stateless per-rebuild re-resolve is gone: module
-  // scope initializes before whenReady, so the ordering hazard it defended
-  // against (refreshProviderState racing a whenReady-time assignment) no
-  // longer exists by construction.
-  applyCodexProfilesHomeOverride(env, codexProfilesHome ?? null);
-  env.ANYCODE_DIAGNOSTICS_DIR = hostDiagnosticsDir();
-  // S1-B (design §7): the app-version carrier for the host's
-  // plugin engines gating — app.getVersion() stamped into every fork env.
-  env[ENV_APP_VERSION] = app.getVersion();
-  const connection = activeConnection(current);
-  const custom = current.provider.custom?.find(entry => entry.id === connection?.providerId);
-  const catalog = getBuiltinCatalog().providers.find(entry => entry.id === connection?.providerId);
-  env.ANYCODE_CHILD_MODELS = JSON.stringify(connectionChildModels(connection, custom?.models ?? [], catalog?.models.map(model => model.id) ?? [], env.ANYCODE_MODEL, env.ANYCODE_AUTOMATIC_MODEL_ROUTING !== "1"));
   return env;
+
 }
 
 /**
@@ -1820,67 +1628,25 @@ function refreshProviderState(): Promise<void> {
 
 async function rebuildProviderState(): Promise<void> {
   const current = currentSettings();
-  const epoch = providerRefreshEpoch;
-  // §4/§5: the system-resolve and password caches
-  // `proxyMaterialization` exposes are refreshed HERE, before the env below is
-  // composed and — since every mutating handler calls this through `onMutation`
-  // — before the renderer is told the mutation landed. Refreshing after would
-  // let the first spawn following a save go out on the previous value.
-  //
-  // Neither refresh may abort the state rebuild: a proxy the OS cannot be asked
-  // about, or a vault read that fails, must leave the app running on its last
-  // good answer rather than leaving `currentHostEnv` stale forever.
-  await refreshProxyPasswordCache().catch(() => undefined);
-  // rework: prewarm the per-upstream relay registry before the
-  // env below is composed, so the engine carriers `buildHostEnv` materialises
-  // through `relayFor` find their relays already started (the sync lookup
-  // answers only started relays). Fail-soft per upstream: a refusal (https://,
-  // no port, bind failure) warns once and that upstream's carriers go
-  // fail-closed `direct` — never a credentialed URL across the boundary.
-  await prewarmProxyRelays(current).catch(() => undefined);
-  await (systemProxyCache?.refreshAll() ?? Promise.resolve());
-  const nextHostEnv = await buildHostEnvFor(current);
-  currentHostEnv = nextHostEnv;
-  const transportInfo = selectedTransportInfo(current);
-  const credential = activeCredential(current);
-  providerReady = await computeProviderReady({
-    bootEnv,
-    settings: current,
-    getSecret,
-    credentialKey: credential.credentialKey,
-    authOptional: transportInfo.authOptional,
-    resolvedTransport: transportInfo.resolvedTransport,
-    supportedTransports: transportInfo.supportedTransports,
-  });
-
-  const activeId = current.provider.activeConnectionId;
-  // the pin set is snapshotted inside the rebuild BEFORE its
-  // awaits; a pin reserved or registered mid-rebuild is absent from that
-  // snapshot, so the result is MERGED over the live cache instead of replacing
-  // it wholesale — a refresh can never drop a newer primed/live env.
-  const cacheAtStart = new Map(hostEnvByConnection);
-  const rebuiltCache = await rebuildHostEnvCache({
-    previous: hostEnvByConnection,
-    pinned: manager?.pinnedConnectionIds() ?? new Set<string>(),
-    ...(activeId !== undefined ? { activeConnectionId: activeId } : {}),
-    // A pin equal to the active connection uses `currentHostEnv`; a deleted pin
-    // (blocked from deletion while live, but defensive) has no env to build.
-    connectionExists: (id) => connectionById(current, id) !== undefined,
-    buildEnv: async (id) => {
-      const env = await buildHostEnvFor(settingsPinnedTo(current, id));
-      hostEnvSettings.set(env, { settings: current, epoch });
-      return env;
+  await rebuildRuntimeProviderState({
+    settings: current, epoch: providerRefreshEpoch,
+    refreshProxySecrets: refreshProxyPasswordCache,
+    prewarmProxyRelays,
+    refreshSystemProxy: () => systemProxyCache?.refreshAll() ?? Promise.resolve(),
+    build: buildHostEnvFor,
+    ready: settings => {
+      const transportInfo = selectedTransportInfo(settings);
+      return computeProviderReady({ bootEnv, settings, getSecret, credentialKey: activeCredential(settings).credentialKey,
+        authOptional: transportInfo.authOptional, resolvedTransport: transportInfo.resolvedTransport,
+        supportedTransports: transportInfo.supportedTransports });
     },
-    reserved: (id) => pinReservations.has(id),
-    livePin: (id) => manager?.pinnedConnectionIds().has(id) ?? false,
+    pinned: () => manager?.pinnedConnectionIds() ?? new Set<string>(),
+    reserved: id => pinReservations.has(id), cache: () => hostEnvByConnection,
+    remember: (env, settings, epoch) => hostEnvSettings.set(env, { settings, epoch }),
+    publishActive: env => { currentHostEnv = env; },
+    publishReady: ready => { providerReady = ready; },
+    publishCache: (cache, settings, epoch) => { hostEnvByConnection = cache; currentHostEnvSettings = settings; currentHostEnvEpoch = epoch; },
   });
-  for (const [id, env] of hostEnvByConnection) {
-    if ((pinReservations.has(id) || manager?.pinnedConnectionIds().has(id)) &&
-        (!rebuiltCache.has(id) || cacheAtStart.get(id) !== env)) rebuiltCache.set(id, env);
-  }
-  hostEnvByConnection = rebuiltCache;
-  currentHostEnvSettings = current;
-  currentHostEnvEpoch = epoch;
 }
 
 /**
@@ -1912,18 +1678,14 @@ function hostEnvForConnection(connectionId?: string): NodeJS.ProcessEnv | undefi
  * Primes the per-connection env cache for a pinned connection before its tab
  * spawns. A missing connection has already been refused by the caller.
  */
-async function ensurePinnedEnv(connectionId: string): Promise<void> {
-  for (;;) {
-    const current = currentSettings();
-    const epoch = providerRefreshEpoch;
-    if (connectionById(current, connectionId) === undefined) return;
-    const env = await buildHostEnvFor(settingsPinnedTo(current, connectionId));
-    // A settings mutation can complete while the vault or proxy lookup awaits.
-    if (currentSettings() !== current || providerRefreshEpoch !== epoch) continue;
-    hostEnvSettings.set(env, { settings: current, epoch });
-    hostEnvByConnection.set(connectionId, env);
-    return;
-  }
+function ensurePinnedEnv(connectionId: string): Promise<void> {
+  return ensureRuntimePinnedEnv(connectionId, {
+    settings: currentSettings, epoch: () => providerRefreshEpoch, build: buildHostEnvFor,
+    publish: (id, env, current, epoch) => {
+      hostEnvSettings.set(env, { settings: current, epoch });
+      hostEnvByConnection.set(id, env);
+    },
+  });
 }
 
 /**
@@ -1941,40 +1703,13 @@ async function ensurePinnedEnv(connectionId: string): Promise<void> {
  * registered tab) and on every failure path, so the pin is never briefly
  * unguarded. Deliberately takes NO settings lock (the §3.2 re-entrant deadlock).
  */
-async function resolveResumePin(meta: {
-  connectionId?: string;
-}): Promise<{ ok: true; connectionId?: string; release: () => void } | { ok: false; connectionId: string }> {
-  const pinnedId = meta.connectionId;
-  if (pinnedId === undefined) {
-    return { ok: true, release: () => {} };
-  }
-  // Synchronous check + reserve (no await between them): the reservation makes the
-  // pin `connectionInUse` for any delete that races past this point.
-  if (connectionById(currentSettings(), pinnedId) === undefined) {
-    return { ok: false, connectionId: pinnedId };
-  }
-  pinReservations.reserve(pinnedId);
-  try {
-    await ensurePinnedEnv(pinnedId);
-  } catch (error) {
-    pinReservations.release(pinnedId);
-    throw error;
-  }
-  // W11-FIX M4-narrowing: `ensurePinnedEnv`'s vault reads are the
-  // longest await in this path, so a concurrent `handleConnectionDelete` can
-  // finish entirely (including its `onMutation` refresh, which drops this
-  // pin from `hostEnvByConnection`) while priming was in flight. Re-checking
-  // existence here narrows the dead-tab window down to this sub-await gap: a
-  // pin that died mid-prime now refuses `connection_missing` immediately
-  // (the caller's already-reserved slot is released) instead of registering
-  // a tab that would only die on its first respawn. Custody stays with layer
-  // (c) (main/tabs.ts) for whatever residual window remains — no settings
-  // lock is taken here (the §3.2 re-entrant deadlock).
-  if (connectionById(currentSettings(), pinnedId) === undefined) {
-    pinReservations.release(pinnedId);
-    return { ok: false, connectionId: pinnedId };
-  }
-  return { ok: true, connectionId: pinnedId, release: () => pinReservations.release(pinnedId) };
+function resolveResumePin(meta: { connectionId?: string }) {
+  return resolveRuntimeResumePin(meta, {
+    exists: id => connectionById(currentSettings(), id) !== undefined,
+    reserve: id => pinReservations.reserve(id),
+    release: id => pinReservations.release(id),
+    ensurePinnedEnv,
+  });
 }
 
 /**
@@ -2214,16 +1949,7 @@ void app.whenReady().then(async () => {
   // already-migrated schema. WAL keeps main's long-lived reader from blocking
   // the host writers.
   const dbPath = resolveDbPath();
-  persistence = new SqlitePersistenceAdapter(dbPath);
-  // Maintenance selection (S2a §2.4): a physical read that forces
-  // open()+migrate() to run now, not a UX selection — the boot-critical part
-  // is ANY query reaching the adapter (migrate() runs inside open() before
-  // this or any other statement executes, regardless of which query
-  // triggered it), not that this specific query returns every row. `limit:1`
-  // (S2 review MINOR, opus) keeps the probe O(1) at startup instead
-  // of pulling and projecting the whole sessions table — which grows with
-  // every child session S2 introduces — on every launch.
-  await persistence.listSessionsForMaintenance({ limit: 1 });
+  persistence = await openSessionPersistence(dbPath);
   console.log(`[main] persistence opened + migrated: ${dbPath}`);
 
   // age-based GC of spilled artifacts, once per app
@@ -2233,36 +1959,7 @@ void app.whenReady().then(async () => {
   const artifactStore = new NodeArtifactStore(artifactsRootFor(dbPath, homedir()));
   void artifactStore.sweepExpired(ARTIFACT_MAX_AGE_MS).catch(() => {});
 
-  // One global, ledger-driven pass before any tab host can mutate worktree
-  // state. It never discovers deletion authority from a namespace/prefix: only
-  // exact durable cleanup records are eligible, and every ambiguity is retained.
-  try {
-    const janitorExec = new NodeExecutionAdapter();
-    const janitor = await runWorktreeJanitor({
-      persistence,
-      gitForWorkspace: (cwd) => new NodeGitAdapter({ exec: janitorExec, cwd }),
-      exists: async (target) => {
-        try {
-          await access(target);
-          return true;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-          throw error;
-        }
-      },
-      log: (message) => console.log(message),
-    });
-    if (janitor.examined > 0) {
-      console.log(
-        `[main] worktree janitor complete: examined=${janitor.examined} cleaned=${janitor.cleaned} retained=${janitor.retained}`,
-      );
-    }
-  } catch (error) {
-    // Cleanup is fail-safe. A DB/Git outage leaves ledgers intact for the next
-    // startup or the owning session's normal continuation path.
-    console.warn("[main] worktree janitor skipped:", error instanceof Error ? error : undefined);
-  }
-
+  await sweepManagedWorktrees(persistence, message => console.log(message));
 
   // safeStorage holder, and compute the initial host env + readiness from the
   // boot snapshot.
@@ -2582,27 +2279,30 @@ void app.whenReady().then(async () => {
 
   // the per-session Sessions API switch (main-owned, 0600 beside
   // the user data) and the live controller that owns the one communication server.
-  communicationSessions = createSessionAccessStore({
-    file: join(app.getPath("userData"), "communication-sessions.json"),
-    defaultOn: () => defaultSessionAccessFromSettingsFile(settingsPath),
-    handlesFile: join(app.getPath("userData"), "communication-handles.json"),
-    titleConfirmationsFile: join(app.getPath("userData"), "communication-agent-titles.json"),
+  sessionRuntime = createSessionRuntime({
+    dataDir: app.getPath("userData"), settingsPath, dbPath,
+    hostEntry: resolveHostEntry(),
+    fork: (entry, args, opts) => utilityProcess.fork(entry, [...args], opts),
+    safeStorage: isolatedSmoke ? isolatedSmokeStorage : selfCheckProfile === undefined ? safeStorage : selfCheckStorage,
+    getWindow: () => win, createChannel: () => new MessageChannelMain(),
+    isPackaged: app.isPackaged, appVersion: app.getVersion(), closeLastRootAllowed: false,
+    log: message => console.error(message),
+    hostLiveness: { listLiveHosts: async () => [], terminate: async () => {} },
+    desktop: {
+      managerDeps: () => desktopManagerDeps,
+      communicationDeps: () => desktopCommunicationDeps,
+      shutdownAdditional: async () => {
+        await Promise.allSettled([codexOnboarding?.shutdown() ?? Promise.resolve(), claudeOnboarding?.shutdown() ?? Promise.resolve()]);
+      },
+      closePersistence: async () => { await persistence?.close(); },
+    },
   });
-  communicationApprovals = createSessionAccessStore({
-    file: join(app.getPath("userData"), "communication-approvals.json"),
-    defaultOn: () => false,
-  });
-  communicationAgentProjects = createAgentProjectsStore({
-    file: join(app.getPath("userData"), "communication-agent-projects.json"),
-    realpathSync,
-  });
-  // an inherited ANYCODE_BROWSER_FULL_ACCESS must never reach a tab host;
-  // the host flag is only ever stamped by main (tabs.ts) from the live switch.
+  const sessionStores = sessionRuntime.stores;
+  communicationSessions = sessionStores.sessions;
+  communicationApprovals = sessionStores.approvals;
+  communicationAgentProjects = sessionStores.projects;
   delete process.env.ANYCODE_BROWSER_FULL_ACCESS;
-  browserAccessStore = createBrowserAccessStore({
-    file: join(app.getPath("userData"), "browser-access.json"),
-    defaultOn: () => defaultBrowserFullAccessFromSettingsFile(settingsPath),
-  });
+  browserAccessStore = sessionStores.browser;
   browserAccessNotifier = createBrowserAccessNotifier({
     effective: (tabId) => browserAccessEffectiveTab(tabId),
     push: (state) => {
@@ -2638,10 +2338,8 @@ void app.whenReady().then(async () => {
   } catch (error) {
     console.warn("[main] network hint forwarders not attached", error);
   }
-  communicationController = createCommunicationController({
+  const desktopCommunicationDeps: Omit<CommunicationControllerDeps, "manager" | "userData"> = {
     nativeSessionsEnabled: nativeSessionsOn(),
-    manager: () => manager,
-    userData: app.getPath("userData"),
     logger: { warn: (message) => console.warn(message), error: (message) => console.error(message) },
     env: () => process.env.ANYCODE_COMMUNICATION_CONFIG,
     isSessionExposed: (sessionId) => communicationSessions?.isExposed(sessionId) ?? false,
@@ -2658,7 +2356,7 @@ void app.whenReady().then(async () => {
       agentTitlePushes.forget(sessionId);
       sendToMainWindow(win, TAB_CLOSED_ENVELOPE_TYPE, { tabId });
     }),
-  });
+  };
 
   /**
    * the Sessions API `create_session` hook. Main owns every gate
@@ -2722,97 +2420,33 @@ void app.whenReady().then(async () => {
       }
     };
   const peerEnabled = nativeSessionsOn();
-  const peerPolicy = createSessionPeerPolicyStore({ file: join(app.getPath("userData"), "session-peer-policy.json") });
+  const peerPolicy = sessionStores.peerPolicy;
   const peerTrusted = async (workspace: string) => (await resolveWorkspaceTrust(new NodeLspConfigFs(), {
     workspace, home: selfCheckProfile ?? resolveSkillsProfileHome(process.env, app.isPackaged) ?? homedir(),
     storePath: defaultTrustStorePath(selfCheckProfile ?? resolveSkillsProfileHome(process.env, app.isPackaged) ?? homedir()),
     realpathSync, onceHash: workspaceTrustOnceFor(workspaceTrustOnceApprovals, workspace, realpathSync),
   })).projectTrusted;
-  const preparePeerTrust = async () => {};
-  const peerAccess = peerEnabled ? createSessionPeerAccess({ enabled: () => peerEnabled, policy: peerPolicy, isTrusted: peerTrusted, realpathSync, statSync }) : undefined;
-  const currentPeer = (id: string) => {
-    const tab = manager?.listTabs().find(t => t.sessionId === id);
-    return tab ? manager?.peerHost(tab.tabId) : undefined;
-  };
-  const peerSnapshots = new WeakMap<object, { sender: import("./session-peers.js").PeerHost; recipient: import("./session-peers.js").PeerHost }>();
-  let peerDrain: ReturnType<typeof createSessionPeerDrain> | undefined;
-  let peerReplies: ReturnType<typeof createSessionPeerReplies> | undefined;
-  let peerBroker: Awaited<ReturnType<CommunicationController["broker"]>> | undefined;
-  if (peerEnabled) app.once("before-quit", () => peerDrain?.dispose());
-  const fileActivity = createFileActivityIngress(peerEnabled, tabId => manager?.peerHost(tabId));
-  if (fileActivity) app.on("before-quit", () => fileActivity.dispose());
-  const peerHandler = peerEnabled ? createSessionPeersHandler({
+  const peers = createNativePeerRuntime({
+    enabled: peerEnabled, policy: peerPolicy, isTrusted: peerTrusted,
+    manager: () => manager, communication: () => communicationController,
     open: createSessionPeerOpener(createSessionDeps),
-    files: fileActivity?.index,
-    send: async (caller, input, authorize) => {
-      const broker = await communicationController!.broker();
-      peerBroker = broker;
-      peerDrain ??= createSessionPeerDrain({ lookup: id => broker.ledger.messages.get(id), current: currentPeer,
-        prepare: preparePeerTrust, access: peerAccess! });
-      const pin = (record: import("./communication-ledger.js").CommunicationRecord, sender: import("./session-peers.js").PeerHost, recipient: import("./session-peers.js").PeerHost) => {
-        for (const pinned of [sender, recipient]) {
-          const live = currentPeer(pinned.sessionId);
-          if (!live?.live || !live.root || live.restricted || (pinned === sender && live.readOnly) ||
-              live.proc !== pinned.proc || live.generation !== pinned.generation || live.tabId !== pinned.tabId ||
-              live.workspace !== pinned.workspace || live.workspaceKey !== pinned.workspaceKey) throw new Error("Peer generation changed");
-        }
-        peerSnapshots.set(record, { sender: { ...sender }, recipient: { ...recipient } });
-      };
-      if (!peerReplies) {
-        const coordinator = createSessionPeerReplyCoordinator(broker, { current: currentPeer, sendAuto: async (sender, source, payload) => {
-          await preparePeerTrust();
-          let autoRecipient: import("./session-peers.js").PeerHost | undefined;
-          const authorizeAuto = async (id: string) => {
-            const now = currentPeer(sender.sessionId), target = currentPeer(id);
-            if (!now || now.proc !== sender.proc || now.generation !== sender.generation || now.workspace !== sender.workspace ||
-                now.workspaceKey !== sender.workspaceKey || !target || !await peerAccess!.canAccess(now, target, "send")) throw new Error("Peer access refused");
-            if (currentPeer(sender.sessionId)?.proc !== sender.proc || currentPeer(id)?.proc !== target.proc) throw new Error("Peer generation changed");
-            autoRecipient = target;
-            return target;
-          };
-          return peerReplies!.auto(sender, source, payload, async id => {
-            const host = await authorizeAuto(id);
-            const tab = manager?.listTabs().find(t => t.sessionId === id && t.tabId === host.tabId);
-            if (!tab) throw new Error("Peer unavailable");
-            return tab;
-          }, undefined, record => pin(record, sender, autoRecipient!));
-        } });
-        peerReplies = createSessionPeerReplies(broker, Date.now, coordinator);
-      }
-      let recipient: import("./session-peers.js").PeerHost | undefined;
-      return peerReplies.send(caller, input, async id => {
-        const host = await authorize(id);
-        recipient = host;
-        const tab = manager?.listTabs().find(t => t.sessionId === id && t.tabId === host.tabId);
-        if (!tab) throw new Error("Peer unavailable");
-        return tab;
-      }, undefined, record => pin(record, caller, recipient!));
-    },
-    current: tabId => manager?.peerHost(tabId),
-    targets: () => (manager?.listTabs() ?? []).flatMap(tab => {
-      const host = manager?.peerHost(tab.tabId); return host ? [host] : [];
-    }),
-    prepare: preparePeerTrust,
-    access: peerAccess!,
-  }) : undefined;
+  });
+  const peerAccess = peers.access;
+  const currentPeer = peers.current;
+  const fileActivity = peers.activity;
+  if (peerEnabled) app.on("before-quit", () => peers.dispose());
   const childWorktreeRunId = randomUUID();
   const childWorktrees = new ChildWorktreeResources({ userData: app.getPath("userData"), appRunId: childWorktreeRunId });
-  manager = new TabHostManager({
+  const desktopManagerDeps: Omit<TabHostManagerDeps, "fork" | "hostEntry" | "createChannel" | "getWindow" | "closeLastRootAllowed"> = {
     readSessionTitles: id => persistence!.readSessionTitles(id),
     clearUnmaterializedSessionUserTitle: id => persistence!.clearUnmaterializedSessionUserTitle(id),
     childWorktrees,
     onFileActivity: fileActivity?.accept,
     onFileActivityLifecycle: fileActivity?.sync,
-    onSessionPeerRequest: peerHandler,
-    registerPeerDrain: peerEnabled ? (envelope, recipient) => {
-      const record = peerBroker?.ledger.messages.get(envelope.messageId);
-      const pinned = record && peerSnapshots.get(record);
-      if (!record?.peer) return false;
-      if (record.envelope !== envelope || !pinned || !recipient || pinned.recipient.proc !== recipient.proc || !peerDrain?.register(record, pinned.sender, pinned.recipient)) throw new Error("Peer drain registration refused");
-      return true;
-    } : undefined,
-    onSessionPeerDrain: peerEnabled ? async (proc, raw) => peerDrain?.request(proc, raw) : undefined,
-    releasePeerDrain: peerEnabled ? (proc, raw) => { peerDrain?.release(proc, raw); } : undefined,
+    onSessionPeerRequest: peers.handler,
+    registerPeerDrain: peers.registerDrain,
+    onSessionPeerDrain: peers.requestDrain,
+    releasePeerDrain: peers.releaseDrain,
     diagnosticsRing: mainDiagnosticsRing,
     agentTitleOf: (sessionId) => agentSessionTitles.get(sessionId),
     // Every spawn, respawn and resume delivers a fresh port: that is the moment a
@@ -2844,12 +2478,8 @@ void app.whenReady().then(async () => {
     onWorkspaceTrustPending: (tabId) => browserAccessNotifier?.refresh(tabId),
     workspaceMissing,
     hostLogStream: (stream) => diagnosticLog.stream(`host ${stream}`),
-    fork: (entry, args, opts) => utilityProcess.fork(entry, [...args], opts),
     workspaceTrustOnce: (workspace) => workspaceTrustOnceFor(workspaceTrustOnceApprovals, workspace, realpathSync),
     mcpSecretsEnv: (workspace) => mcpSecretCache.get(workspace),
-    hostEntry: resolveHostEntry(),
-    createChannel: () => new MessageChannelMain(),
-    getWindow: () => win,
 
     // Live ceilings read off the module-scope `settings`
     // that settingsIpcDeps.onMutation reloads after every mutation — undefined
@@ -3162,7 +2792,11 @@ void app.whenReady().then(async () => {
     },
     // a newly opened folder may bring project-tier services into scope.
     onTabOpened: () => reconcileServices(),
-  });
+  };
+  await sessionRuntime.start();
+  manager = sessionRuntime.manager;
+  communicationController = sessionRuntime.communication;
+  if (!manager || !communicationController) throw new Error("Desktop session runtime did not start");
 
   // S4-1 arm 2 (W4-F1): the rollout-import IPC (registered further below, once
   // persistence exists) owns the ephemeral import-model map; its consume-once
@@ -4554,11 +4188,6 @@ async function shutdownEverything(): Promise<void> {
   const activeServices = serviceSupervisor;
   serviceSupervisor = undefined;
   await activeServices?.stopAll();
-  const activeManager = manager;
-  const activePersistence = persistence;
-  const activeOnboarding = codexOnboarding;
-  // SLICE-CC A3 (cut §1.2): mirrors `activeOnboarding` above.
-  const activeClaudeOnboarding = claudeOnboarding;
   // W15: clear the armed auto-check timer, if any — synchronous,
   // ahead of the awaited teardown below (nothing here depends on it).
   updaterController?.stop();
@@ -4591,13 +4220,11 @@ async function shutdownEverything(): Promise<void> {
       },
     );
   }
-  await communicationController?.dispose().catch(() => { console.error("[main] communication shutdown failed"); });
-  await Promise.allSettled([
-    activeManager !== null && activeManager.count() > 0 ? activeManager.shutdownAllTabHosts() : Promise.resolve(),
-    activeOnboarding?.shutdown() ?? Promise.resolve(),
-    activeClaudeOnboarding?.shutdown() ?? Promise.resolve(),
-  ]);
-  await activePersistence?.close();
+  if (sessionRuntime) await sessionRuntime.shutdown();
+  else {
+    await Promise.allSettled([codexOnboarding?.shutdown() ?? Promise.resolve(), claudeOnboarding?.shutdown() ?? Promise.resolve()]);
+    await persistence?.close();
+  }
 }
 
 app.on("before-quit", (event) => {
