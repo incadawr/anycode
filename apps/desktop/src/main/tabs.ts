@@ -745,6 +745,8 @@ export function guardedHostForwarder(stream: NodeJS.WriteStream, usable: boolean
 }
 
 export interface TabHostManagerDeps {
+  /** Allow closing the last healthy root; defaults to false for desktop. */
+  closeLastRootAllowed?: boolean;
   readSessionTitles?(id: string): import("../shared/tabs.js").TabTitleSnapshot;
   readSessionSelection?(id: string): Promise<{ connectionId?: string; model: string } | null>;
   clearUnmaterializedSessionUserTitle?(id: string): void;
@@ -4807,7 +4809,7 @@ export class TabHostManager {
     // still the application's only root and must not be closable, and
     // conversely a root's children must never inflate the denominator into
     // falsely allowing (or blocking) a close.
-    if (this.rootCount() <= 1 && tab.state !== "crash_looped") {
+    if (!this.deps.closeLastRootAllowed && this.rootCount() <= 1 && tab.state !== "crash_looped") {
       return { ok: false, reason: "last_tab" };
     }
     // Seal FIRST, synchronously, before any await (cut §2.6.4/anti-facade
