@@ -22,9 +22,14 @@ describe.skipIf(missingDist)('headless Sessions API (skipped only when apps/serv
     const a = await f.create(0); const b = await f.create(1);
     expect(a).not.toBe(b);
     const sent = await sendAndWait(a, 'first task', 'stable-first-key');
+    // A title-generation request may accompany the turn. Compare model traffic
+    // before and after the idempotent retry rather than assuming one request.
+    await new Promise(resolve => setTimeout(resolve, 500));
+    const beforeRetry = (await f.requests()).length;
     const retry = await f.send(a, 'first task', 'stable-first-key');
     expect(retry.envelope.messageId).toBe(sent.envelope.messageId);
-    expect(await f.requests()).toHaveLength(1);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(await f.requests()).toHaveLength(beforeRetry);
     await f.call('close_session', { sessionId: a });
     await f.call('close_session', { sessionId: b });
     expect((await f.call('list_sessions')).sessions.map((s: any) => s.sessionId)).not.toContain(b);

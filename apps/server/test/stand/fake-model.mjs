@@ -23,7 +23,10 @@ export function createFakeModel() {
         res.writeHead(404).end(); return;
       }
       requests.push(body);
-      const step = steps.shift();
+      // Titles are generated in a separate background completion; they must
+      // not consume the scripted agent turn or its tool responses.
+      const isTitle = JSON.stringify(body.messages ?? []).includes("come up with a short title for this coding session");
+      const step = isTitle ? { content: 'Test session' } : steps.shift();
       if (!step) { res.writeHead(500).end('fake model script exhausted'); return; }
       if (step.type === 'hang') return;
       if (step.type === '503' || step.type === '429') {

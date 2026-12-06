@@ -15,7 +15,7 @@ export async function until<T>(label: string, fn: () => Promise<T | undefined | 
   const end = Date.now() + timeout;
   let last: unknown;
   while (Date.now() < end) {
-    try { const result = await fn(); if (result) return result; } catch (error) { last = error; }
+    try { const result = await fn(); if (result) return result; } catch (error) { if (error instanceof Error && error.message.startsWith('server exited:')) throw error; last = error; }
     await delay(100);
   }
   throw new Error(`Timed out waiting for ${label}${last ? `: ${String(last)}` : ''}`);

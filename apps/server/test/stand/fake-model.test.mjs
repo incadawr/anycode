@@ -26,3 +26,17 @@ test('scripted SSE, tool calls and failure modes', async () => {
     assert.equal((await (await fetch(url + '/__requests')).json()).length, 6);
   } finally { await fake.close(); }
 });
+
+test('background title requests do not consume scripted agent turns', async () => {
+  const fake = createFakeModel();
+  await new Promise(resolve => fake.server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${fake.server.address().port}`;
+  const post = (path, body) => fetch(url + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    await post('/__script', { steps: [{ content: 'agent response' }] });
+    const title = await post('/v1/chat/completions', { messages: [{ role: 'system', content: "come up with a short title for this coding session" }] });
+    assert.match(await title.text(), /Test session/);
+    const turn = await post('/v1/chat/completions', { messages: [{ role: 'user', content: 'hello' }] });
+    assert.match(await turn.text(), /agent response/);
+  } finally { await fake.close(); }
+});

@@ -1,6 +1,8 @@
 import { mkdir, open } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createSessionRuntime } from '../../desktop/src/main/runtime/create-session-runtime.js';
+import { createHostLiveness } from './transport/liveness.js';
 import { Vault } from '../../desktop/src/main/vault.js';
 import { forkHost } from './transport/fork.js';
 import { createProjectPolicy } from './project-policy.js';
@@ -19,8 +21,16 @@ export async function startServer(config: ServerConfig, adapters: ServerAdapters
   let runtime: SessionRuntime | undefined;
   try {
     const projectPolicy = await createProjectPolicy(config.projects);
-    const vault = new Vault({ safeStorage: plaintextStorage, secretsPath: join(config.dataDir, 'secrets.json') });
-    const fork: SessionRuntimeDeps['fork'] = (entry, args, opts) => adapters.fork(entry, [...args, '--server-instance', config.instanceId], opts);
+    const vault = new Vault({ safeStorage: plaintextStorage, secretsPath: join(dirname(config.settingsPath), 'secrets.json') });
+    const fork: SessionRuntimeDeps['fork'] = (entry, args, opts) => {
+      const normalized: string[] = [];
+      for (let i = 0; i < args.length; i++) {
+        if (args[i] === '--server-instance') { i++; continue; }
+        if (args[i]!.startsWith('--server-instance=')) continue;
+        normalized.push(args[i]!);
+      }
+      return adapters.fork(entry, [...normalized, '--server-instance', config.instanceId], opts);
+    };
     runtime = adapters.createRuntime({ dataDir: config.dataDir, settingsPath: config.settingsPath, dbPath: config.dbPath,
       hostEntry: adapters.hostEntry, fork, vault, projectPolicy, safeStorage: plaintextStorage, getWindow: () => null,
       appVersion: adapters.version, isPackaged: false, closeLastRootAllowed: true, log, serverConfig: config });
@@ -42,8 +52,18 @@ export async function runCli(args: string[], adapters: ServerAdapters): Promise<
   process.once('SIGTERM', stop);
 }
 
-// TODO integration B: adapt this single entry point to createSessionRuntime.
-const createRuntime: RuntimeFactory = () => { throw new Error('Server session runtime is not integrated yet (track B)'); };
+// B currently owns Vault and trust stores internally. Adapt its fencing identity
+// to the configured instance used on the fork command line.
+const createRuntime: RuntimeFactory = deps => {
+  const liveness = createHostLiveness();
+  return createSessionRuntime({
+    ...deps,
+    hostLiveness: {
+      listLiveHosts: () => liveness.listLiveHosts(deps.serverConfig.instanceId),
+      terminate: (pid, sessionId) => liveness.terminate(pid, sessionId),
+    },
+  });
+};
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   void runCli(process.argv.slice(2), { createRuntime, fork: forkHost, hostEntry: fileURLToPath(new URL('./host.js', import.meta.url)), version: '0.0.120' }).catch(error => { console.error(error); process.exitCode = 1; });
 }

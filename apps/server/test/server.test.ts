@@ -39,7 +39,7 @@ describe('server', () => {
     const shutdown = vi.fn(async () => { events.push('shutdown'); });
     const fork = vi.fn();
     const server = await startServer(config, { version: 'test', hostEntry: '/host.js', fork, createRuntime: deps => {
-      events.push('factory'); expect(deps.serverConfig).toEqual(config); expect(deps.projectPolicy.agentsMayOpen(config.projects[0]!.path)).toBe(true); expect(deps.projectPolicy.isTrusted('/missing')).toBe(false); expect(deps.vault.tier()).toBe('unavailable'); deps.fork('/host', ['--session', 'abc'], { cwd: '/', env: {} }); expect(deps.closeLastRootAllowed).toBe(true);
+      events.push('factory'); expect(deps.serverConfig).toEqual(config); expect(deps.projectPolicy.agentsMayOpen(config.projects[0]!.path)).toBe(true); expect(deps.projectPolicy.isTrusted('/missing')).toBe(false); expect(deps.vault.tier()).toBe('unavailable'); deps.fork('/host', ['--session', 'abc', '--server-instance', 'runtime-id'], { cwd: '/', env: {} }); expect(deps.closeLastRootAllowed).toBe(true);
       return { manager: null, communication: null, start: async () => { events.push('start'); }, shutdown };
     } });
     await Promise.all([server.shutdown(), server.shutdown()]);

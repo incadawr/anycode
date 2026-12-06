@@ -1,6 +1,6 @@
 # AnyCode server (experimental)
 
-The server is under development. The CLI currently fails at startup until the session runtime is integrated; the configuration below describes the planned pilot, not a working release.
+The server is experimental. The Core pilot supports local Sessions API access; native peer delivery and recovery still require further validation.
 
 ## Ubuntu setup
 
@@ -23,7 +23,7 @@ Example `config.json` (paths are relative to this file):
 
 The optional `instanceId` identifies this server across restarts; if omitted it is derived from the absolute data directory. Keep it stable and unique per server.
 
-Only explicitly trusted projects should be enabled for agents. The intended HTTP endpoint binds to `127.0.0.1`; discovery contains a rotating bearer token and must be mode 0600. The current server storage adapter reports encryption unavailable: when weak storage is explicitly allowed by the runtime, Vault stores secrets as plaintext in a 0600 file. Protect the account and its data directory; no environment-key encryption is implemented. Provision settings and provider credentials only after runtime integration.
+Only explicitly trusted projects should be enabled for agents. The intended HTTP endpoint binds to `127.0.0.1`; discovery contains a rotating bearer token and must be mode 0600. The current server storage adapter reports encryption unavailable: when weak storage is explicitly allowed by the runtime, Vault stores secrets as plaintext in a 0600 file. The runtime reads `secrets.json` beside `settingsPath`. Protect that directory and the account; no environment-key encryption is implemented. Provision settings and provider credentials only after runtime integration.
 
 ## systemd user service
 
