@@ -1,3 +1,7 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 export interface HostLiveness {
   listLiveHosts(instanceId: string): Promise<Array<{ pid: number; sessionId: string }>>;
   terminate(pid: number, expectedSessionId: string): Promise<void>;
@@ -34,7 +38,3 @@ export async function fencePreviousHosts(liveness: HostLiveness, instanceId: str
   for (const host of live) await liveness.terminate(host.pid, host.sessionId);
   if ((await liveness.listLiveHosts(instanceId)).length) throw new Error("Previous host processes are still alive");
 }
-import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-
