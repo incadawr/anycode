@@ -1,5 +1,17 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { fencePreviousHosts } from "./host-liveness.js";
+import { fencePreviousHosts, serverInstanceId } from "./host-liveness.js";
+
+it("keeps a stable instance id and fails closed on a corrupted marker", () => {
+  const dir = mkdtempSync(join(tmpdir(), "host-instance-"));
+  try {
+    expect(serverInstanceId(dir)).toBe(serverInstanceId(dir));
+    writeFileSync(join(dir, "server-instance-id"), "bad");
+    expect(() => serverInstanceId(dir)).toThrow("Invalid server instance id");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 it("waits for the host to exit without terminating it", async () => {
   let time = 0;
