@@ -25,7 +25,7 @@ import { resolveResumePin } from "./resolve-resume-pin.js";
 import { ensurePinnedEnv } from "./ensure-pinned-env.js";
 import { rebuildProviderState } from "./rebuild-provider-state.js";
 import { primeNewSessionPin } from "../session-pin.js";
-import { createCommunicationController } from "../communication-controller.js";
+import { createCommunicationController, type CommunicationControllerDeps } from "../communication-controller.js";
 import { closeSessionForAgent } from "../communication-close-session.js";
 import type { CreateSessionByAgentDeps } from "../create-session-by-agent.js";
 import { createCommunicationBroker, type CommunicationBroker } from "../communication-broker.js";
@@ -42,10 +42,18 @@ export interface SessionRuntimeDeps {
   createChannel?: TabHostManagerDeps["createChannel"];
   fenceOptions?: Parameters<typeof fencePreviousHosts>[2];
   serverConfig?: { communication: { port: number; discoveryFile: string }; projects: Array<{ path: string; trusted: boolean; agentsMayOpen: boolean }>; approvals: { externalByDefault: boolean } };
+  /** Desktop owns its live settings, OAuth, UI and persistence boot sequence. */
+  desktop?: {
+    managerDeps: () => Omit<TabHostManagerDeps, "fork" | "hostEntry" | "createChannel" | "getWindow" | "closeLastRootAllowed">;
+    communicationDeps: () => Omit<CommunicationControllerDeps, "manager" | "userData">;
+    shutdownAdditional: () => Promise<void>;
+    closePersistence: () => Promise<void>;
+  };
 }
 export interface SessionRuntime {
   readonly manager: TabHostManager | null;
   readonly communication: ReturnType<typeof createCommunicationController> | null;
+  readonly stores: ReturnType<typeof createSessionStores>;
   start(): Promise<void>;
   shutdown(): Promise<void>;
 }
@@ -67,11 +75,45 @@ function adaptHost(raw: ReturnType<HostForkFn>): ReturnType<HostForkFn> {
 }
 
 export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
+  const stores = createSessionStores(deps.dataDir, deps.settingsPath, { externalApprovalsDefault: deps.serverConfig?.approvals.externalByDefault });
+  if (deps.desktop) {
+    const desktop = deps.desktop;
+    let manager: TabHostManager | null = null;
+    let communication: ReturnType<typeof createCommunicationController> | null = null;
+    let started = false;
+    let stopping: Promise<void> | undefined;
+    return {
+      stores,
+      get manager() { return manager; },
+      get communication() { return communication; },
+      async start() {
+        if (started || stopping) throw new Error("Session runtime already started or stopped");
+        started = true;
+        await fencePreviousHosts(deps.hostLiveness, "", deps.fenceOptions);
+        communication = createCommunicationController({ ...desktop.communicationDeps(), manager: () => manager, userData: deps.dataDir });
+        manager = new TabHostManager({ ...desktop.managerDeps(),
+          fork: (entry, args, opts) => deps.fork(entry, [...args], opts) as ReturnType<HostForkFn>, hostEntry: deps.hostEntry,
+          createChannel: deps.createChannel ?? (() => { throw new Error("UI channel unavailable"); }),
+          getWindow: () => deps.getWindow() as WindowLike | null,
+          closeLastRootAllowed: deps.closeLastRootAllowed,
+        });
+      },
+      shutdown() {
+        return stopping ??= (async () => {
+          await communication?.dispose().catch(() => deps.log("[main] communication shutdown failed"));
+          await Promise.allSettled([
+            manager && manager.count() > 0 ? manager.shutdownAllTabHosts() : Promise.resolve(),
+            desktop.shutdownAdditional(),
+          ]);
+          await desktop.closePersistence();
+        })();
+      },
+    };
+  }
   let manager: TabHostManager | null = null;
   let communication: ReturnType<typeof createCommunicationController> | null = null;
   let persistence: Awaited<ReturnType<typeof openSessionPersistence>> | null = null;
   let settings: AnycodeSettings;
-  const stores = createSessionStores(deps.dataDir, deps.settingsPath, { externalApprovalsDefault: deps.serverConfig?.approvals.externalByDefault });
   const roots = new AgentRootRegistry(join(deps.dataDir, "agent-roots.json"));
   const opened = new Set<string>(); const openers = new Map<string, string>(); const titles = new Map<string, string>();
   let envs = new Map<string, NodeJS.ProcessEnv>();
@@ -121,6 +163,7 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
   const currentPeer = peers.current;
   const access = peers.access!;
   return {
+    stores,
     get manager() { return manager; }, get communication() { return communication; },
     async start() {
       if (startInvoked || stopping) throw new Error("Session runtime already started or stopped");

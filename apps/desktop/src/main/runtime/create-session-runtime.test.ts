@@ -78,3 +78,42 @@ it("creates through MCP, fences old hosts and resumes only open roots", async ()
     expect(calls.filter(args => args[0] === "--resume" && args[1] === id)).toHaveLength(1);
   } finally { await client?.close(); await runtime.shutdown().catch(() => {}); process.env = oldEnv; await rm(dir, { recursive: true, force: true }); }
 }, 30000);
+
+it("uses desktop dependencies without server flags and shuts them down in order", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "desktop-session-runtime-"));
+  const events: string[] = [];
+  const calls: Array<{ entry: string; args: string[]; env: NodeJS.ProcessEnv }> = [];
+  class Host extends EventEmitter {
+    pid = 1234;
+    postMessage(message: { type?: string }) { if (message.type === "shutdown") queueMicrotask(() => this.emit("exit", 0)); }
+    kill() { this.emit("exit", 0); return true; }
+  }
+  const runtime = createSessionRuntime({
+    dataDir: dir, settingsPath: join(dir, "settings.json"), dbPath: ":memory:", hostEntry: "/desktop-host.js",
+    safeStorage: { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => "" },
+    getWindow: () => null, appVersion: "desktop", isPackaged: false, closeLastRootAllowed: false, log: () => {},
+    hostLiveness: { listLiveHosts: async () => { events.push("fence"); return []; }, terminate: async () => { throw new Error("unexpected terminate"); } },
+    fork: (entry, args, opts) => { calls.push({ entry, args, env: opts.env }); const host = new Host(); queueMicrotask(() => host.emit("spawn")); return host; },
+    desktop: {
+      managerDeps: () => ({ env: () => ({ DESKTOP_ENV: "yes" }) }),
+      communicationDeps: () => ({ logger: { error: () => {} }, env: () => undefined, isSessionExposed: () => false }),
+      shutdownAdditional: async () => { events.push("additional"); },
+      closePersistence: async () => { events.push("persistence"); },
+    },
+  });
+  try {
+    await runtime.start();
+    expect(events).toEqual(["fence", "fence"]);
+    expect(runtime.communication).not.toBeNull();
+    const created = runtime.manager!.createTab({ workspace: dir, sessionId: "desktop-root", resume: false });
+    expect(created.ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ entry: "/desktop-host.js", env: { DESKTOP_ENV: "yes" } });
+    expect(calls[0]!.args).toContain("--session");
+    expect(calls[0]!.args).not.toContain("--server-instance");
+    if (!created.ok) throw new Error("tab creation failed");
+    expect(await runtime.manager!.closeTab(created.tab.tabId)).toMatchObject({ ok: false });
+    await runtime.shutdown();
+    expect(events.slice(-2)).toEqual(["additional", "persistence"]);
+  } finally { await runtime.shutdown().catch(() => {}); await rm(dir, { recursive: true, force: true }); }
+});

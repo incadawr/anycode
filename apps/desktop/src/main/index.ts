@@ -3,7 +3,7 @@ import { rebuildProviderState as rebuildRuntimeProviderState } from "./runtime/r
 import { ensurePinnedEnv as ensureRuntimePinnedEnv } from "./runtime/ensure-pinned-env.js";
 import { resolveResumePin as resolveRuntimeResumePin } from "./runtime/resolve-resume-pin.js";
 import { resolveCatalog, authKindFor, activeCredential, selectedTransportInfo as runtimeSelectedTransportInfo } from "./runtime/provider-selection.js";
-import { createSessionStores } from "./runtime/session-stores.js";
+import { createSessionRuntime, type SessionRuntime } from "./runtime/create-session-runtime.js";
 import { openSessionPersistence, sweepManagedWorktrees } from "./runtime/persistence-boot.js";
 import { buildHostEnvFor as buildRuntimeHostEnvFor } from "./runtime/build-host-env-for.js";
 import { registerClaudeTaskOutputIpc } from "./claude-task-output-ipc.js";
@@ -27,7 +27,7 @@ import { resolveCoreConnectionForModel } from "../shared/core-model-connection.j
 import { initializeIsolatedSmoke, isolatedNativeBinaryFs, isolatedSmokeStorage } from "./isolated-smoke.js";
 import { closeSessionForAgent } from "./communication-close-session.js";
 import { TAB_CLOSED_ENVELOPE_TYPE } from "../shared/envelopes.js";
-import { applyInputFromBlock, createCommunicationController, type CommunicationController } from "./communication-controller.js";
+import { applyInputFromBlock, type CommunicationController, type CommunicationControllerDeps } from "./communication-controller.js";
 import { normalizeHandle, type SessionAccessStore } from "./communication-sessions.js";
 import { registerCommunicationIpc } from "./communication-ipc.js";
 import { type AgentProjectsStore } from "./communication-agent-projects.js";
@@ -267,7 +267,7 @@ import {
   type SettingsIpcDeps,
 } from "./settings-ipc.js";
 import type { ProviderHealthEvent } from "../shared/provider-health.js";
-import { TabHostManager, canonicalWorkspace, createPinReservations, workspaceMissing } from "./tabs.js";
+import { type TabHostManager, type TabHostManagerDeps, canonicalWorkspace, createPinReservations, workspaceMissing } from "./tabs.js";
 import { createChildConnectionPreparer } from "./child-connection-preparation.js";
 import { TokenBroker, resolveProviderSelection } from "./token-broker.js";
 import { handleCreate, registerTabIpc, type ResolveCodexProfileResult, type TabIpcDeps } from "./tab-ipc.js";
@@ -573,6 +573,7 @@ let win: BrowserWindow | null = null;
 let persistence: SqlitePersistenceAdapter | null = null;
 /** Multi-host lifecycle manager (§2.2); null until boot wires it. */
 let manager: TabHostManager | null = null;
+let sessionRuntime: SessionRuntime | null = null;
 /**
  * GitHub #18: bounded main-process control-plane ring (message shapes only,
  * no payloads) — one of the sources of the diagnostics export. Lives for the
@@ -2278,7 +2279,25 @@ void app.whenReady().then(async () => {
 
   // the per-session Sessions API switch (main-owned, 0600 beside
   // the user data) and the live controller that owns the one communication server.
-  const sessionStores = createSessionStores(app.getPath("userData"), settingsPath);
+  sessionRuntime = createSessionRuntime({
+    dataDir: app.getPath("userData"), settingsPath, dbPath,
+    hostEntry: resolveHostEntry(),
+    fork: (entry, args, opts) => utilityProcess.fork(entry, [...args], opts),
+    safeStorage: isolatedSmoke ? isolatedSmokeStorage : selfCheckProfile === undefined ? safeStorage : selfCheckStorage,
+    getWindow: () => win, createChannel: () => new MessageChannelMain(),
+    isPackaged: app.isPackaged, appVersion: app.getVersion(), closeLastRootAllowed: false,
+    log: message => console.error(message),
+    hostLiveness: { listLiveHosts: async () => [], terminate: async () => {} },
+    desktop: {
+      managerDeps: () => desktopManagerDeps,
+      communicationDeps: () => desktopCommunicationDeps,
+      shutdownAdditional: async () => {
+        await Promise.allSettled([codexOnboarding?.shutdown() ?? Promise.resolve(), claudeOnboarding?.shutdown() ?? Promise.resolve()]);
+      },
+      closePersistence: async () => { await persistence?.close(); },
+    },
+  });
+  const sessionStores = sessionRuntime.stores;
   communicationSessions = sessionStores.sessions;
   communicationApprovals = sessionStores.approvals;
   communicationAgentProjects = sessionStores.projects;
@@ -2319,10 +2338,8 @@ void app.whenReady().then(async () => {
   } catch (error) {
     console.warn("[main] network hint forwarders not attached", error);
   }
-  communicationController = createCommunicationController({
+  const desktopCommunicationDeps: Omit<CommunicationControllerDeps, "manager" | "userData"> = {
     nativeSessionsEnabled: nativeSessionsOn(),
-    manager: () => manager,
-    userData: app.getPath("userData"),
     logger: { warn: (message) => console.warn(message), error: (message) => console.error(message) },
     env: () => process.env.ANYCODE_COMMUNICATION_CONFIG,
     isSessionExposed: (sessionId) => communicationSessions?.isExposed(sessionId) ?? false,
@@ -2339,7 +2356,7 @@ void app.whenReady().then(async () => {
       agentTitlePushes.forget(sessionId);
       sendToMainWindow(win, TAB_CLOSED_ENVELOPE_TYPE, { tabId });
     }),
-  });
+  };
 
   /**
    * the Sessions API `create_session` hook. Main owns every gate
@@ -2417,10 +2434,10 @@ void app.whenReady().then(async () => {
   const peerAccess = peers.access;
   const currentPeer = peers.current;
   const fileActivity = peers.activity;
-  app.once("before-quit", () => peers.dispose());
+  if (peerEnabled) app.on("before-quit", () => peers.dispose());
   const childWorktreeRunId = randomUUID();
   const childWorktrees = new ChildWorktreeResources({ userData: app.getPath("userData"), appRunId: childWorktreeRunId });
-  manager = new TabHostManager({
+  const desktopManagerDeps: Omit<TabHostManagerDeps, "fork" | "hostEntry" | "createChannel" | "getWindow" | "closeLastRootAllowed"> = {
     readSessionTitles: id => persistence!.readSessionTitles(id),
     clearUnmaterializedSessionUserTitle: id => persistence!.clearUnmaterializedSessionUserTitle(id),
     childWorktrees,
@@ -2461,12 +2478,8 @@ void app.whenReady().then(async () => {
     onWorkspaceTrustPending: (tabId) => browserAccessNotifier?.refresh(tabId),
     workspaceMissing,
     hostLogStream: (stream) => diagnosticLog.stream(`host ${stream}`),
-    fork: (entry, args, opts) => utilityProcess.fork(entry, [...args], opts),
     workspaceTrustOnce: (workspace) => workspaceTrustOnceFor(workspaceTrustOnceApprovals, workspace, realpathSync),
     mcpSecretsEnv: (workspace) => mcpSecretCache.get(workspace),
-    hostEntry: resolveHostEntry(),
-    createChannel: () => new MessageChannelMain(),
-    getWindow: () => win,
 
     // Live ceilings read off the module-scope `settings`
     // that settingsIpcDeps.onMutation reloads after every mutation — undefined
@@ -2779,7 +2792,11 @@ void app.whenReady().then(async () => {
     },
     // a newly opened folder may bring project-tier services into scope.
     onTabOpened: () => reconcileServices(),
-  });
+  };
+  await sessionRuntime.start();
+  manager = sessionRuntime.manager;
+  communicationController = sessionRuntime.communication;
+  if (!manager || !communicationController) throw new Error("Desktop session runtime did not start");
 
   // S4-1 arm 2 (W4-F1): the rollout-import IPC (registered further below, once
   // persistence exists) owns the ephemeral import-model map; its consume-once
@@ -4171,11 +4188,6 @@ async function shutdownEverything(): Promise<void> {
   const activeServices = serviceSupervisor;
   serviceSupervisor = undefined;
   await activeServices?.stopAll();
-  const activeManager = manager;
-  const activePersistence = persistence;
-  const activeOnboarding = codexOnboarding;
-  // SLICE-CC A3 (cut §1.2): mirrors `activeOnboarding` above.
-  const activeClaudeOnboarding = claudeOnboarding;
   // W15: clear the armed auto-check timer, if any — synchronous,
   // ahead of the awaited teardown below (nothing here depends on it).
   updaterController?.stop();
@@ -4208,13 +4220,11 @@ async function shutdownEverything(): Promise<void> {
       },
     );
   }
-  await communicationController?.dispose().catch(() => { console.error("[main] communication shutdown failed"); });
-  await Promise.allSettled([
-    activeManager !== null && activeManager.count() > 0 ? activeManager.shutdownAllTabHosts() : Promise.resolve(),
-    activeOnboarding?.shutdown() ?? Promise.resolve(),
-    activeClaudeOnboarding?.shutdown() ?? Promise.resolve(),
-  ]);
-  await activePersistence?.close();
+  if (sessionRuntime) await sessionRuntime.shutdown();
+  else {
+    await Promise.allSettled([codexOnboarding?.shutdown() ?? Promise.resolve(), claudeOnboarding?.shutdown() ?? Promise.resolve()]);
+    await persistence?.close();
+  }
 }
 
 app.on("before-quit", (event) => {
