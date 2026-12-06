@@ -4,7 +4,7 @@ The server is experimental. The Core pilot supports local Sessions API access; n
 
 ## Ubuntu setup
 
-Install Node.js 22 and pnpm 10, obtain the AnyCode source, then run `pnpm install` and `pnpm --filter @anycode/server build`. Run `pnpm --filter @anycode/server exec anycode-server --config /absolute/path/config.json` after integration. The pilot supports Core with an API key; Codex, Claude and OAuth are later work.
+Install Node.js 22.13 or newer (older 22.x releases expose `node:sqlite` only behind a flag) and pnpm 10 (`npm i -g pnpm@10`; corepack in early Node 22 releases cannot verify the pnpm signature), obtain the AnyCode source, then run `pnpm install` and `pnpm --filter @anycode/server build`. Run `pnpm --filter @anycode/server exec anycode-server --config /absolute/path/config.json` after integration. The pilot supports Core with an API key; Codex, Claude and OAuth are later work.
 
 Example `config.json` (paths are relative to this file):
 

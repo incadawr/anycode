@@ -3,7 +3,7 @@
   "version": "0.0.120",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": { "node": ">=22.13" },
   "bin": { "anycode-server": "./dist/server.js" },
   "scripts": { "build": "node scripts/build.mjs", "typecheck": "tsc -p tsconfig.json --noEmit", "test": "vitest run --config vitest.config.ts" },
   "dependencies": { "zod": "^4.4.3" },
