@@ -141,4 +141,3 @@ export function selectedTransportInfo(current: AnycodeSettings, bootEnv: NodeJS.
     (isCustomProvider(id) && acceptsKeylessTransport(resolvedTransport));
   return { authOptional, resolvedTransport, supportedTransports: entry.supportedTransports };
 }
-
