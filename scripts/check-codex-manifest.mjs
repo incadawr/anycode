@@ -15,8 +15,7 @@
  * That module stays the single source of truth for runtime verdicts; this
  * script exists so a release does not depend on someone remembering to look.
  *
- * The logic lives in exported pure-ish functions so the scheduled watcher
- * (`check-codex-manifest-scheduled.mjs`) and unit tests can call `run()`
+ * The logic lives in exported pure-ish functions so unit tests can call `run()`
  * directly with an injected versions list — no network needed. `run()` never
  * prints and never exits; `main()` is the thin CLI shell around it and keeps
  * the original output wording and the 0/1/2 exit-code contract.
@@ -105,7 +104,7 @@ export function collectVersions() {
  *
  * `opts.versions`:
  *   - absent  → collect the list live from npm (network);
- *   - array   → use it as if npm had returned it (tests, scheduled dry runs);
+ *   - array   → use it as if npm had returned it (tests);
  *   - null    → simulate a failed collection (exit 2, "could not run").
  *
  * Returns `{ exit: 0 | 1 | 2, stdout: string[], stderr: string[] }` with the
