@@ -1,3 +1,4 @@
+import { buildHostEnvFor as buildRuntimeHostEnvFor } from "./runtime/build-host-env-for.js";
 import { registerClaudeTaskOutputIpc } from "./claude-task-output-ipc.js";
 import { registerChildWorktreeIpc } from "./child-worktree-ipc.js";
 import { ChildWorktreeResources } from "./child-worktree-resource.js";
@@ -162,10 +163,6 @@ import {
   type RecognizerFingerprint,
 } from "../shared/recognizer.js";
 import {
-  ENV_APP_VERSION,
-  applyCodexProfilesHomeOverride,
-  applySubagentsHomeOverride,
-  buildHostEnv,
   resolveProxyFor,
   computeProviderReady,
   computeProviderReadiness,
@@ -1750,7 +1747,7 @@ async function buildHostEnvFor(current: AnycodeSettings): Promise<NodeJS.Process
       getApiKey: (connectionId) => getSecret(connectionSecretKey(connectionId, "api_key")),
       getAccessToken: getAccessTokenFor,
     });
-  const env = await buildHostEnv({
+  return buildRuntimeHostEnvFor({
     nativeSessionsEnabled: nativeSessionsOn(),
     bootEnv,
     settings: current,
@@ -1769,27 +1766,13 @@ async function buildHostEnvFor(current: AnycodeSettings): Promise<NodeJS.Process
     // fallback for a CATALOG connection is the SAME projection the primary
     // provider ladder above already resolves through — no second catalog dep.
     recognizerCatalogFor: resolveCatalog,
+  }, {
+    skillsHome: selfCheckProfile ?? resolveSkillsProfileHome(bootEnv, app.isPackaged),
+    codexProfilesHome: codexProfilesHome ?? null,
+    diagnosticsDir: hostDiagnosticsDir(),
+    appVersion: app.getVersion(),
   });
-  const skillsHome = selfCheckProfile ?? resolveSkillsProfileHome(bootEnv, app.isPackaged);
-  applySubagentsHomeOverride(env, skillsHome);
-  delete env.ANYCODE_SKILLS_IMPORT_HOME;
-  // W4-F0b host lever forward (Fable ruling iter-10): set-or-DELETE, so a raw
-  // ambient var can never ride the bootEnv spread into a host fork ungated.
-  // Consumes the module-scope `codexProfilesHome` const (W4-F0d single eager
-  // resolution) — F0b's stateless per-rebuild re-resolve is gone: module
-  // scope initializes before whenReady, so the ordering hazard it defended
-  // against (refreshProviderState racing a whenReady-time assignment) no
-  // longer exists by construction.
-  applyCodexProfilesHomeOverride(env, codexProfilesHome ?? null);
-  env.ANYCODE_DIAGNOSTICS_DIR = hostDiagnosticsDir();
-  // S1-B (design §7): the app-version carrier for the host's
-  // plugin engines gating — app.getVersion() stamped into every fork env.
-  env[ENV_APP_VERSION] = app.getVersion();
-  const connection = activeConnection(current);
-  const custom = current.provider.custom?.find(entry => entry.id === connection?.providerId);
-  const catalog = getBuiltinCatalog().providers.find(entry => entry.id === connection?.providerId);
-  env.ANYCODE_CHILD_MODELS = JSON.stringify(connectionChildModels(connection, custom?.models ?? [], catalog?.models.map(model => model.id) ?? [], env.ANYCODE_MODEL, env.ANYCODE_AUTOMATIC_MODEL_ROUTING !== "1"));
-  return env;
+
 }
 
 /**
