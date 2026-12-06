@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { NodeFileSystemAdapter } from "@anycode/core";
 import { collectProjectSpawnConfig } from "@anycode/core/workspace-trust";
 import type { AnycodeSettings } from "../../shared/settings.js";
+import { ENV_ENGINE, ENV_HOST_GENERATION } from "../../shared/engines.js";
 import { connectionById } from "../../shared/settings.js";
 import { loadSettings } from "../../settings/files.js";
 import { TabHostManager, type HostForkFn, type TabHostManagerDeps, type WindowLike } from "../tabs.js";
@@ -42,6 +43,12 @@ export interface SessionRuntimeDeps {
   createChannel?: TabHostManagerDeps["createChannel"];
   fenceOptions?: Parameters<typeof fencePreviousHosts>[2];
   serverConfig?: { communication: { port: number; discoveryFile: string }; projects: Array<{ path: string; trusted: boolean; agentsMayOpen: boolean }>; approvals: { externalByDefault: boolean } };
+  vault?: Vault;
+  projectPolicy?: {
+    isTrusted(workspace: string): boolean;
+    agentsMayOpen(workspace: string): boolean;
+    allowedWorkspaces: string[];
+  };
   /** Desktop owns its live settings, OAuth, UI and persistence boot sequence. */
   desktop?: {
     managerDeps: () => Omit<TabHostManagerDeps, "fork" | "hostEntry" | "createChannel" | "getWindow" | "closeLastRootAllowed">;
@@ -123,13 +130,17 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
   let bootEnv: NodeJS.ProcessEnv;
   let startInvoked = false;
   let stopping: Promise<void> | undefined;
-  const vault = new Vault({ safeStorage: deps.safeStorage, secretsPath: join(dirname(deps.settingsPath), "secrets.json") });
+  const vault = deps.vault ?? new Vault({ safeStorage: deps.safeStorage, secretsPath: join(dirname(deps.settingsPath), "secrets.json") });
   const trustHashes = new Map<string, string>();
   const mcpSecrets = new McpSecretForkCache({ vault, home: () => homedir(), logger: deps.log,
     fs: { exists: async path => { try { await fsAccess(path); return true; } catch { return false; } }, readFile: path => fsReadFile(path, "utf8") } });
   const getSecret = (key: Parameters<Vault["getSecretValue"]>[0]) => vault.getSecretValue(key);
   const projectConfig = () => deps.serverConfig?.projects ?? [];
-  const trusted = (workspace: string) => { try { const key = realpathSync(workspace); return projectConfig().some(p => p.trusted && realpathSync(p.path) === key); } catch { return false; } };
+  const trusted = (workspace: string) => { try { if (deps.projectPolicy) return deps.projectPolicy.isTrusted(workspace); const key = realpathSync(workspace); return projectConfig().some(p => p.trusted && realpathSync(p.path) === key); } catch { return false; } };
+  const projectAllowed = (workspace: string) => {
+    try { return stores.projects.isAllowed(workspace) && (!deps.projectPolicy || (trusted(workspace) && deps.projectPolicy.agentsMayOpen(workspace))); }
+    catch { return false; }
+  };
   const prepareWorkspace = async (workspace: string) => {
     if (!trusted(workspace)) throw new Error("Workspace is not trusted");
     const key = realpathSync(workspace);
@@ -180,11 +191,15 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
         pinned: () => manager?.pinnedConnectionIds() ?? new Set(), reserved: () => false, cache: () => envs,
         remember: () => {}, publishActive: env => { activeEnv = env; }, publishReady: ready => { providerReady = ready; },
         publishCache: cache => { envs = cache; } });
-      for (const project of projectConfig()) if (!stores.projects.setAllowed(project.path, project.agentsMayOpen)) throw new Error("Could not apply project policy");
+      const projects = deps.projectPolicy
+        ? deps.projectPolicy.allowedWorkspaces.map(path => ({ path, agentsMayOpen: deps.projectPolicy!.agentsMayOpen(path) }))
+        : projectConfig();
+      for (const project of projects) if (!stores.projects.setAllowed(project.path, project.agentsMayOpen)) throw new Error("Could not apply project policy");
       manager = new TabHostManager({
         fork: ((entry, args, opts) => adaptHost(deps.fork(entry, [...args, "--server-instance", instanceId], opts) as ReturnType<HostForkFn>)) as HostForkFn,
         hostEntry: deps.hostEntry, createChannel: deps.createChannel ?? (() => { throw new Error("UI channel unavailable"); }), getWindow: () => deps.getWindow() as WindowLike | null,
         closeLastRootAllowed: deps.closeLastRootAllowed, env: id => id && id !== settings.provider.activeConnectionId ? envs.get(id) : activeEnv,
+        engineEnv: (engine, generation) => ({ [ENV_ENGINE]: engine, [ENV_HOST_GENERATION]: String(generation) }),
         workspaceTrustOnce: workspace => { try { return trustHashes.get(realpathSync(workspace)); } catch { return undefined; } },
         mcpSecretsEnv: workspace => mcpSecrets.get(workspace),
         providerReady: () => providerReady, logger: { log: deps.log, warn: deps.log, error: deps.log },
@@ -194,8 +209,8 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
         onFileActivity: peers.activity?.accept, onFileActivityLifecycle: peers.activity?.sync,
         registerPeerDrain: peers.registerDrain, onSessionPeerDrain: peers.requestDrain, releasePeerDrain: peers.releaseDrain,
       });
-      creator = { projects: stores.projects, manager: () => manager, sessions: () => stores.sessions, realpathSync,
-        readTrustStore: async () => ({ version: 1, folders: Object.fromEntries(projectConfig().filter(p => p.trusted).map(p => [realpathSync(p.path), { decision: "trusted", hash: "configured", decidedAt: new Date(0).toISOString() }])) }),
+      creator = { projects: { isAllowed: projectAllowed }, manager: () => manager, sessions: () => stores.sessions, realpathSync,
+        readTrustStore: async () => ({ version: 1, folders: Object.fromEntries((deps.projectPolicy ? deps.projectPolicy.allowedWorkspaces.filter(trusted) : projectConfig().filter(p => p.trusted).map(p => p.path)).map(path => [realpathSync(path), { decision: "trusted", hash: "configured", decidedAt: new Date(0).toISOString() }])) }),
         mcpSecretPrime: prepareWorkspace, currentSettings: () => settings, primeNewSessionPin, resolveResumePin: pin, randomUUID,
         canViewAgentTab: async (from, to) => { const a = currentPeer(from), b = currentPeer(to); if (!a || !b || !await access.canAccess(a, b, "list")) return false; const freshA = currentPeer(from), freshB = currentPeer(to); return !!freshA && !!freshB && freshA.proc === a.proc && freshA.generation === a.generation && freshA.workspaceKey === a.workspaceKey && freshB.proc === b.proc && freshB.generation === b.generation && freshB.workspaceKey === b.workspaceKey && await access.canAccess(freshA, freshB, "list"); },
         agentOpenedSessions: opened, agentSessionOpeners: openers, agentSessionTitles: titles, listTabs: () => manager?.listTabs() ?? [],
@@ -206,7 +221,7 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
         logger: { error: deps.log, warn: deps.log }, env: () => undefined, isSessionExposed: id => stores.sessions.isExposed(id),
         handleOf: id => stores.sessions.getHandle(id), countExposed: () => stores.sessions.exposedCount(),
         isExternalApprovalEnabled: id => stores.approvals.isExposed(id), creatorOwnsAdmission: true, agentOpenedSessions: opened,
-        listAgentProjects: () => stores.projects.allowedKeys(), isProjectEnabled: workspace => stores.projects.isAllowed(workspace),
+        listAgentProjects: () => stores.projects.allowedKeys().filter(projectAllowed), isProjectEnabled: projectAllowed,
         createSessionByAgent: request => createDurableAgentSession(request, creator, roots),
         closeSessionByAgent: id => closeSessionForAgent(manager, opened, id, () => {}),
       });
@@ -214,7 +229,7 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
       for (const record of roots.list()) {
         if (!record.open) continue;
         const row = await persistence.getRootSession(record.sessionId);
-        if (!row || row.workspace !== record.workspace || !trusted(record.workspace) || !stores.projects.isAllowed(record.workspace)) continue;
+        if (!row || row.workspace !== record.workspace || !trusted(record.workspace) || !projectAllowed(record.workspace)) continue;
         await prepareWorkspace(row.workspace);
         const resolved = await pin(row); if (!resolved.ok) continue;
         try { const result = await manager.createTabAwaitingInitialSpawn({ workspace: row.workspace, sessionId: row.id, resume: true, connectionId: resolved.connectionId }); if (result.ok) { opened.add(row.id); openers.set(row.id, record.opener); } } finally { resolved.release(); }
