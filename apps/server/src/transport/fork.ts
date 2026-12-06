@@ -14,9 +14,12 @@ export interface HostProcess {
 }
 
 export function forkHost(entry: string, args: string[], opts: {
-  cwd: string; env: NodeJS.ProcessEnv; stdio?: "pipe" | "inherit" | ["ignore", "pipe", "pipe"];
+  cwd: string; env: NodeJS.ProcessEnv; stdio?: "pipe" | "inherit" | ["ignore", "pipe", "pipe"]; serverInstanceId?: string;
 }): HostProcess {
-  const child = fork(entry, args, {
+  if (opts.serverInstanceId !== undefined && !/^[A-Za-z0-9._:-]+$/.test(opts.serverInstanceId)) throw new Error("Invalid server instance ID");
+  if (opts.serverInstanceId !== undefined && args.some(arg => arg === "--server-instance" || arg.startsWith("--server-instance="))) throw new Error("Duplicate server instance ID");
+  const hostArgs = opts.serverInstanceId === undefined ? args : [...args, "--server-instance", opts.serverInstanceId];
+  const child = fork(entry, hostArgs, {
     cwd: opts.cwd, env: opts.env,
     stdio: opts.stdio === "inherit" ? ["ignore", "inherit", "inherit", "ipc"] : ["ignore", "pipe", "pipe", "ipc"],
   });
@@ -37,7 +40,7 @@ export function forkHost(entry: string, args: string[], opts: {
     get stdout() { return child.stdout; },
     get stderr() { return child.stderr; },
     postMessage(message) {
-      if (child.connected) child.send(message, () => { /* disconnect races are handled by exit */ });
+      if (child.connected) child.send(message as Parameters<typeof child.send>[0], () => { /* disconnect races are handled by exit */ });
     },
     on(event: "message" | "spawn", cb: (...args: any[]) => void) { events.on(event, cb); return this; },
     once(event: "exit", cb: (code: number) => void) { events.once(event, cb); return this; },
