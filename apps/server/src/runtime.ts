@@ -1,3 +1,5 @@
+import type { Vault } from '../../desktop/src/main/vault.js';
+import type { ProjectPolicy } from './project-policy.js';
 import type { ServerConfig } from './config.js';
 
 // TODO integration: replace these structural I-1/I-2 types with A/B exports.
@@ -13,6 +15,8 @@ export interface SessionRuntimeDeps {
   isPackaged: boolean; closeLastRootAllowed: boolean; log: (line: string) => void;
   // TODO B: carry server policy into the runtime before it starts accepting requests.
   serverConfig: ServerConfig;
+  vault: Vault;
+  projectPolicy: ProjectPolicy;
 }
 export interface SessionRuntime { manager: unknown; communication: unknown; start(): Promise<void>; shutdown(): Promise<void> }
 export type RuntimeFactory = (deps: SessionRuntimeDeps) => SessionRuntime;
