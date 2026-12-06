@@ -1,45 +1,106 @@
-import { describe, expect, it } from 'vitest';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { Fixture, missingDist, until } from './fixture.js';
 
-// Integration fixture must start the built server with two trusted git worktrees,
-// configure Core to use fake-model, and expose its discovery file. Until A/B/C1
-// land, these scenarios are deliberately skipped rather than giving false green.
-const reason = 'requires integrated A/B/C1 server, provider configuration and lifecycle fixture';
-describe.skip(`headless Sessions API: ${reason}`, () => {
-  async function connect() {
-    const discovery = JSON.parse(await readFile(process.env.E2E_DISCOVERY!, 'utf8'));
-    const client = new Client({ name: 'server-e2e', version: '1' });
-    await client.connect(new StreamableHTTPClientTransport(new URL(discovery.url), { requestInit: { headers: { Authorization: `Bearer ${discovery.token}` } } }));
-    return client;
+// A built but broken server fails: only absence of the build permits a skip.
+describe.skipIf(missingDist)('headless Sessions API (skipped only when apps/server/dist/server.js is missing)', () => {
+  let f: Fixture;
+  beforeEach(async () => { f = new Fixture(); await f.setup(); });
+  afterEach(async () => { await f?.dispose(); });
+  const tool = (name: string, args: object) => ({ toolCalls: [{ name, arguments: args }] });
+  const done = (content = 'finished') => ({ content });
+  async function sendAndWait(id: string, payload: string, key: string) {
+    const sent = await f.send(id, payload, key);
+    expect(sent.envelope.messageId).toBeTruthy();
+    const result = await f.wait(id, sent.envelope.messageId);
+    expect(result.status).toBe('done');
+    return sent;
   }
-  async function call(client: Client, name: string, args: Record<string, unknown>) {
-    const result = await client.callTool({ name, arguments: args });
-    if (result.isError) throw new Error(JSON.stringify(result.content));
-    const content = result.content as Array<{ type: string; text?: string }>;
-    return JSON.parse(content.find(item => item.type === 'text')!.text!);
-  }
-  it('creates two separate roots, sends once with a stable key, waits and closes the last root', async () => {
-    const client = await connect();
-    try {
-      const a = await call(client, 'create_session', { workspace: process.env.E2E_WORKTREE_A, engine: 'core' });
-      const b = await call(client, 'create_session', { workspace: process.env.E2E_WORKTREE_B, engine: 'core' });
-      expect(a.sessionId).not.toBe(b.sessionId);
-      const args = { sessionId: a.sessionId, payload: 'Reply with the scripted answer.', mode: 'next_turn', idempotencyKey: 'e2e-first-turn' };
-      const sent = await call(client, 'send_message', args);
-      const retry = await call(client, 'send_message', args);
-      expect(retry.envelope.messageId).toBe(sent.envelope.messageId);
-      const result = await call(client, 'wait_for_result', { sessionId: a.sessionId, messageId: sent.envelope.messageId, timeoutMs: 120000 });
-      expect(result.status).toBe('done');
-      await call(client, 'close_session', { sessionId: a.sessionId });
-      await call(client, 'close_session', { sessionId: b.sessionId });
-    } finally { await client.close(); }
+  it('creates two worktree roots separately, deduplicates the first turn and closes the last root', async () => {
+    await f.script([done('first answer')]);
+    const a = await f.create(0); const b = await f.create(1);
+    expect(a).not.toBe(b);
+    const sent = await sendAndWait(a, 'first task', 'stable-first-key');
+    const retry = await f.send(a, 'first task', 'stable-first-key');
+    expect(retry.envelope.messageId).toBe(sent.envelope.messageId);
+    expect(await f.requests()).toHaveLength(1);
+    await f.call('close_session', { sessionId: a });
+    await f.call('close_session', { sessionId: b });
+    expect((await f.call('list_sessions')).sessions.map((s: any) => s.sessionId)).not.toContain(b);
   });
-  it.todo('native peer send between roots in distinct trusted git worktrees, asserting delivery at the recipient');
-  it.todo('poll external approvals concurrently with wait; allow, deny and observe not_answerable');
-  it.todo('kill host, observe replacement and resumed session through public API');
-  it.todo('SIGTERM server, restart and verify restored roots and closed roots');
-  it.todo('SIGKILL server during a turn, restart, assert exactly one host, accessible session and no repeated effect');
-  it.todo('model gateway returns 503 while host remains alive; inspect status without replay');
+  it('sends a native peer message across the two trusted worktrees', async () => {
+    const a = await f.create(0); const b = await f.create(1);
+    const payload = `peer-proof-${Date.now()}`;
+    await f.script([tool('SessionSend', { sessionId: b, payload, mode: 'next_turn', idempotencyKey: 'peer-key' }), done('sender finished'), done('recipient finished')]);
+    const sent = await f.send(a, 'Send the scripted peer message.', 'peer-task');
+    const approval = await f.approval(a, 'SessionSend');
+    expect(approval.answerable).toBe(true);
+    expect((await f.answer(a, approval, 'allow')).status).toBe('answered');
+    expect((await f.wait(a, sent.envelope.messageId)).status).toBe('done');
+    await until('recipient model request containing peer payload', async () => (await f.requests()).some(r => r.messages?.some((m: any) => m.role === 'user' && JSON.stringify(m.content).includes(payload))));
+    expect((await f.call('list_sessions')).sessions.map((s: any) => s.sessionId)).toContain(b);
+  });
+  it('answers allow and deny approvals over MCP while a turn is running', async () => {
+    const id = await f.create(); const allowed = join(f.worktrees[0]!, 'allowed.txt'); const denied = join(f.worktrees[0]!, 'denied.txt');
+    await f.script([tool('Write', { file_path: allowed, content: 'allowed' }), done(), tool('Write', { file_path: denied, content: 'denied' }), done()]);
+    const first = await f.send(id, 'Write allowed file.', 'approval-allow');
+    const firstWait = f.wait(id, first.envelope.messageId);
+    const ask = await f.approval(id, 'Write'); expect(ask.answerable).toBe(true);
+    expect((await f.answer(id, ask, 'allow')).status).toBe('answered');
+    expect((await firstWait).status).toBe('done'); expect(await readFile(allowed, 'utf8')).toBe('allowed');
+    const second = await f.send(id, 'Write denied file.', 'approval-deny');
+    const deny = await f.approval(id, 'Write'); expect(deny.answerable).toBe(true);
+    expect((await f.answer(id, deny, 'deny')).status).toBe('answered');
+    expect((await f.wait(id, second.envelope.messageId)).status).toBe('done');
+    await expect(readFile(denied, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+  it('replaces a killed host and continues the same session', async () => {
+    const id = await f.create(); await f.script([done('before crash')]);
+    await sendAndWait(id, 'before crash', 'host-before');
+    const old = await f.host(id); process.kill(old, 'SIGKILL');
+    const replacement = await until('replacement host', async () => { const pids = f.hosts(id); return pids.length === 1 && pids[0] !== old ? pids[0] : undefined; });
+    expect(replacement).not.toBe(old);
+    await until('recovered session', async () => f.call('get_session_status', { sessionId: id }));
+    await f.script([done('after crash')]); await sendAndWait(id, 'after crash', 'host-after');
+    await f.call('close_session', { sessionId: id });
+  });
+  it('restores open roots after SIGTERM and does not restore a closed root', async () => {
+    const a = await f.create(0); const b = await f.create(1);
+    await f.call('close_session', { sessionId: b }); await f.stop('SIGTERM'); await f.start();
+    await until('restored root', async () => (await f.call('list_sessions')).sessions.some((s: any) => s.sessionId === a));
+    expect((await f.call('list_sessions')).sessions.map((s: any) => s.sessionId)).not.toContain(b);
+    expect(f.hosts(a)).toHaveLength(1); await f.call('close_session', { sessionId: a });
+  });
+  it('kills the server mid-turn, restores one host, and never repeats a side effect', async () => {
+    const id = await f.create(); const effect = join(f.worktrees[0]!, 'effect.txt');
+    await f.script([tool('Bash', { command: `printf 'once\\n' >> '${effect}'` }), { type: 'hang' }]);
+    const sent = await f.send(id, 'Append exactly once.', 'crash-stable-key');
+    const approval = await f.approval(id, 'Bash'); expect((await f.answer(id, approval, 'allow')).status).toBe('answered');
+    await until('effect before server kill', async () => (await readFile(effect, 'utf8').catch(() => '')) === 'once\n');
+    await until('model hangs mid-turn', async () => (await f.requests()).length >= 2);
+    const old = await f.host(id); await f.stop('SIGKILL'); await f.start();
+    await until('restored root', async () => (await f.call('list_sessions')).sessions.some((s: any) => s.sessionId === id));
+    const replacement = await until('single replacement', async () => { const pids = f.hosts(id); return pids.length === 1 && pids[0] !== old ? pids[0] : undefined; });
+    expect(replacement).not.toBe(old);
+    const retry = await f.send(id, 'Append exactly once.', 'crash-stable-key');
+    expect(retry.envelope.messageId).toBe(sent.envelope.messageId);
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    expect(f.hosts(id)).toEqual([replacement]); expect(await readFile(effect, 'utf8')).toBe('once\n');
+    await f.call('get_session_status', { sessionId: id }); await f.call('close_session', { sessionId: id });
+  });
+  for (const mode of ['503', '429', 'hang', 'disconnect'] as const) {
+    it(`observes ${mode} from the model while the host remains alive`, async () => {
+      const id = await f.create(); const pid = await f.host(id);
+      // Repeated failures accommodate provider retries; hang keeps the request in flight.
+      await f.script(Array.from({ length: 20 }, () => ({ type: mode, retryAfter: 1 })));
+      const sent = await f.send(id, `exercise ${mode}`, `failure-${mode}`);
+      await until(`${mode} request`, async () => (await f.requests()).length > 0);
+      expect(f.hosts(id)).toEqual([pid]);
+      const status = await f.call('get_session_status', { sessionId: id }); expect(status.sessionId).toBe(id);
+      expect((await f.call('get_message_status', { messageId: sent.envelope.messageId })).envelope.messageId).toBe(sent.envelope.messageId);
+      expect(f.hosts(id)).toEqual([pid]);
+      await f.call('cancel_turn', { sessionId: id });
+    });
+  }
 });
