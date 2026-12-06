@@ -1,3 +1,5 @@
+import { createSessionStores } from "./runtime/session-stores.js";
+import { openSessionPersistence, sweepManagedWorktrees } from "./runtime/persistence-boot.js";
 import { buildHostEnvFor as buildRuntimeHostEnvFor } from "./runtime/build-host-env-for.js";
 import { registerClaudeTaskOutputIpc } from "./claude-task-output-ipc.js";
 import { registerChildWorktreeIpc } from "./child-worktree-ipc.js";
@@ -12,7 +14,6 @@ import { createFileActivityIngress } from "./file-activity-ingress.js";
 import { createSessionPeersHandler } from "./session-peers.js";
 import { createSessionPeerAccess } from "./session-peer-access.js";
 import { registerSessionPeerIpc } from "./session-peer-ipc.js";
-import { createSessionPeerPolicyStore } from "./session-peer-policy.js";
 import { nativeSessionsEnabledForBoot } from "./host-env.js";
 import { claudeOrchestrationEnabled } from "./claude-orchestration-feature.js";
 import { connectionContextWindow } from "../shared/connection-context-window.js";
@@ -31,10 +32,10 @@ import { initializeIsolatedSmoke, isolatedNativeBinaryFs, isolatedSmokeStorage }
 import { closeSessionForAgent } from "./communication-close-session.js";
 import { TAB_CLOSED_ENVELOPE_TYPE } from "../shared/envelopes.js";
 import { applyInputFromBlock, createCommunicationController, type CommunicationController } from "./communication-controller.js";
-import { createSessionAccessStore, defaultSessionAccessFromSettingsFile, normalizeHandle, type SessionAccessStore } from "./communication-sessions.js";
+import { normalizeHandle, type SessionAccessStore } from "./communication-sessions.js";
 import { registerCommunicationIpc } from "./communication-ipc.js";
-import { createAgentProjectsStore, type AgentProjectsStore } from "./communication-agent-projects.js";
-import { createBrowserAccessStore, defaultBrowserFullAccessFromSettingsFile, type BrowserAccessStore } from "./browser-access.js";
+import { type AgentProjectsStore } from "./communication-agent-projects.js";
+import { type BrowserAccessStore } from "./browser-access.js";
 import { attachNetworkHintForwarders, type NetHintSource } from "./network-hints.js";
 import {
   createBrowserAccessNotifier,
@@ -73,7 +74,7 @@ import { assertChildModel, connectionChildModels, connectionRoutingSettings } fr
 import { randomUUID } from "node:crypto";
 import { CODEX_LOGIN_PROGRESS_CHANNEL } from "../shared/codex-login.js";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, watch as fsWatch } from "node:fs";
-import { access, chmod, realpath as fsRealpath, stat as fsStat, writeFile } from "node:fs/promises";
+import { chmod, realpath as fsRealpath, stat as fsStat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import {
   nodeTrustStoreFs,
@@ -334,7 +335,6 @@ import { ENV_CODEX_SUPPORT_POLICY, encodeCodexSupportPolicy } from "../shared/co
 import { closeAllCodexChildren, installCodexChildExitGuard, liveCodexChildCount } from "./codex-children.js";
 import { createEngineProcessReaper } from "./engine-reaper.js";
 import { registerUpdater, type UpdaterController } from "./updater.js";
-import { runWorktreeJanitor } from "./worktree-janitor.js";
 
 /** Replaced by electron-vite: true in `dev`, false in production builds. */
 declare const __ANYCODE_DEV_AUTOMATION__: boolean;
@@ -2197,16 +2197,7 @@ void app.whenReady().then(async () => {
   // already-migrated schema. WAL keeps main's long-lived reader from blocking
   // the host writers.
   const dbPath = resolveDbPath();
-  persistence = new SqlitePersistenceAdapter(dbPath);
-  // Maintenance selection (S2a §2.4): a physical read that forces
-  // open()+migrate() to run now, not a UX selection — the boot-critical part
-  // is ANY query reaching the adapter (migrate() runs inside open() before
-  // this or any other statement executes, regardless of which query
-  // triggered it), not that this specific query returns every row. `limit:1`
-  // (S2 review MINOR, opus) keeps the probe O(1) at startup instead
-  // of pulling and projecting the whole sessions table — which grows with
-  // every child session S2 introduces — on every launch.
-  await persistence.listSessionsForMaintenance({ limit: 1 });
+  persistence = await openSessionPersistence(dbPath);
   console.log(`[main] persistence opened + migrated: ${dbPath}`);
 
   // age-based GC of spilled artifacts, once per app
@@ -2216,36 +2207,7 @@ void app.whenReady().then(async () => {
   const artifactStore = new NodeArtifactStore(artifactsRootFor(dbPath, homedir()));
   void artifactStore.sweepExpired(ARTIFACT_MAX_AGE_MS).catch(() => {});
 
-  // One global, ledger-driven pass before any tab host can mutate worktree
-  // state. It never discovers deletion authority from a namespace/prefix: only
-  // exact durable cleanup records are eligible, and every ambiguity is retained.
-  try {
-    const janitorExec = new NodeExecutionAdapter();
-    const janitor = await runWorktreeJanitor({
-      persistence,
-      gitForWorkspace: (cwd) => new NodeGitAdapter({ exec: janitorExec, cwd }),
-      exists: async (target) => {
-        try {
-          await access(target);
-          return true;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-          throw error;
-        }
-      },
-      log: (message) => console.log(message),
-    });
-    if (janitor.examined > 0) {
-      console.log(
-        `[main] worktree janitor complete: examined=${janitor.examined} cleaned=${janitor.cleaned} retained=${janitor.retained}`,
-      );
-    }
-  } catch (error) {
-    // Cleanup is fail-safe. A DB/Git outage leaves ledgers intact for the next
-    // startup or the owning session's normal continuation path.
-    console.warn("[main] worktree janitor skipped:", error instanceof Error ? error : undefined);
-  }
-
+  await sweepManagedWorktrees(persistence, message => console.log(message));
 
   // safeStorage holder, and compute the initial host env + readiness from the
   // boot snapshot.
@@ -2565,27 +2527,12 @@ void app.whenReady().then(async () => {
 
   // the per-session Sessions API switch (main-owned, 0600 beside
   // the user data) and the live controller that owns the one communication server.
-  communicationSessions = createSessionAccessStore({
-    file: join(app.getPath("userData"), "communication-sessions.json"),
-    defaultOn: () => defaultSessionAccessFromSettingsFile(settingsPath),
-    handlesFile: join(app.getPath("userData"), "communication-handles.json"),
-    titleConfirmationsFile: join(app.getPath("userData"), "communication-agent-titles.json"),
-  });
-  communicationApprovals = createSessionAccessStore({
-    file: join(app.getPath("userData"), "communication-approvals.json"),
-    defaultOn: () => false,
-  });
-  communicationAgentProjects = createAgentProjectsStore({
-    file: join(app.getPath("userData"), "communication-agent-projects.json"),
-    realpathSync,
-  });
-  // an inherited ANYCODE_BROWSER_FULL_ACCESS must never reach a tab host;
-  // the host flag is only ever stamped by main (tabs.ts) from the live switch.
+  const sessionStores = createSessionStores(app.getPath("userData"), settingsPath);
+  communicationSessions = sessionStores.sessions;
+  communicationApprovals = sessionStores.approvals;
+  communicationAgentProjects = sessionStores.projects;
   delete process.env.ANYCODE_BROWSER_FULL_ACCESS;
-  browserAccessStore = createBrowserAccessStore({
-    file: join(app.getPath("userData"), "browser-access.json"),
-    defaultOn: () => defaultBrowserFullAccessFromSettingsFile(settingsPath),
-  });
+  browserAccessStore = sessionStores.browser;
   browserAccessNotifier = createBrowserAccessNotifier({
     effective: (tabId) => browserAccessEffectiveTab(tabId),
     push: (state) => {
@@ -2705,7 +2652,7 @@ void app.whenReady().then(async () => {
       }
     };
   const peerEnabled = nativeSessionsOn();
-  const peerPolicy = createSessionPeerPolicyStore({ file: join(app.getPath("userData"), "session-peer-policy.json") });
+  const peerPolicy = sessionStores.peerPolicy;
   const peerTrusted = async (workspace: string) => (await resolveWorkspaceTrust(new NodeLspConfigFs(), {
     workspace, home: selfCheckProfile ?? resolveSkillsProfileHome(process.env, app.isPackaged) ?? homedir(),
     storePath: defaultTrustStorePath(selfCheckProfile ?? resolveSkillsProfileHome(process.env, app.isPackaged) ?? homedir()),
