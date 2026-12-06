@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 export interface AgentRootRecord {
@@ -14,7 +14,12 @@ export class AgentRootRegistry {
   private records: Map<string, AgentRootRecord>;
 
   constructor(private readonly path: string) {
-    const raw: unknown = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : [];
+    let raw: unknown;
+    try { raw = JSON.parse(readFileSync(path, "utf8")); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      raw = [];
+    }
     if (!Array.isArray(raw)) throw new Error("Invalid agent root registry");
     this.records = new Map();
     for (const value of raw) {
@@ -43,6 +48,8 @@ export class AgentRootRegistry {
       closeSync(fd); fd = undefined;
       renameSync(temp, this.path);
       this.records = next;
+      const directory = openSync(dirname(this.path), "r");
+      try { fsyncSync(directory); } finally { closeSync(directory); }
     } finally {
       if (fd !== undefined) closeSync(fd);
       try { unlinkSync(temp); } catch { /* renamed or already removed */ }
