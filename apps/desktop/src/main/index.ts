@@ -1,8 +1,9 @@
+import { createNativePeerRuntime } from "./runtime/native-peer-runtime.js";
 import { rebuildProviderState as rebuildRuntimeProviderState } from "./runtime/rebuild-provider-state.js";
 import { ensurePinnedEnv as ensureRuntimePinnedEnv } from "./runtime/ensure-pinned-env.js";
 import { resolveResumePin as resolveRuntimeResumePin } from "./runtime/resolve-resume-pin.js";
 import { resolveCatalog, authKindFor, activeCredential, selectedTransportInfo as runtimeSelectedTransportInfo } from "./runtime/provider-selection.js";
-import { createSessionStores } from "./runtime/session-stores.js";
+import { createSessionRuntime, type SessionRuntime } from "./runtime/create-session-runtime.js";
 import { openSessionPersistence, sweepManagedWorktrees } from "./runtime/persistence-boot.js";
 import { buildHostEnvFor as buildRuntimeHostEnvFor } from "./runtime/build-host-env-for.js";
 import { registerClaudeTaskOutputIpc } from "./claude-task-output-ipc.js";
@@ -11,12 +12,6 @@ import { ChildWorktreeResources } from "./child-worktree-resource.js";
 import { recordReasoningReplayRejection } from "./reasoning-replay.js";
 import { registerSettingsIpcWithProbe } from "./connection-probe.js";
 import { registerAgentMessageLinks } from "./agent-message-links.js";
-import { createSessionPeerDrain } from "./session-peer-drain.js";
-import { createSessionPeerReplyCoordinator } from "./session-peer-reply-coordinator.js";
-import { createSessionPeerReplies } from "./session-peer-replies.js";
-import { createFileActivityIngress } from "./file-activity-ingress.js";
-import { createSessionPeersHandler } from "./session-peers.js";
-import { createSessionPeerAccess } from "./session-peer-access.js";
 import { registerSessionPeerIpc } from "./session-peer-ipc.js";
 import { nativeSessionsEnabledForBoot } from "./host-env.js";
 import { claudeOrchestrationEnabled } from "./claude-orchestration-feature.js";
@@ -32,7 +27,7 @@ import { resolveCoreConnectionForModel } from "../shared/core-model-connection.j
 import { initializeIsolatedSmoke, isolatedNativeBinaryFs, isolatedSmokeStorage } from "./isolated-smoke.js";
 import { closeSessionForAgent } from "./communication-close-session.js";
 import { TAB_CLOSED_ENVELOPE_TYPE } from "../shared/envelopes.js";
-import { applyInputFromBlock, createCommunicationController, type CommunicationController } from "./communication-controller.js";
+import { applyInputFromBlock, type CommunicationController, type CommunicationControllerDeps } from "./communication-controller.js";
 import { normalizeHandle, type SessionAccessStore } from "./communication-sessions.js";
 import { registerCommunicationIpc } from "./communication-ipc.js";
 import { type AgentProjectsStore } from "./communication-agent-projects.js";
@@ -272,7 +267,7 @@ import {
   type SettingsIpcDeps,
 } from "./settings-ipc.js";
 import type { ProviderHealthEvent } from "../shared/provider-health.js";
-import { TabHostManager, canonicalWorkspace, createPinReservations, workspaceMissing } from "./tabs.js";
+import { type TabHostManager, type TabHostManagerDeps, canonicalWorkspace, createPinReservations, workspaceMissing } from "./tabs.js";
 import { createChildConnectionPreparer } from "./child-connection-preparation.js";
 import { TokenBroker, resolveProviderSelection } from "./token-broker.js";
 import { handleCreate, registerTabIpc, type ResolveCodexProfileResult, type TabIpcDeps } from "./tab-ipc.js";
@@ -578,6 +573,7 @@ let win: BrowserWindow | null = null;
 let persistence: SqlitePersistenceAdapter | null = null;
 /** Multi-host lifecycle manager (§2.2); null until boot wires it. */
 let manager: TabHostManager | null = null;
+let sessionRuntime: SessionRuntime | null = null;
 /**
  * GitHub #18: bounded main-process control-plane ring (message shapes only,
  * no payloads) — one of the sources of the diagnostics export. Lives for the
@@ -2283,7 +2279,25 @@ void app.whenReady().then(async () => {
 
   // the per-session Sessions API switch (main-owned, 0600 beside
   // the user data) and the live controller that owns the one communication server.
-  const sessionStores = createSessionStores(app.getPath("userData"), settingsPath);
+  sessionRuntime = createSessionRuntime({
+    dataDir: app.getPath("userData"), settingsPath, dbPath,
+    hostEntry: resolveHostEntry(),
+    fork: (entry, args, opts) => utilityProcess.fork(entry, [...args], opts),
+    safeStorage: isolatedSmoke ? isolatedSmokeStorage : selfCheckProfile === undefined ? safeStorage : selfCheckStorage,
+    getWindow: () => win, createChannel: () => new MessageChannelMain(),
+    isPackaged: app.isPackaged, appVersion: app.getVersion(), closeLastRootAllowed: false,
+    log: message => console.error(message),
+    hostLiveness: { listLiveHosts: async () => [], terminate: async () => {} },
+    desktop: {
+      managerDeps: () => desktopManagerDeps,
+      communicationDeps: () => desktopCommunicationDeps,
+      shutdownAdditional: async () => {
+        await Promise.allSettled([codexOnboarding?.shutdown() ?? Promise.resolve(), claudeOnboarding?.shutdown() ?? Promise.resolve()]);
+      },
+      closePersistence: async () => { await persistence?.close(); },
+    },
+  });
+  const sessionStores = sessionRuntime.stores;
   communicationSessions = sessionStores.sessions;
   communicationApprovals = sessionStores.approvals;
   communicationAgentProjects = sessionStores.projects;
@@ -2324,10 +2338,8 @@ void app.whenReady().then(async () => {
   } catch (error) {
     console.warn("[main] network hint forwarders not attached", error);
   }
-  communicationController = createCommunicationController({
+  const desktopCommunicationDeps: Omit<CommunicationControllerDeps, "manager" | "userData"> = {
     nativeSessionsEnabled: nativeSessionsOn(),
-    manager: () => manager,
-    userData: app.getPath("userData"),
     logger: { warn: (message) => console.warn(message), error: (message) => console.error(message) },
     env: () => process.env.ANYCODE_COMMUNICATION_CONFIG,
     isSessionExposed: (sessionId) => communicationSessions?.isExposed(sessionId) ?? false,
@@ -2344,7 +2356,7 @@ void app.whenReady().then(async () => {
       agentTitlePushes.forget(sessionId);
       sendToMainWindow(win, TAB_CLOSED_ENVELOPE_TYPE, { tabId });
     }),
-  });
+  };
 
   /**
    * the Sessions API `create_session` hook. Main owns every gate
@@ -2414,91 +2426,27 @@ void app.whenReady().then(async () => {
     storePath: defaultTrustStorePath(selfCheckProfile ?? resolveSkillsProfileHome(process.env, app.isPackaged) ?? homedir()),
     realpathSync, onceHash: workspaceTrustOnceFor(workspaceTrustOnceApprovals, workspace, realpathSync),
   })).projectTrusted;
-  const preparePeerTrust = async () => {};
-  const peerAccess = peerEnabled ? createSessionPeerAccess({ enabled: () => peerEnabled, policy: peerPolicy, isTrusted: peerTrusted, realpathSync, statSync }) : undefined;
-  const currentPeer = (id: string) => {
-    const tab = manager?.listTabs().find(t => t.sessionId === id);
-    return tab ? manager?.peerHost(tab.tabId) : undefined;
-  };
-  const peerSnapshots = new WeakMap<object, { sender: import("./session-peers.js").PeerHost; recipient: import("./session-peers.js").PeerHost }>();
-  let peerDrain: ReturnType<typeof createSessionPeerDrain> | undefined;
-  let peerReplies: ReturnType<typeof createSessionPeerReplies> | undefined;
-  let peerBroker: Awaited<ReturnType<CommunicationController["broker"]>> | undefined;
-  if (peerEnabled) app.once("before-quit", () => peerDrain?.dispose());
-  const fileActivity = createFileActivityIngress(peerEnabled, tabId => manager?.peerHost(tabId));
-  if (fileActivity) app.on("before-quit", () => fileActivity.dispose());
-  const peerHandler = peerEnabled ? createSessionPeersHandler({
+  const peers = createNativePeerRuntime({
+    enabled: peerEnabled, policy: peerPolicy, isTrusted: peerTrusted,
+    manager: () => manager, communication: () => communicationController,
     open: createSessionPeerOpener(createSessionDeps),
-    files: fileActivity?.index,
-    send: async (caller, input, authorize) => {
-      const broker = await communicationController!.broker();
-      peerBroker = broker;
-      peerDrain ??= createSessionPeerDrain({ lookup: id => broker.ledger.messages.get(id), current: currentPeer,
-        prepare: preparePeerTrust, access: peerAccess! });
-      const pin = (record: import("./communication-ledger.js").CommunicationRecord, sender: import("./session-peers.js").PeerHost, recipient: import("./session-peers.js").PeerHost) => {
-        for (const pinned of [sender, recipient]) {
-          const live = currentPeer(pinned.sessionId);
-          if (!live?.live || !live.root || live.restricted || (pinned === sender && live.readOnly) ||
-              live.proc !== pinned.proc || live.generation !== pinned.generation || live.tabId !== pinned.tabId ||
-              live.workspace !== pinned.workspace || live.workspaceKey !== pinned.workspaceKey) throw new Error("Peer generation changed");
-        }
-        peerSnapshots.set(record, { sender: { ...sender }, recipient: { ...recipient } });
-      };
-      if (!peerReplies) {
-        const coordinator = createSessionPeerReplyCoordinator(broker, { current: currentPeer, sendAuto: async (sender, source, payload) => {
-          await preparePeerTrust();
-          let autoRecipient: import("./session-peers.js").PeerHost | undefined;
-          const authorizeAuto = async (id: string) => {
-            const now = currentPeer(sender.sessionId), target = currentPeer(id);
-            if (!now || now.proc !== sender.proc || now.generation !== sender.generation || now.workspace !== sender.workspace ||
-                now.workspaceKey !== sender.workspaceKey || !target || !await peerAccess!.canAccess(now, target, "send")) throw new Error("Peer access refused");
-            if (currentPeer(sender.sessionId)?.proc !== sender.proc || currentPeer(id)?.proc !== target.proc) throw new Error("Peer generation changed");
-            autoRecipient = target;
-            return target;
-          };
-          return peerReplies!.auto(sender, source, payload, async id => {
-            const host = await authorizeAuto(id);
-            const tab = manager?.listTabs().find(t => t.sessionId === id && t.tabId === host.tabId);
-            if (!tab) throw new Error("Peer unavailable");
-            return tab;
-          }, undefined, record => pin(record, sender, autoRecipient!));
-        } });
-        peerReplies = createSessionPeerReplies(broker, Date.now, coordinator);
-      }
-      let recipient: import("./session-peers.js").PeerHost | undefined;
-      return peerReplies.send(caller, input, async id => {
-        const host = await authorize(id);
-        recipient = host;
-        const tab = manager?.listTabs().find(t => t.sessionId === id && t.tabId === host.tabId);
-        if (!tab) throw new Error("Peer unavailable");
-        return tab;
-      }, undefined, record => pin(record, caller, recipient!));
-    },
-    current: tabId => manager?.peerHost(tabId),
-    targets: () => (manager?.listTabs() ?? []).flatMap(tab => {
-      const host = manager?.peerHost(tab.tabId); return host ? [host] : [];
-    }),
-    prepare: preparePeerTrust,
-    access: peerAccess!,
-  }) : undefined;
+  });
+  const peerAccess = peers.access;
+  const currentPeer = peers.current;
+  const fileActivity = peers.activity;
+  if (peerEnabled) app.on("before-quit", () => peers.dispose());
   const childWorktreeRunId = randomUUID();
   const childWorktrees = new ChildWorktreeResources({ userData: app.getPath("userData"), appRunId: childWorktreeRunId });
-  manager = new TabHostManager({
+  const desktopManagerDeps: Omit<TabHostManagerDeps, "fork" | "hostEntry" | "createChannel" | "getWindow" | "closeLastRootAllowed"> = {
     readSessionTitles: id => persistence!.readSessionTitles(id),
     clearUnmaterializedSessionUserTitle: id => persistence!.clearUnmaterializedSessionUserTitle(id),
     childWorktrees,
     onFileActivity: fileActivity?.accept,
     onFileActivityLifecycle: fileActivity?.sync,
-    onSessionPeerRequest: peerHandler,
-    registerPeerDrain: peerEnabled ? (envelope, recipient) => {
-      const record = peerBroker?.ledger.messages.get(envelope.messageId);
-      const pinned = record && peerSnapshots.get(record);
-      if (!record?.peer) return false;
-      if (record.envelope !== envelope || !pinned || !recipient || pinned.recipient.proc !== recipient.proc || !peerDrain?.register(record, pinned.sender, pinned.recipient)) throw new Error("Peer drain registration refused");
-      return true;
-    } : undefined,
-    onSessionPeerDrain: peerEnabled ? async (proc, raw) => peerDrain?.request(proc, raw) : undefined,
-    releasePeerDrain: peerEnabled ? (proc, raw) => { peerDrain?.release(proc, raw); } : undefined,
+    onSessionPeerRequest: peers.handler,
+    registerPeerDrain: peers.registerDrain,
+    onSessionPeerDrain: peers.requestDrain,
+    releasePeerDrain: peers.releaseDrain,
     diagnosticsRing: mainDiagnosticsRing,
     agentTitleOf: (sessionId) => agentSessionTitles.get(sessionId),
     // Every spawn, respawn and resume delivers a fresh port: that is the moment a
@@ -2530,12 +2478,8 @@ void app.whenReady().then(async () => {
     onWorkspaceTrustPending: (tabId) => browserAccessNotifier?.refresh(tabId),
     workspaceMissing,
     hostLogStream: (stream) => diagnosticLog.stream(`host ${stream}`),
-    fork: (entry, args, opts) => utilityProcess.fork(entry, [...args], opts),
     workspaceTrustOnce: (workspace) => workspaceTrustOnceFor(workspaceTrustOnceApprovals, workspace, realpathSync),
     mcpSecretsEnv: (workspace) => mcpSecretCache.get(workspace),
-    hostEntry: resolveHostEntry(),
-    createChannel: () => new MessageChannelMain(),
-    getWindow: () => win,
 
     // Live ceilings read off the module-scope `settings`
     // that settingsIpcDeps.onMutation reloads after every mutation — undefined
@@ -2848,7 +2792,11 @@ void app.whenReady().then(async () => {
     },
     // a newly opened folder may bring project-tier services into scope.
     onTabOpened: () => reconcileServices(),
-  });
+  };
+  await sessionRuntime.start();
+  manager = sessionRuntime.manager;
+  communicationController = sessionRuntime.communication;
+  if (!manager || !communicationController) throw new Error("Desktop session runtime did not start");
 
   // S4-1 arm 2 (W4-F1): the rollout-import IPC (registered further below, once
   // persistence exists) owns the ephemeral import-model map; its consume-once
@@ -4240,11 +4188,6 @@ async function shutdownEverything(): Promise<void> {
   const activeServices = serviceSupervisor;
   serviceSupervisor = undefined;
   await activeServices?.stopAll();
-  const activeManager = manager;
-  const activePersistence = persistence;
-  const activeOnboarding = codexOnboarding;
-  // SLICE-CC A3 (cut §1.2): mirrors `activeOnboarding` above.
-  const activeClaudeOnboarding = claudeOnboarding;
   // W15: clear the armed auto-check timer, if any — synchronous,
   // ahead of the awaited teardown below (nothing here depends on it).
   updaterController?.stop();
@@ -4277,13 +4220,11 @@ async function shutdownEverything(): Promise<void> {
       },
     );
   }
-  await communicationController?.dispose().catch(() => { console.error("[main] communication shutdown failed"); });
-  await Promise.allSettled([
-    activeManager !== null && activeManager.count() > 0 ? activeManager.shutdownAllTabHosts() : Promise.resolve(),
-    activeOnboarding?.shutdown() ?? Promise.resolve(),
-    activeClaudeOnboarding?.shutdown() ?? Promise.resolve(),
-  ]);
-  await activePersistence?.close();
+  if (sessionRuntime) await sessionRuntime.shutdown();
+  else {
+    await Promise.allSettled([codexOnboarding?.shutdown() ?? Promise.resolve(), claudeOnboarding?.shutdown() ?? Promise.resolve()]);
+    await persistence?.close();
+  }
 }
 
 app.on("before-quit", (event) => {
