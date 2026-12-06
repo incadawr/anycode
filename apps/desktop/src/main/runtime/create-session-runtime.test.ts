@@ -1,0 +1,80 @@
+import { EventEmitter } from "node:events";
+import { readFileSync, realpathSync } from "node:fs";
+import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { Client, StreamableHTTPClientTransport } from "@anycode/core/communication-mcp";
+import { SqlitePersistenceAdapter } from "@anycode/core/persistence";
+import { createSessionRuntime, type SessionRuntimeDeps } from "./create-session-runtime.js";
+
+it("creates through MCP, fences old hosts and resumes only open roots", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "session-runtime-"));
+  const workspace = join(dir, "project"); await mkdir(workspace);
+  const dbPath = join(dir, "sessions.sqlite"); const calls: string[][] = []; const forkEnvs: NodeJS.ProcessEnv[] = []; const approvalAtDelivery: boolean[] = [];
+  let old = [{ pid: 123, sessionId: "old" }], now = 0, terminated = 0, exitNaturally = false;
+  const oldEnv = { ...process.env };
+  process.env.ANYCODE_API_KEY = "test-key"; process.env.ANYCODE_MODEL = "test-model";
+  const deps: SessionRuntimeDeps = {
+    dataDir: dir, settingsPath: join(dir, "settings.json"), dbPath, hostEntry: "/fake.js",
+    safeStorage: { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => "" },
+    getWindow: () => null, appVersion: "test", isPackaged: false, closeLastRootAllowed: true, log: () => {},
+    hostLiveness: { listLiveHosts: async () => old, terminate: async () => { terminated++; old = []; } },
+    fenceOptions: { graceMs: 200, pollMs: 100, now: () => now, sleep: async ms => { now += ms; if (exitNaturally) old = []; } },
+    serverConfig: { projects: [{ path: workspace, trusted: true, agentsMayOpen: true }], approvals: { externalByDefault: true }, communication: { port: 0, discoveryFile: join(dir, "custom-discovery.json") } },
+    fork: (_entry, args, opts) => {
+      calls.push(args); forkEnvs.push(opts.env);
+      class FakeHost extends EventEmitter {
+        pid = 1234; stdout = null; stderr = null;
+        postMessage(message: { type?: string; requestId?: string; operation?: string; payload?: unknown }) {
+          if (message.type === "shutdown") queueMicrotask(() => this.emit("exit", 0));
+          if (message.type === "communication_request") {
+            if (message.operation === "send_message") approvalAtDelivery.push(JSON.parse(readFileSync(join(dir, "communication-approvals.json"), "utf8"))[args[1]!] === true);
+            const result = message.operation === "send_message" ? { state: "queued", envelope: message.payload } : { state: "idle" };
+            queueMicrotask(() => this.emit("message", { type: "communication_response", requestId: message.requestId, result }));
+          }
+        }
+        kill() { this.emit("exit", 0); return true; }
+      }
+      const host = new FakeHost();
+      void (async () => {
+        if (args[0] === "--session") { const db = new SqlitePersistenceAdapter(dbPath); await db.createSession({ id: args[1]!, workspace: realpathSync(workspace), model: "test-model", mode: "build" }); await db.close(); }
+        host.emit("spawn");
+      })();
+      // I-1 exposes on/once but deliberately no removeListener.
+      return { get pid() { return host.pid; }, stdout: null, stderr: null,
+        postMessage: (message: { type?: string; requestId?: string; operation?: string; payload?: unknown }) => host.postMessage(message),
+        on: (event: string, callback: (...args: any[]) => void) => { host.on(event, callback); },
+        once: (event: string, callback: (...args: any[]) => void) => { host.once(event, callback); },
+        kill: () => host.kill() };
+    },
+  };
+  let runtime = createSessionRuntime(deps); let client: Client | undefined;
+  try {
+    await runtime.start(); expect(terminated).toBe(1);
+    const discovery = JSON.parse(await readFile(join(dir, "custom-discovery.json"), "utf8"));
+    client = new Client({ name: "test", version: "1" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(discovery.url), { requestInit: { headers: { Authorization: `Bearer ${discovery.token}` } } }));
+    const result = await client.callTool({ name: "create_session", arguments: { workspace, firstMessage: "hello" } });
+    expect(result.isError).not.toBe(true);
+    expect(approvalAtDelivery).toEqual([true]);
+    expect(await readFile(join(dir, "custom-discovery.json.messages"), "utf8")).toContain("hello");
+    const id = calls[0]![1]!; expect(calls[0]).toContain("--session");
+    expect(forkEnvs[0]).toMatchObject({ ANYCODE_DB_PATH: dbPath, ANYCODE_SETTINGS_PATH: deps.settingsPath });
+    expect(forkEnvs[0]!.ANYCODE_WORKSPACE_TRUST_ONCE).toMatch(/^[a-f0-9]{64}$/);
+    expect(JSON.parse(await readFile(join(dir, "communication-approvals.json"), "utf8"))[id]).toBe(true);
+    await client.close(); client = undefined; await runtime.shutdown();
+    process.env.ANYCODE_API_KEY = "test-key"; old = [{ pid: 456, sessionId: id }]; exitNaturally = true;
+    runtime = createSessionRuntime(deps); await runtime.start();
+    expect(terminated).toBe(1);
+    expect(calls.some(args => args[0] === "--resume" && args[1] === id)).toBe(true);
+    const restartedDiscovery = JSON.parse(await readFile(join(dir, "custom-discovery.json"), "utf8"));
+    client = new Client({ name: "test-restarted", version: "1" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(restartedDiscovery.url), { requestInit: { headers: { Authorization: `Bearer ${restartedDiscovery.token}` } } }));
+    const closed = await client.callTool({ name: "close_session", arguments: { sessionId: id } });
+    expect(closed.isError).not.toBe(true);
+    await client.close(); client = undefined;
+    await runtime.shutdown(); process.env.ANYCODE_API_KEY = "test-key"; runtime = createSessionRuntime(deps); await runtime.start();
+    expect(calls.filter(args => args[0] === "--resume" && args[1] === id)).toHaveLength(1);
+  } finally { await client?.close(); await runtime.shutdown().catch(() => {}); process.env = oldEnv; await rm(dir, { recursive: true, force: true }); }
+}, 30000);
