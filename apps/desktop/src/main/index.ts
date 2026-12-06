@@ -1,3 +1,4 @@
+import { resolveResumePin as resolveRuntimeResumePin } from "./runtime/resolve-resume-pin.js";
 import { resolveCatalog, authKindFor, activeCredential, selectedTransportInfo as runtimeSelectedTransportInfo } from "./runtime/provider-selection.js";
 import { createSessionStores } from "./runtime/session-stores.js";
 import { openSessionPersistence, sweepManagedWorktrees } from "./runtime/persistence-boot.js";
@@ -1746,40 +1747,13 @@ async function ensurePinnedEnv(connectionId: string): Promise<void> {
  * registered tab) and on every failure path, so the pin is never briefly
  * unguarded. Deliberately takes NO settings lock (the §3.2 re-entrant deadlock).
  */
-async function resolveResumePin(meta: {
-  connectionId?: string;
-}): Promise<{ ok: true; connectionId?: string; release: () => void } | { ok: false; connectionId: string }> {
-  const pinnedId = meta.connectionId;
-  if (pinnedId === undefined) {
-    return { ok: true, release: () => {} };
-  }
-  // Synchronous check + reserve (no await between them): the reservation makes the
-  // pin `connectionInUse` for any delete that races past this point.
-  if (connectionById(currentSettings(), pinnedId) === undefined) {
-    return { ok: false, connectionId: pinnedId };
-  }
-  pinReservations.reserve(pinnedId);
-  try {
-    await ensurePinnedEnv(pinnedId);
-  } catch (error) {
-    pinReservations.release(pinnedId);
-    throw error;
-  }
-  // W11-FIX M4-narrowing: `ensurePinnedEnv`'s vault reads are the
-  // longest await in this path, so a concurrent `handleConnectionDelete` can
-  // finish entirely (including its `onMutation` refresh, which drops this
-  // pin from `hostEnvByConnection`) while priming was in flight. Re-checking
-  // existence here narrows the dead-tab window down to this sub-await gap: a
-  // pin that died mid-prime now refuses `connection_missing` immediately
-  // (the caller's already-reserved slot is released) instead of registering
-  // a tab that would only die on its first respawn. Custody stays with layer
-  // (c) (main/tabs.ts) for whatever residual window remains — no settings
-  // lock is taken here (the §3.2 re-entrant deadlock).
-  if (connectionById(currentSettings(), pinnedId) === undefined) {
-    pinReservations.release(pinnedId);
-    return { ok: false, connectionId: pinnedId };
-  }
-  return { ok: true, connectionId: pinnedId, release: () => pinReservations.release(pinnedId) };
+function resolveResumePin(meta: { connectionId?: string }) {
+  return resolveRuntimeResumePin(meta, {
+    exists: id => connectionById(currentSettings(), id) !== undefined,
+    reserve: id => pinReservations.reserve(id),
+    release: id => pinReservations.release(id),
+    ensurePinnedEnv,
+  });
 }
 
 /**
