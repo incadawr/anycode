@@ -1,6 +1,9 @@
 import { mkdir, open } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Vault } from '../../desktop/src/main/vault.js';
+import { forkHost } from './transport/fork.js';
+import { createProjectPolicy } from './project-policy.js';
 import { loadConfig, type ServerConfig } from './config.js';
 import { plaintextStorage, type RuntimeFactory, type SessionRuntime, type SessionRuntimeDeps } from './runtime.js';
 
@@ -15,8 +18,11 @@ export async function startServer(config: ServerConfig, adapters: ServerAdapters
   const log = (line: string) => { void logFile.write(`${new Date().toISOString()} ${line}\n`).catch(() => {}); };
   let runtime: SessionRuntime | undefined;
   try {
+    const projectPolicy = await createProjectPolicy(config.projects);
+    const vault = new Vault({ safeStorage: plaintextStorage, secretsPath: join(config.dataDir, 'secrets.json') });
+    const fork: SessionRuntimeDeps['fork'] = (entry, args, opts) => adapters.fork(entry, [...args, '--server-instance', config.instanceId], opts);
     runtime = adapters.createRuntime({ dataDir: config.dataDir, settingsPath: config.settingsPath, dbPath: config.dbPath,
-      hostEntry: adapters.hostEntry, fork: adapters.fork, safeStorage: plaintextStorage, getWindow: () => null,
+      hostEntry: adapters.hostEntry, fork, vault, projectPolicy, safeStorage: plaintextStorage, getWindow: () => null,
       appVersion: adapters.version, isPackaged: false, closeLastRootAllowed: true, log, serverConfig: config });
     await runtime.start();
   } catch (error) {
@@ -36,8 +42,8 @@ export async function runCli(args: string[], adapters: ServerAdapters): Promise<
   process.once('SIGTERM', stop);
 }
 
-// TODO integration: import A forkHost and B createSessionRuntime here once their contracts exist.
-const unavailable = (): never => { throw new Error('Server runtime and host transport are not integrated yet (tracks A and B)'); };
+// TODO integration B: adapt this single entry point to createSessionRuntime.
+const createRuntime: RuntimeFactory = () => { throw new Error('Server session runtime is not integrated yet (track B)'); };
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  void runCli(process.argv.slice(2), { createRuntime: unavailable, fork: unavailable, hostEntry: fileURLToPath(new URL('./host.js', import.meta.url)), version: '0.0.120' }).catch(error => { console.error(error); process.exitCode = 1; });
+  void runCli(process.argv.slice(2), { createRuntime, fork: forkHost, hostEntry: fileURLToPath(new URL('./host.js', import.meta.url)), version: '0.0.120' }).catch(error => { console.error(error); process.exitCode = 1; });
 }

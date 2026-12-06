@@ -1,15 +1,16 @@
 # AnyCode server (experimental)
 
-The server is under development. The CLI currently fails at startup until the host transport and session runtime are integrated; the configuration below describes the planned pilot, not a working release.
+The server is under development. The CLI currently fails at startup until the session runtime is integrated; the configuration below describes the planned pilot, not a working release.
 
 ## Ubuntu setup
 
-Install Node.js 22 and pnpm 10, obtain the AnyCode source, then run `pnpm install` and `pnpm --filter @anycode/server build`. Build requires the Node host entry from the host transport track. Run `pnpm --filter @anycode/server exec anycode-server --config /absolute/path/config.json` after integration. The pilot supports Core with an API key; Codex, Claude and OAuth are later work.
+Install Node.js 22 and pnpm 10, obtain the AnyCode source, then run `pnpm install` and `pnpm --filter @anycode/server build`. Run `pnpm --filter @anycode/server exec anycode-server --config /absolute/path/config.json` after integration. The pilot supports Core with an API key; Codex, Claude and OAuth are later work.
 
 Example `config.json` (paths are relative to this file):
 
 ```json
 {
+  "instanceId": "my-anycode-server",
   "dataDir": "./data",
   "settingsPath": "./data/settings.json",
   "dbPath": "./data/sessions.sqlite",
@@ -19,6 +20,8 @@ Example `config.json` (paths are relative to this file):
   "logFile": "./data/server.log"
 }
 ```
+
+The optional `instanceId` identifies this server across restarts; if omitted it is derived from the absolute data directory. Keep it stable and unique per server.
 
 Only explicitly trusted projects should be enabled for agents. The intended HTTP endpoint binds to `127.0.0.1`; discovery contains a rotating bearer token and must be mode 0600. The current server storage adapter reports encryption unavailable: when weak storage is explicitly allowed by the runtime, Vault stores secrets as plaintext in a 0600 file. Protect the account and its data directory; no environment-key encryption is implemented. Provision settings and provider credentials only after runtime integration.
 
@@ -32,6 +35,7 @@ Type=simple
 WorkingDirectory=/home/me/anycode
 ExecStart=/usr/bin/node /home/me/anycode/apps/server/dist/server.js --config /home/me/.config/anycode/server.json
 Restart=on-failure
+KillMode=control-group
 UMask=0077
 [Install]
 WantedBy=default.target
