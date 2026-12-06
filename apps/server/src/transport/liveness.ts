@@ -40,7 +40,7 @@ async function linuxSnapshot(pid: number, strict = false): Promise<Snapshot | un
   } catch (error) { if (missing(error)) return; throw error; }
 }
 async function macSnapshots(strictPid?: number): Promise<Snapshot[]> {
-  const { stdout } = await exec("ps", ["-ww", "-axo", "pid=,lstart=,command="], { maxBuffer: 32 * 1024 * 1024 });
+  const { stdout } = await exec("ps", ["-ww", "-axo", "pid=,lstart=,command="], { maxBuffer: 32 * 1024 * 1024, env: { ...process.env, LC_ALL: "C", LANG: "C" } });
   const result: Snapshot[] = [];
   for (const line of stdout.split("\n")) {
     const match = /^\s*(\d+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s+(.+)$/.exec(line);
