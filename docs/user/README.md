@@ -63,7 +63,8 @@ Most changes need a new session; start with the page for your question below.
 Provider → [providers](providers.md); Codex / Claude → [engines](engines.md);
 Roles → [roles](roles.md); Permissions → [permissions](permissions.md);
 Tools / Vision / Environment → [configuration](configuration.md);
-Network → [proxy](proxy.md); Sessions API → [sessions-api](sessions-api.md).
+Network → [proxy](proxy.md); Sessions API → [sessions-api](sessions-api.md);
+Headless server → [server](server.md).
 MCP, Skills, Subagents, Plugins and Language servers each have their own page.
 The session **Extensions** menu opens these surfaces; Native sessions also show Hooks.
 Profile shows usage statistics. Appearance and Keyboard shortcuts save to
