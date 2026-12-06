@@ -1,3 +1,4 @@
+import { createNativePeerRuntime } from "./native-peer-runtime.js";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { realpathSync, statSync } from "node:fs";
@@ -26,17 +27,10 @@ import { rebuildProviderState } from "./rebuild-provider-state.js";
 import { primeNewSessionPin } from "../session-pin.js";
 import { createCommunicationController } from "../communication-controller.js";
 import { closeSessionForAgent } from "../communication-close-session.js";
-import { createSessionPeerAccess } from "../session-peer-access.js";
-import { createSessionPeersHandler, type PeerHost } from "../session-peers.js";
-import { createSessionPeerDrain } from "../session-peer-drain.js";
-import { createSessionPeerReplies } from "../session-peer-replies.js";
-import { createSessionPeerReplyCoordinator } from "../session-peer-reply-coordinator.js";
 import type { CreateSessionByAgentDeps } from "../create-session-by-agent.js";
-import type { CommunicationRecord } from "../communication-ledger.js";
 import { createCommunicationBroker, type CommunicationBroker } from "../communication-broker.js";
 import { startCommunicationServer } from "../communication-server.js";
 import { McpSecretForkCache } from "../mcp-secret-fork-cache.js";
-import { createFileActivityIngress } from "../file-activity-ingress.js";
 
 export interface SessionRuntimeDeps {
   dataDir: string; settingsPath: string; dbPath: string; hostEntry: string;
@@ -82,11 +76,7 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
   const opened = new Set<string>(); const openers = new Map<string, string>(); const titles = new Map<string, string>();
   let envs = new Map<string, NodeJS.ProcessEnv>();
   let activeEnv: NodeJS.ProcessEnv = {}; let providerReady = false;
-  let drain: ReturnType<typeof createSessionPeerDrain> | undefined;
-  let replies: ReturnType<typeof createSessionPeerReplies> | undefined;
-  let broker: CommunicationBroker | undefined;
   let customBroker: Promise<CommunicationBroker> | undefined;
-  const snapshots = new WeakMap<object, { sender: PeerHost; recipient: PeerHost }>();
   const instanceId = serverInstanceId(deps.dataDir);
   let bootEnv: NodeJS.ProcessEnv;
   let startInvoked = false;
@@ -105,14 +95,11 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
     trustHashes.set(key, config.hash);
     await mcpSecrets.prime(key);
   };
-  const currentPeer = (id: string) => { const tab = manager?.listTabs().find(t => t.sessionId === id); return tab ? manager?.peerHost(tab.tabId) : undefined; };
   const getCustomBroker = () => {
     if (!manager || !deps.serverConfig) return Promise.reject(new Error("Host not ready"));
     return customBroker ??= createCommunicationBroker({ manager, ledgerFile: `${deps.serverConfig.communication.discoveryFile}.messages`, nativeSessionsEnabled: true })
       .catch(error => { customBroker = undefined; throw error; });
   };
-  const access = createSessionPeerAccess({ enabled: () => true, policy: stores.peerPolicy, isTrusted: trusted, realpathSync, statSync });
-  const fileActivity = createFileActivityIngress(true, tabId => manager?.peerHost(tabId));
   const build = async (view: AnycodeSettings) => {
     const credential = activeCredential(view).credentialKey;
     return buildHostEnvFor({ settings: view, bootEnv, nativeSessionsEnabled: true, getSecret,
@@ -129,30 +116,10 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
       publish: (key, env) => { envs.set(key, env); } }),
   });
   let creator: CreateSessionByAgentDeps;
-  const peerHandler = createSessionPeersHandler({
-    open: (request, policy) => createDurableAgentSession(request, creator, roots, policy),
-    files: fileActivity?.index,
-    current: tabId => manager?.peerHost(tabId),
-    targets: () => (manager?.listTabs() ?? []).flatMap(tab => { const h = manager?.peerHost(tab.tabId); return h ? [h] : []; }),
-    prepare: async () => {}, access,
-    send: async (caller, input, authorize) => {
-      broker = await communication!.broker();
-      drain ??= createSessionPeerDrain({ lookup: id => broker!.ledger.messages.get(id), current: currentPeer, prepare: async () => {}, access });
-      const capture = (record: CommunicationRecord, sender: PeerHost, recipient: PeerHost) => {
-        for (const pinned of [sender, recipient]) { const live = currentPeer(pinned.sessionId); if (!live?.live || !live.root || live.restricted || (pinned === sender && live.readOnly) || live.proc !== pinned.proc || live.generation !== pinned.generation || live.tabId !== pinned.tabId || live.workspace !== pinned.workspace || live.workspaceKey !== pinned.workspaceKey) throw new Error("Peer generation changed"); }
-        snapshots.set(record, { sender: { ...sender }, recipient: { ...recipient } });
-      };
-      if (!replies) {
-        const coordinator = createSessionPeerReplyCoordinator(broker, { current: currentPeer, sendAuto: async (sender, source, payload) => {
-          let recipient: PeerHost | undefined;
-          return replies!.auto(sender, source, payload, async id => { const s = currentPeer(sender.sessionId), t = currentPeer(id); if (!s || s.proc !== sender.proc || s.generation !== sender.generation || s.workspace !== sender.workspace || s.workspaceKey !== sender.workspaceKey || !t || !await access.canAccess(s, t, "send")) throw new Error("Peer access refused"); if (currentPeer(id)?.proc !== t.proc || currentPeer(sender.sessionId)?.proc !== s.proc) throw new Error("Peer generation changed"); recipient = t; const tab = manager?.listTabs().find(x => x.sessionId === id && x.tabId === t.tabId); if (!tab) throw new Error("Peer unavailable"); return tab; }, undefined, record => capture(record, sender, recipient!));
-        } });
-        replies = createSessionPeerReplies(broker, Date.now, coordinator);
-      }
-      let recipient: PeerHost | undefined;
-      return replies.send(caller, input, async id => { const host = await authorize(id); recipient = host; const tab = manager?.listTabs().find(t => t.sessionId === id && t.tabId === host.tabId); if (!tab) throw new Error("Peer unavailable"); return tab; }, undefined, record => capture(record, caller, recipient!));
-    },
-  });
+  const peers = createNativePeerRuntime({ enabled: true, policy: stores.peerPolicy, isTrusted: trusted, manager: () => manager, communication: () => communication,
+    open: (request, policy) => createDurableAgentSession(request, creator, roots, policy) });
+  const currentPeer = peers.current;
+  const access = peers.access!;
   return {
     get manager() { return manager; }, get communication() { return communication; },
     async start() {
@@ -180,10 +147,9 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
         providerReady: () => providerReady, logger: { log: deps.log, warn: deps.log, error: deps.log },
         beforeRootClose: ({ sessionId }) => journalRootClose(roots, sessionId),
         onSessionRegistered: info => { const a = stores.sessions.register(info), b = stores.approvals.register(info), c = stores.browser.register(info); return () => { if (a) stores.sessions.remove(info.sessionId); if (b) stores.approvals.remove(info.sessionId); if (c) stores.browser.remove(info.sessionId); }; },
-        onSessionPeerRequest: peerHandler,
-        onFileActivity: fileActivity?.accept, onFileActivityLifecycle: fileActivity?.sync,
-        registerPeerDrain: (envelope, recipient) => { const record = broker?.ledger.messages.get(envelope.messageId), pinned = record && snapshots.get(record); if (!record?.peer) return false; if (record.envelope !== envelope || !pinned || !recipient || pinned.recipient.proc !== recipient.proc || !drain?.register(record, pinned.sender, pinned.recipient)) throw new Error("Peer drain registration refused"); return true; },
-        onSessionPeerDrain: async (proc, raw) => drain?.request(proc, raw), releasePeerDrain: (proc, raw) => { drain?.release(proc, raw); },
+        onSessionPeerRequest: peers.handler,
+        onFileActivity: peers.activity?.accept, onFileActivityLifecycle: peers.activity?.sync,
+        registerPeerDrain: peers.registerDrain, onSessionPeerDrain: peers.requestDrain, releasePeerDrain: peers.releaseDrain,
       });
       creator = { projects: stores.projects, manager: () => manager, sessions: () => stores.sessions, realpathSync,
         readTrustStore: async () => ({ version: 1, folders: Object.fromEntries(projectConfig().filter(p => p.trusted).map(p => [realpathSync(p.path), { decision: "trusted", hash: "configured", decidedAt: new Date(0).toISOString() }])) }),
@@ -216,7 +182,7 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
     },
     shutdown() {
       return stopping ??= (async () => {
-        drain?.dispose(); fileActivity?.dispose();
+        peers.dispose();
         try { await communication?.dispose(); }
         finally {
           try { if (customBroker) await (await customBroker).dispose(); }

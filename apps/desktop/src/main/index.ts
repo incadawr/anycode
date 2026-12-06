@@ -1,3 +1,4 @@
+import { createNativePeerRuntime } from "./runtime/native-peer-runtime.js";
 import { rebuildProviderState as rebuildRuntimeProviderState } from "./runtime/rebuild-provider-state.js";
 import { ensurePinnedEnv as ensureRuntimePinnedEnv } from "./runtime/ensure-pinned-env.js";
 import { resolveResumePin as resolveRuntimeResumePin } from "./runtime/resolve-resume-pin.js";
@@ -11,12 +12,6 @@ import { ChildWorktreeResources } from "./child-worktree-resource.js";
 import { recordReasoningReplayRejection } from "./reasoning-replay.js";
 import { registerSettingsIpcWithProbe } from "./connection-probe.js";
 import { registerAgentMessageLinks } from "./agent-message-links.js";
-import { createSessionPeerDrain } from "./session-peer-drain.js";
-import { createSessionPeerReplyCoordinator } from "./session-peer-reply-coordinator.js";
-import { createSessionPeerReplies } from "./session-peer-replies.js";
-import { createFileActivityIngress } from "./file-activity-ingress.js";
-import { createSessionPeersHandler } from "./session-peers.js";
-import { createSessionPeerAccess } from "./session-peer-access.js";
 import { registerSessionPeerIpc } from "./session-peer-ipc.js";
 import { nativeSessionsEnabledForBoot } from "./host-env.js";
 import { claudeOrchestrationEnabled } from "./claude-orchestration-feature.js";
@@ -2414,73 +2409,15 @@ void app.whenReady().then(async () => {
     storePath: defaultTrustStorePath(selfCheckProfile ?? resolveSkillsProfileHome(process.env, app.isPackaged) ?? homedir()),
     realpathSync, onceHash: workspaceTrustOnceFor(workspaceTrustOnceApprovals, workspace, realpathSync),
   })).projectTrusted;
-  const preparePeerTrust = async () => {};
-  const peerAccess = peerEnabled ? createSessionPeerAccess({ enabled: () => peerEnabled, policy: peerPolicy, isTrusted: peerTrusted, realpathSync, statSync }) : undefined;
-  const currentPeer = (id: string) => {
-    const tab = manager?.listTabs().find(t => t.sessionId === id);
-    return tab ? manager?.peerHost(tab.tabId) : undefined;
-  };
-  const peerSnapshots = new WeakMap<object, { sender: import("./session-peers.js").PeerHost; recipient: import("./session-peers.js").PeerHost }>();
-  let peerDrain: ReturnType<typeof createSessionPeerDrain> | undefined;
-  let peerReplies: ReturnType<typeof createSessionPeerReplies> | undefined;
-  let peerBroker: Awaited<ReturnType<CommunicationController["broker"]>> | undefined;
-  if (peerEnabled) app.once("before-quit", () => peerDrain?.dispose());
-  const fileActivity = createFileActivityIngress(peerEnabled, tabId => manager?.peerHost(tabId));
-  if (fileActivity) app.on("before-quit", () => fileActivity.dispose());
-  const peerHandler = peerEnabled ? createSessionPeersHandler({
+  const peers = createNativePeerRuntime({
+    enabled: peerEnabled, policy: peerPolicy, isTrusted: peerTrusted,
+    manager: () => manager, communication: () => communicationController,
     open: createSessionPeerOpener(createSessionDeps),
-    files: fileActivity?.index,
-    send: async (caller, input, authorize) => {
-      const broker = await communicationController!.broker();
-      peerBroker = broker;
-      peerDrain ??= createSessionPeerDrain({ lookup: id => broker.ledger.messages.get(id), current: currentPeer,
-        prepare: preparePeerTrust, access: peerAccess! });
-      const pin = (record: import("./communication-ledger.js").CommunicationRecord, sender: import("./session-peers.js").PeerHost, recipient: import("./session-peers.js").PeerHost) => {
-        for (const pinned of [sender, recipient]) {
-          const live = currentPeer(pinned.sessionId);
-          if (!live?.live || !live.root || live.restricted || (pinned === sender && live.readOnly) ||
-              live.proc !== pinned.proc || live.generation !== pinned.generation || live.tabId !== pinned.tabId ||
-              live.workspace !== pinned.workspace || live.workspaceKey !== pinned.workspaceKey) throw new Error("Peer generation changed");
-        }
-        peerSnapshots.set(record, { sender: { ...sender }, recipient: { ...recipient } });
-      };
-      if (!peerReplies) {
-        const coordinator = createSessionPeerReplyCoordinator(broker, { current: currentPeer, sendAuto: async (sender, source, payload) => {
-          await preparePeerTrust();
-          let autoRecipient: import("./session-peers.js").PeerHost | undefined;
-          const authorizeAuto = async (id: string) => {
-            const now = currentPeer(sender.sessionId), target = currentPeer(id);
-            if (!now || now.proc !== sender.proc || now.generation !== sender.generation || now.workspace !== sender.workspace ||
-                now.workspaceKey !== sender.workspaceKey || !target || !await peerAccess!.canAccess(now, target, "send")) throw new Error("Peer access refused");
-            if (currentPeer(sender.sessionId)?.proc !== sender.proc || currentPeer(id)?.proc !== target.proc) throw new Error("Peer generation changed");
-            autoRecipient = target;
-            return target;
-          };
-          return peerReplies!.auto(sender, source, payload, async id => {
-            const host = await authorizeAuto(id);
-            const tab = manager?.listTabs().find(t => t.sessionId === id && t.tabId === host.tabId);
-            if (!tab) throw new Error("Peer unavailable");
-            return tab;
-          }, undefined, record => pin(record, sender, autoRecipient!));
-        } });
-        peerReplies = createSessionPeerReplies(broker, Date.now, coordinator);
-      }
-      let recipient: import("./session-peers.js").PeerHost | undefined;
-      return peerReplies.send(caller, input, async id => {
-        const host = await authorize(id);
-        recipient = host;
-        const tab = manager?.listTabs().find(t => t.sessionId === id && t.tabId === host.tabId);
-        if (!tab) throw new Error("Peer unavailable");
-        return tab;
-      }, undefined, record => pin(record, caller, recipient!));
-    },
-    current: tabId => manager?.peerHost(tabId),
-    targets: () => (manager?.listTabs() ?? []).flatMap(tab => {
-      const host = manager?.peerHost(tab.tabId); return host ? [host] : [];
-    }),
-    prepare: preparePeerTrust,
-    access: peerAccess!,
-  }) : undefined;
+  });
+  const peerAccess = peers.access;
+  const currentPeer = peers.current;
+  const fileActivity = peers.activity;
+  app.once("before-quit", () => peers.dispose());
   const childWorktreeRunId = randomUUID();
   const childWorktrees = new ChildWorktreeResources({ userData: app.getPath("userData"), appRunId: childWorktreeRunId });
   manager = new TabHostManager({
@@ -2489,16 +2426,10 @@ void app.whenReady().then(async () => {
     childWorktrees,
     onFileActivity: fileActivity?.accept,
     onFileActivityLifecycle: fileActivity?.sync,
-    onSessionPeerRequest: peerHandler,
-    registerPeerDrain: peerEnabled ? (envelope, recipient) => {
-      const record = peerBroker?.ledger.messages.get(envelope.messageId);
-      const pinned = record && peerSnapshots.get(record);
-      if (!record?.peer) return false;
-      if (record.envelope !== envelope || !pinned || !recipient || pinned.recipient.proc !== recipient.proc || !peerDrain?.register(record, pinned.sender, pinned.recipient)) throw new Error("Peer drain registration refused");
-      return true;
-    } : undefined,
-    onSessionPeerDrain: peerEnabled ? async (proc, raw) => peerDrain?.request(proc, raw) : undefined,
-    releasePeerDrain: peerEnabled ? (proc, raw) => { peerDrain?.release(proc, raw); } : undefined,
+    onSessionPeerRequest: peers.handler,
+    registerPeerDrain: peers.registerDrain,
+    onSessionPeerDrain: peers.requestDrain,
+    releasePeerDrain: peers.releaseDrain,
     diagnosticsRing: mainDiagnosticsRing,
     agentTitleOf: (sessionId) => agentSessionTitles.get(sessionId),
     // Every spawn, respawn and resume delivers a fresh port: that is the moment a
