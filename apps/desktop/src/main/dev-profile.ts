@@ -7,6 +7,7 @@
  * test surface.
  */
 
+import { statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 
 const ENV_AUTOMATION = "ANYCODE_AUTOMATION";
@@ -14,6 +15,23 @@ const ENV_USER_DATA_DIR = "ANYCODE_USER_DATA_DIR";
 const ENV_SETTINGS_PATH = "ANYCODE_SETTINGS_PATH";
 const ENV_SECRETS_PATH = "ANYCODE_SECRETS_PATH";
 const ENV_MCP_IMPORT_HOME = "ANYCODE_MCP_IMPORT_HOME";
+
+/**
+ * Sessions API discovery file inside `userData` for an installed app (and for
+ * a dev run that explicitly isolated its profile): the path every copied MCP
+ * client config points at.
+ */
+export const PRODUCTION_DISCOVERY_FILE_NAME = "communication.json";
+/**
+ * The name an unpackaged run that shares the installed app's `userData` uses
+ * instead. A dev build writing `communication.json` there overwrites the
+ * installed app's URL and token (and deletes the file on exit), which leaves
+ * every MCP client refused until the installed app restarts.
+ */
+export const DEV_DISCOVERY_FILE_NAME = "communication.dev.json";
+/** Directory of the copied stdio adapter inside `userData`; split exactly like the discovery file. */
+export const PRODUCTION_ADAPTER_DIR_NAME = "agent-communication";
+export const DEV_ADAPTER_DIR_NAME = "agent-communication.dev";
 
 /**
  * Returns the absolute directory to redirect Electron's `userData` to iff
@@ -56,6 +74,115 @@ export function resolveSkillsProfileHome(env: NodeJS.ProcessEnv, isPackaged: boo
     if (value && isAbsolute(value)) return value;
   }
   return null;
+}
+
+/** Outcome of trying to move `userData` off Electron's default profile. */
+export interface UserDataRedirect {
+  /** The override the gate accepted, or null when nothing was accepted. */
+  accepted: string | null;
+  /**
+   * True only when the profile PROVABLY points at a different DIRECTORY than
+   * before — a different `dev`/`ino`, not merely a different string: the same
+   * directory spelled differently (a case-insensitive volume), or a symlink to
+   * it, is not isolation, and neither is a profile whose identity cannot be
+   * read.
+   */
+  isolated: boolean;
+  /** Why an accepted override is not isolation; absent when it isolated, or nothing was accepted. */
+  reason?: "apply-failed" | "same-profile" | "unverified";
+  /** What `apply` or reading the final directory's identity threw, for the one log line. */
+  error?: unknown;
+}
+
+/** The profile operations `applyUserDataOverride` drives; Electron in the app, fakes in tests. */
+export interface UserDataProfile {
+  /**
+   * The profile Electron uses BEFORE the override. Read only once the gate has
+   * accepted an override, and never fatal: Electron's `getPath("userData")`
+   * creates the directory and can throw when it cannot.
+   */
+  before: () => string;
+  /** The real mkdir + `app.setPath`; may throw. */
+  apply: (dir: string) => void;
+  /** The profile Electron reports AFTER `apply`. */
+  after: () => string;
+}
+
+/** Identity of a directory: same `dev` + `ino` means the same directory, whatever the spelling. */
+export interface DirectoryIdentity { dev: number; ino: number }
+
+const statIdentity = (path: string): DirectoryIdentity => {
+  const stat = statSync(path);
+  return { dev: stat.dev, ino: stat.ino };
+};
+
+/**
+ * Resolves the dev override, applies it and verifies that the profile really
+ * left the directory it was on, by comparing DIRECTORY IDENTITY (`dev` + `ino`)
+ * of the profile before and after — two strings that name one directory (a
+ * symlink, or a different spelling on a case-insensitive volume) are the same
+ * profile. Never throws: every failure is reported in the result so the caller
+ * keeps running and keeps treating the profile as shared with the installed app.
+ *
+ * Rules:
+ *  - the override is applied even when the original path cannot be read;
+ *  - the final profile's identity unreadable → NOT isolated;
+ *  - original path unreadable, or its directory gone, while the final one
+ *    reads → isolated (a directory that does not exist cannot be the same);
+ *  - equal `dev` + `ino` → NOT isolated.
+ */
+export function applyUserDataOverride(
+  env: NodeJS.ProcessEnv,
+  isPackaged: boolean,
+  profile: UserDataProfile,
+  identity: (path: string) => DirectoryIdentity = statIdentity,
+): UserDataRedirect {
+  const accepted = resolveUserDataOverride(env, isPackaged);
+  if (accepted === null) return { accepted: null, isolated: false };
+  let original: string | undefined;
+  try { original = profile.before(); } catch { original = undefined; }
+  try {
+    profile.apply(accepted);
+  } catch (error) {
+    return { accepted, isolated: false, reason: "apply-failed", error };
+  }
+  let current: DirectoryIdentity;
+  try {
+    current = identity(profile.after());
+  } catch (error) {
+    return { accepted, isolated: false, reason: "unverified", error };
+  }
+  if (original !== undefined) {
+    let before: DirectoryIdentity | undefined;
+    try { before = identity(original); } catch { before = undefined; }
+    if (before !== undefined && before.dev === current.dev && before.ino === current.ino) {
+      return { accepted, isolated: false, reason: "same-profile" };
+    }
+  }
+  return { accepted, isolated: true };
+}
+
+/**
+ * True iff this run is an unpackaged build on Electron's DEFAULT `userData`
+ * profile — the very directory an installed app uses. `userDataIsolated` is
+ * the FACT that the profile provably points at another directory (an override
+ * that really changed `dev`/`ino`, the isolated smoke profile, the self-check
+ * profile), never the mere presence of `ANYCODE_USER_DATA_DIR` and never a
+ * `setPath` that succeeded without moving anywhere.
+ */
+export function sharesInstalledUserData(isPackaged: boolean, userDataIsolated: boolean): boolean {
+  return !isPackaged && !userDataIsolated;
+}
+
+/**
+ * The discovery file name this run writes inside `userData`: the dev name
+ * while it shares the installed app's profile, the production name otherwise
+ * (packaged builds, and dev runs whose profile provably moved to another
+ * directory). A config that carries its own `discoveryFile` still wins over
+ * both.
+ */
+export function communicationDiscoveryFileName(isPackaged: boolean, userDataIsolated: boolean): string {
+  return sharesInstalledUserData(isPackaged, userDataIsolated) ? DEV_DISCOVERY_FILE_NAME : PRODUCTION_DISCOVERY_FILE_NAME;
 }
 
 /**

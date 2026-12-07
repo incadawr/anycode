@@ -82,8 +82,16 @@ idle, not exit in a loop.
 
 ## Connecting to the Sessions API
 
-The discovery file is `communication.json` in the AnyCode user-data directory. It
-is mode `0600` and holds:
+The discovery file is `communication.json` in the AnyCode user-data directory — or
+`communication.dev.json` for an unpackaged run that still shares that directory
+with an installed app (see [Agent communication](agent-communication.md)); read
+the path from the app's copied MCP config or the `ANYCODE_SESSIONS_DISCOVERY`
+variable rather than assuming the name. A running app keeps its own file correct:
+it restores a lost, corrupted or dead-foreign record with its own, never takes
+over one held by another live server, and never overwrites a record another
+instance published meanwhile — so a client that re-reads the file after a
+restart finds the URL and token of the server that answers. It is mode `0600` and
+holds:
 
 ```json
 { "url": "http://127.0.0.1:52811/mcp", "token": "<64 hex chars>", "workspaces": [] }

@@ -345,12 +345,16 @@ import { registerWindowIpc, wireWindowStateEvents, readWindowState } from "./win
 import { WINDOW_STATE_CHANNEL } from "../shared/window.js";
 import { Vault } from "./vault.js";
 import {
+  applyUserDataOverride,
+  communicationDiscoveryFileName,
+  DEV_ADAPTER_DIR_NAME,
+  DEV_DISCOVERY_FILE_NAME,
   isRefusedUserDataOverride,
   resolveMcpImportHome,
   resolveSecretsPathOverride,
   resolveSettingsPathOverride,
-  resolveUserDataOverride,
   resolveSkillsProfileHome,
+  sharesInstalledUserData,
 } from "./dev-profile.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -528,24 +532,58 @@ const codexProfilesHome: string | undefined = selfCheckProfile ?? resolveCodexPr
 // whenReady-callback repoint is already too late. Double-gated dev-only
 // (fail-closed for a packaged build) and off by default: a normal dev launch
 // with no automation env is byte-identical to before this slice.
-const devUserDataOverride = resolveUserDataOverride(process.env, app.isPackaged);
-if (devUserDataOverride !== null && !isolatedSmoke) {
-  // A mkdir failure here (e.g. an unwritable/invalid override path) must not
-  // crash boot before a single window exists — catch, warn once, and fall
-  // back to Electron's default userData profile (design codex finding
-  // P7.H-4: graceful degradation, not an uncaught throw at module top level).
-  try {
-    mkdirSync(devUserDataOverride, { recursive: true });
-    app.setPath("userData", devUserDataOverride);
-    console.log(`[main] userData overridden (automation dev profile): ${devUserDataOverride}`);
-  } catch (error) {
-    console.warn(
-      `[main] failed to apply automation dev profile override (${devUserDataOverride}); falling back to the default userData profile`,
-      error,
-    );
-  }
+// The override is only ISOLATION when the profile provably points at another
+// DIRECTORY: an accepted path whose mkdir or `setPath` throws leaves the app on
+// the default profile (design codex finding P7.H-4: graceful degradation, not an
+// uncaught throw at module top level), and so does a `setPath` that succeeded
+// without moving — the same directory under another spelling, or a symlink to
+// it. Both are the same profile an installed app uses. The original path is
+// read through a callback, only once the gate accepted an override, so an
+// unavailable default profile cannot abort boot before the override is applied.
+const userDataRedirect = isolatedSmoke || selfCheckProfile !== undefined
+  ? { accepted: null, isolated: true }
+  : applyUserDataOverride(process.env, app.isPackaged, {
+    before: () => app.getPath("userData"),
+    apply: (dir) => {
+      mkdirSync(dir, { recursive: true });
+      app.setPath("userData", dir);
+    },
+    after: () => app.getPath("userData"),
+  });
+if (userDataRedirect.isolated && userDataRedirect.accepted !== null) {
+  console.log(`[main] userData overridden (automation dev profile): ${userDataRedirect.accepted}`);
+} else if (userDataRedirect.reason === "apply-failed") {
+  console.warn(
+    `[main] failed to apply automation dev profile override (${userDataRedirect.accepted}); falling back to the default userData profile`,
+    userDataRedirect.error,
+  );
+} else if (userDataRedirect.reason === "same-profile") {
+  console.warn(
+    `[main] automation dev profile override (${userDataRedirect.accepted}) resolves to the profile already in use; treating this run as sharing the installed app's userData`,
+  );
+} else if (userDataRedirect.reason === "unverified") {
+  console.warn(
+    `[main] could not verify that automation dev profile override (${userDataRedirect.accepted}) left the profile already in use; treating this run as sharing the installed app's userData`,
+    userDataRedirect.error,
+  );
 } else if (!isolatedSmoke && isRefusedUserDataOverride(process.env, app.isPackaged)) {
   console.warn("[main] ANYCODE_USER_DATA_DIR set but refused (packaged build, or a relative path)");
+}
+
+/**
+ * ONE fact — does this run's `userData` provably point at a directory other
+ * than the one it started on — decides every Sessions API path below: the
+ * discovery file name, the ledger that follows it, and the directory of the
+ * copied stdio adapter. An unpackaged run still on the installed app's profile
+ * gets its own names and can neither overwrite nor, on exit, delete what the
+ * installed app's MCP clients read.
+ */
+const userDataIsolated = userDataRedirect.isolated;
+const sharedUserDataProfile = sharesInstalledUserData(app.isPackaged, userDataIsolated);
+if (sharedUserDataProfile) {
+  console.log(
+    `[main] unpackaged run on the default userData profile: Sessions API discovery uses ${DEV_DISCOVERY_FILE_NAME} and the adapter copy ${DEV_ADAPTER_DIR_NAME}/`,
+  );
 }
 
 // Configure crash collection before any windows or utility processes are created.
@@ -2642,6 +2680,7 @@ void app.whenReady().then(async () => {
     nativeSessionsEnabled: nativeSessionsOn(),
     manager: () => manager,
     userData: app.getPath("userData"),
+    discoveryFileName: communicationDiscoveryFileName(app.isPackaged, userDataIsolated),
     logger: { warn: (message) => console.warn(message), error: (message) => console.error(message) },
     env: () => process.env.ANYCODE_COMMUNICATION_CONFIG,
     isSessionExposed: (sessionId) => communicationSessions?.isExposed(sessionId) ?? false,
@@ -3993,7 +4032,7 @@ void app.whenReady().then(async () => {
   // Refreshed on every start, unconditionally: an MCP client config copied before
   // an update points at this copy, so it must stop being an outdated adapter even
   // when nobody opens the Sessions API settings again.
-  stdioAdapterForHost(app.getPath("userData"));
+  stdioAdapterForHost(app.getPath("userData"), sharedUserDataProfile);
   if (communicationController !== null && communicationSessions !== null && communicationApprovals !== null && communicationAgentProjects !== null) {
     const commController = communicationController;
     registerCommunicationIpc({
@@ -4028,7 +4067,7 @@ void app.whenReady().then(async () => {
       homedir: () => homedir(),
       tabs: () => (manager?.listTabs() ?? []).map((tab) => ({ tabId: tab.tabId, sessionId: tab.sessionId, workspace: tab.workspace, ...(tab.projectRoot !== undefined ? { projectRoot: tab.projectRoot } : {}) })),
       env: () => process.env.ANYCODE_COMMUNICATION_CONFIG,
-      stdioScriptPath: () => stdioAdapterForHost(app.getPath("userData")),
+      stdioScriptPath: () => stdioAdapterForHost(app.getPath("userData"), sharedUserDataProfile),
       realpath: (path) => fsRealpath(path),
     });
   }

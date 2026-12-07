@@ -114,7 +114,9 @@ describe("refreshing the copy in user data after an app update (real fs)", () =>
 describe("the host refreshes that copy on every start", () => {
   it("calls the adapter refresh unconditionally before wiring the Sessions API IPC", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-    const refresh = source.search(/^\s*stdioAdapterForHost\(app\.getPath\("userData"\)\);$/m);
+    // The second argument picks the copy's directory and must stay: a run that
+    // shares the installed app's userData must not refresh the production copy.
+    const refresh = source.search(/^\s*stdioAdapterForHost\(app\.getPath\("userData"\), sharedUserDataProfile\);$/m);
     expect(refresh).toBeGreaterThan(-1);
     expect(refresh).toBeLessThan(source.indexOf("registerCommunicationIpc({"));
   });

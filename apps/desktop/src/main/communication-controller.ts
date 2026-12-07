@@ -50,6 +50,12 @@ export interface CommunicationControllerDeps {
   closeSessionByAgent?(sessionId: string): Promise<CloseSessionOutcome>;
   /** Number of sessions currently switched on, for the status line. */
   countExposed?(): number;
+  /**
+   * File name of the discovery file inside `userData` when the config carries
+   * none (an unpackaged run sharing the installed app's profile passes the dev
+   * name). The durable ledger follows it as `${discoveryFile}.messages`.
+   */
+  discoveryFileName?: string;
 }
 
 /** The settings-derived input to apply(). */
@@ -83,7 +89,7 @@ export function createCommunicationController(deps: CommunicationControllerDeps)
     if (!shared) shared = (async () => {
       const manager = deps.manager();
       if (!manager) throw new Error("Host not ready");
-      const file = await communicationDiscoveryFile(deps.userData, bootEnv);
+      const file = await communicationDiscoveryFile(deps.userData, bootEnv, deps.discoveryFileName);
       return createCommunicationBroker({ manager, ledgerFile: `${file}.messages`, nativeSessionsEnabled: deps.nativeSessionsEnabled });
     })().catch((error) => { shared = undefined; throw error; });
     return shared;
@@ -123,6 +129,7 @@ export function createCommunicationController(deps: CommunicationControllerDeps)
       running = await startServer({
         manager, getBroker,
         userData: deps.userData,
+        ...(deps.discoveryFileName !== undefined ? { discoveryFileName: deps.discoveryFileName } : {}),
         // The saved Allowed folders list is no longer a gate: the per-project switch decides.
         config: { workspaces: [], port: input.port ?? 0 },
         ...(warn ? { warn } : {}),
@@ -152,7 +159,7 @@ export function createCommunicationController(deps: CommunicationControllerDeps)
         const manager = deps.manager();
         if (!manager) return failed(new Error("host not ready"), 0);
         try {
-          running = await startServer({ manager, getBroker, userData: deps.userData, configFile: envConfig, ...(warn ? { warn } : {}), handleOf: deps.handleOf ? (sessionId) => deps.handleOf?.(sessionId) : undefined });
+          running = await startServer({ manager, getBroker, userData: deps.userData, ...(deps.discoveryFileName !== undefined ? { discoveryFileName: deps.discoveryFileName } : {}), configFile: envConfig, ...(warn ? { warn } : {}), handleOf: deps.handleOf ? (sessionId) => deps.handleOf?.(sessionId) : undefined });
           mode = "env";
           current = listening("env", running, 0);
         } catch (error) {

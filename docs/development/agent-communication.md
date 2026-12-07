@@ -65,6 +65,52 @@ principal and receives the configured workspace scope. This slice does not offer
 per-client credentials, arbitrary sender identities, remote binding, TLS or OAuth.
 Browser Origin headers are rejected, including localhost browser applications.
 
+A running server re-checks its discovery file every few seconds. A record that
+is exactly what the server published — its token AND its full URL, path and query
+included — is healthy and left alone. Everything else that still belongs to this
+server is restored with its own `{url, token, workspaces}`: the file is gone or
+unparsable, the record carries no usable AnyCode endpoint, it carries the server's
+own token on any other URL, or it carries a foreign token on the server's own
+listener (recognised by address and port). A lost or corrupted file therefore no
+longer leaves clients refused until the next restart.
+
+An endpoint counts as usable only when it is `http://127.0.0.1:<port>` or
+`http://[::1]:<port>` with an explicit numeric port (`:80` is read as port 80; a
+URL without any port is not an AnyCode endpoint) and no credentials. A record on
+another such endpoint is probed first: a live server there keeps the file, and the
+app logs one warning line naming only that address and port, never a token or the
+record's URL; a dead one is restored.
+
+A restore prepares its temporary file first, then compares the file with the
+record it judged, checks that it is not closing, and publishes — all three in one
+synchronous step. A record another instance published while this one probed or
+prepared is therefore never overwritten, and a shutdown can never start between
+the check and the publish. There are no cross-process locks: a start always
+publishes its own record (the newest start owns the path), and a shutdown removes
+only a record that still carries its token — the final read and the unlink run in
+one synchronous step, so nothing can publish in between. Nothing is published
+once closing has begun; a restore in flight is cancelled and its temporary file
+removed.
+
+An unpackaged run whose `userData` did NOT provably move to another directory
+shares Electron's default profile with the installed app, so it writes
+`communication.dev.json` instead and copies the stdio adapter to
+`agent-communication.dev/`: a dev build can neither overwrite nor, on exit,
+delete what the installed app's clients read. Its ledger follows the same rule as
+every other run, `${discoveryFile}.messages` — here
+`communication.dev.json.messages`. "Another directory" means directory identity,
+not a different string: the profile before and after `setPath` is compared by
+`dev` + `ino`, so an `ANYCODE_USER_DATA_DIR` that the gate refuses, that is
+accepted but cannot be applied (unwritable path, a file in the way), that names
+the profile already in use — the same path, a symlink to it, or another spelling
+of it on a case-insensitive volume — that cannot be identified, or that is set
+without the automation gate, all leave the run on the shared profile and on the
+dev names. An override is still applied when the original profile path cannot be
+read at all, and the identity of the new directory then decides. Packaged builds,
+runs whose override really left the installed directory, and the isolated smoke
+and self-check profiles keep the production names; an explicit `discoveryFile` in
+the environment-variable file always wins.
+
 Use an MCP client supporting Streamable HTTP with URL from discovery and an
 `Authorization: Bearer <token>` header. Clients that only support stdio can use
 the portable Node 22+ adapter in `examples/agent-communication/stdio.mjs`:
@@ -209,8 +255,11 @@ for response fields and current limits.
 
 An app-owned broker serves both the HTTP supervisor and the host-to-main peer
 port. Native requests never use discovery credentials or TCP. The shared private
-ledger is `communication.json.messages` in user data, or the legacy discovery
-path with `.messages` appended. HTTP OFF, rebind and token rotation leave the
+ledger is the discovery file's path with `.messages` appended — `${discoveryFile}.messages`,
+so `communication.json.messages` for an installed app and
+`communication.dev.json.messages` for a dev run that shares its user-data
+directory, or the legacy discovery path with `.messages` appended. HTTP OFF,
+rebind and token rotation leave the
 native broker alive. Both entrances share durable acceptance before dispatch,
 bounded storage and card reconciliation, with different authority policies.
 

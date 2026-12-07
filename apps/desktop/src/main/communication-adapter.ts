@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { randomUUID } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEV_ADAPTER_DIR_NAME, PRODUCTION_ADAPTER_DIR_NAME } from "./dev-profile.js";
 
 const MAX_ANCESTOR_WALK = 8;
 const ADAPTER_FILE = "stdio.mjs";
@@ -85,13 +86,23 @@ export const nodeAdapterFs: AdapterFs = {
   },
 };
 
+/**
+ * The directory inside `userData` that holds the copied adapter. A run that
+ * shares the installed app's `userData` gets its own directory: refreshing the
+ * production copy with a dev build's adapter would change what every already
+ * copied MCP client config executes.
+ */
+export function stdioAdapterTargetDir(userData: string, sharesInstalledUserData = false): string {
+  return join(userData, sharesInstalledUserData ? DEV_ADAPTER_DIR_NAME : PRODUCTION_ADAPTER_DIR_NAME);
+}
+
 /** The host binding: real resources path, this bundle's location, and the userData target directory. */
-export function stdioAdapterForHost(userData: string): string | null {
+export function stdioAdapterForHost(userData: string, sharesInstalledUserData = false): string | null {
   const moduleDir = dirname(fileURLToPath(import.meta.url));
   const source = resolveBundledStdioAdapter({
     resourcesPath: (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath,
     moduleDir,
     exists: existsSync,
   });
-  return ensureStdioAdapterCopy(nodeAdapterFs, source, join(userData, "agent-communication"));
+  return ensureStdioAdapterCopy(nodeAdapterFs, source, stdioAdapterTargetDir(userData, sharesInstalledUserData));
 }

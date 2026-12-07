@@ -2,10 +2,12 @@ import { validateActivitySnapshot } from "./activity-snapshot.js";
 import { creationAdmissionFor, CREATE_SESSION_RATE_LIMIT, CREATE_SESSION_RATE_WINDOW_MS } from "./communication-creation-admission.js";
 export { CREATE_SESSION_RATE_LIMIT, CREATE_SESSION_RATE_WINDOW_MS, MAX_AGENT_OPENED_TABS } from "./communication-creation-admission.js";
 /** Production, opt-in, local-only MCP. Independent of automation and CDP. */
-import { createServer } from "node:http";
-import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readFile, rm, realpath } from "node:fs/promises";
+import { createServer, request as httpRequest, type ClientRequest } from "node:http";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { readFileSync, renameSync, unlinkSync } from "node:fs";
+import { readFile, rm, realpath, writeFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
+import { PRODUCTION_DISCOVERY_FILE_NAME } from "./dev-profile.js";
 import { Server, StreamableHTTPServerTransport, CallToolRequestSchema, ListToolsRequestSchema } from "@anycode/core/communication-mcp";
 import { z } from "zod";
 import { applyDeliveryUpdate, writePrivateFile, type CommunicationRecord } from "./communication-ledger.js";
@@ -202,6 +204,90 @@ export interface CommunicationServerOptions {
    * realpath; tests inject a controllable seam to order overlapping resolutions.
    */
   realpath?: (path: string) => Promise<string>;
+  /**
+   * File name of the discovery file inside `userData`, used only when the
+   * config carries no explicit `discoveryFile`. An unpackaged run sharing the
+   * installed app's `userData` passes the dev name, so it can neither
+   * overwrite nor delete the file the installed app's MCP clients read.
+   */
+  discoveryFileName?: string;
+  /** How often a running server re-checks that its discovery file still describes it (tests shorten it). */
+  discoveryHealIntervalMs?: number;
+  /**
+   * Liveness probe for a discovery record this server does not own: true when
+   * something answers at the numeric loopback `endpoint` (any HTTP status
+   * counts), false when nothing does. Tests inject it.
+   */
+  probeDiscoveryEndpoint?: (endpoint: LocalEndpoint, timeoutMs: number, signal: AbortSignal) => Promise<boolean>;
+  /**
+   * Seam for preparing the temporary file of a restore (mode 0600, exclusive
+   * create). Tests park it between preparation and the atomic publish to prove
+   * a close() in that window publishes nothing.
+   */
+  prepareDiscoveryRestore?: (temporary: string, text: string) => Promise<void>;
+}
+
+/** How often a running server re-checks that its discovery file still describes it. */
+const DISCOVERY_HEAL_INTERVAL_MS = 5000;
+/** How long a foreign endpoint gets to answer before its discovery file counts as dead. */
+const DISCOVERY_PROBE_TIMEOUT_MS = 1000;
+
+/** A numeric loopback address with a port: the only endpoint shape AnyCode ever publishes. */
+export interface LocalEndpoint { host: string; port: number }
+
+/**
+ * Parses the `url` of a discovery record into the endpoint a probe may contact,
+ * or `undefined` when the value is not an AnyCode local endpoint: a missing or
+ * unparsable URL, a scheme other than `http`, a name that needs DNS (`localhost`),
+ * any non-loopback address, no explicit port, or credentials in the URL. Such a
+ * record is unusable for clients, so the caller restores its own instead of
+ * probing or logging it.
+ */
+export function parseLocalEndpoint(raw: unknown): LocalEndpoint | undefined {
+  if (typeof raw !== "string") return undefined;
+  let url: URL;
+  try { url = new URL(raw); } catch { return undefined; }
+  if (url.protocol !== "http:") return undefined;
+  if (url.username !== "" || url.password !== "") return undefined;
+  if (url.hostname !== "127.0.0.1" && url.hostname !== "[::1]") return undefined;
+  // WHATWG drops the default port (`http://127.0.0.1:80` parses with an empty
+  // `port`), so the explicit port is read from the authority: `:80` stays the
+  // effective port 80, while a URL without any port stays unacceptable.
+  const authority = raw.slice(raw.indexOf("//") + 2).split(/[/?#]/, 1)[0] ?? "";
+  const explicit = /^(?:\[[0-9a-fA-F:]+\]|[^:/?#]+):(\d{1,5})$/.exec(authority);
+  if (!explicit) return undefined;
+  const port = Number(explicit[1]);
+  if (port < 1 || port > 65535) return undefined;
+  return { host: url.hostname === "[::1]" ? "::1" : url.hostname, port };
+}
+
+/**
+ * Liveness of an endpoint this server does not own: any HTTP answer (even
+ * 401/403) means a server is there. The request goes straight to the numeric
+ * loopback address — no proxy agent, no credentials, no redirect following, and
+ * nothing from the record beyond host and port (not its path or query).
+ */
+function probeLocalEndpoint(endpoint: LocalEndpoint, timeoutMs: number, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal.aborted) { resolve(false); return; }
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    let request: ClientRequest | undefined;
+    const done = (alive: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      request?.destroy();
+      resolve(alive);
+    };
+    const onAbort = () => done(false);
+    signal.addEventListener("abort", onAbort, { once: true });
+    request = httpRequest({ host: endpoint.host, port: endpoint.port, path: "/", method: "GET", agent: false }, (response) => { response.resume(); done(true); });
+    request.on("error", () => done(false));
+    timer = setTimeout(() => done(false), timeoutMs);
+    request.end();
+  });
 }
 
 /**
@@ -218,10 +304,10 @@ const isMissingFolder = (error: unknown): boolean =>
 /** Exactly one source: an env config FILE (legacy) or a live config OBJECT (Settings). */
 export type CommunicationServerSource = { configFile: string } | { config: LiveCommunicationConfig };
 
-export async function communicationDiscoveryFile(userData: string, configFile?: string): Promise<string> {
+export async function communicationDiscoveryFile(userData: string, configFile?: string, discoveryFileName: string = PRODUCTION_DISCOVERY_FILE_NAME): Promise<string> {
   const config = configFile ? configSchema.parse(JSON.parse(await readFile(configFile, "utf8"))) : undefined;
   if (config && (!config.workspaces.length || config.workspaces.some((path) => !isAbsolute(path)))) throw new Error("Invalid communication workspaces");
-  const file = config?.discoveryFile ?? `${userData}/communication.json`;
+  const file = config?.discoveryFile ?? `${userData}/${discoveryFileName}`;
   if (!isAbsolute(file)) throw new Error("Communication discoveryFile must be absolute");
   return file;
 }
@@ -243,9 +329,10 @@ export async function startCommunicationServer(options: CommunicationServerOptio
    * if its canonical path is in `allowed`. Unresolved entries are retried lazily
    * at request-time authorisation checks only (never from the reconciliation
    * timer), so a folder that comes back works again in the same server
-   * instance, without a restart. The discovery file is written at startup only
-   * (canonical paths as resolved then), so a recovery never writes it after
-   * close() and cannot overwrite the next server's URL and token.
+   * instance, without a restart. The discovery file is written at startup
+   * (canonical paths as resolved then) and only ever rewritten by the
+   * self-heal tick below, which never writes once close() has begun — so a
+   * recovery can never overwrite the next server's URL and token.
    */
   const resolvePath = options.realpath ?? realpath;
   const allowed = new Set<string>();
@@ -293,7 +380,7 @@ export async function startCommunicationServer(options: CommunicationServerOptio
     await resolveMissing();
     return allowed.has(canonical);
   };
-  const discoveryFile = config.discoveryFile ?? `${options.userData}/communication.json`;
+  const discoveryFile = config.discoveryFile ?? `${options.userData}/${options.discoveryFileName ?? PRODUCTION_DISCOVERY_FILE_NAME}`;
   if (!isAbsolute(discoveryFile)) throw new Error("Communication discoveryFile must be absolute");
   const ledgerFile = `${discoveryFile}.messages`;
   const token = randomBytes(32).toString("hex");
@@ -677,9 +764,129 @@ export async function startCommunicationServer(options: CommunicationServerOptio
   const address = http.address();
   if (!address || typeof address === "string") throw new Error("Communication listener unavailable");
   const url = `http://127.0.0.1:${address.port}/mcp`;
-  try { await writePrivateFile(discoveryFile, JSON.stringify({ url, token, workspaces: [...allowed] })); }
+  /** Exactly what a client needs to reach THIS server; rewritten verbatim whenever the file has to be restored. */
+  const discoveryText = JSON.stringify({ url, token, workspaces: [...allowed] });
+  // A start publishes unconditionally — the newest start owns the path. Only the
+  // heal tick below checks ownership before it restores, and only a shutdown
+  // removes a record that still carries this server's token.
+  try { await writePrivateFile(discoveryFile, discoveryText); }
   catch (error) { http.closeAllConnections(); http.close(); if (!options.getBroker) await broker.dispose(); throw error; }
   const stopObserving = broker.observe({ tabs, requireSession });
   let closed = false;
-  return { url, discoveryFile, async close() { if (closed) return; closed = true; closing = true; for (const waiter of waiters) waiter.abort(); stopObserving(); http.closeAllConnections(); await new Promise<void>((resolve) => http.close(() => resolve())); if (!options.getBroker) await broker.dispose(); else await ledger.flush(); try { const current = JSON.parse(await readFile(discoveryFile, "utf8")); if (current.token === token) await rm(discoveryFile, { force: true }); } catch { /* already removed or replaced */ } } };
+  /**
+   * Discovery-file self-heal. The file is what every MCP client reads to find
+   * this server, and nothing but a start wrote it — so one deleted or
+   * overwritten file left every client refused until the next restart.
+   *
+   * One read per tick (no separate stat) decides:
+   *  - the record is exactly what we published — our token AND our full URL,
+   *    path and query included — → healthy, nothing to do;
+   *  - the file is gone, unparsable, or carries no usable AnyCode endpoint
+   *    (`parseLocalEndpoint`) → restore our record;
+   *  - the record still belongs to this server — our token on any URL, or any
+   *    token on our own listener (host/port) → restore without probing;
+   *  - a foreign record on another numeric loopback endpoint → probe it: alive
+   *    means another live server owns the path (one warning line, no token, no
+   *    takeover), dead means restore.
+   *
+   * Ownership is re-checked at the moment of the change: the temporary file is
+   * prepared first, and the final snapshot comparison, the close check and the
+   * atomic rename then run in ONE synchronous section, so a record another
+   * instance published while we probed or prepared is never overwritten and
+   * close() can never start between the check and the publish. There are no
+   * cross-process locks: a START still publishes unconditionally (the newest
+   * start wins), and a shutdown removes only a record that still carries our
+   * token, re-read immediately before the unlink.
+   *
+   * Nothing is published once close() has begun; a cancelled restore removes its
+   * temporary file, close() aborts an in-flight probe, waits for the tick (so no
+   * temporary file outlives it) and returns the same promise on repeated calls.
+   */
+  const ownEndpoint: LocalEndpoint = { host: "127.0.0.1", port: address.port };
+  const probe = options.probeDiscoveryEndpoint ?? probeLocalEndpoint;
+  const prepareRestore = options.prepareDiscoveryRestore ?? ((temporary: string, text: string) => writeFile(temporary, text, { mode: 0o600, flag: "wx" }));
+  const probeAbort = new AbortController();
+  let lastReport: string | undefined;
+  const report = (key: string, message: string) => {
+    if (lastReport === key) return;
+    lastReport = key;
+    options.warn?.(message);
+  };
+  const sameEndpoint = (a: LocalEndpoint, b: LocalEndpoint) => a.host === b.host && a.port === b.port;
+  /** Publishes our record over `snapshot`, unless the file changed meanwhile or we started closing. */
+  const publish = async (snapshot: string | undefined): Promise<void> => {
+    if (closed || closing) return;
+    const temporary = `${discoveryFile}.${randomUUID()}.tmp`;
+    try {
+      // Prepare first: the window in which another instance may publish is
+      // everything up to the synchronous section below.
+      await prepareRestore(temporary, discoveryText);
+      // Final ownership + close check AND the atomic publish in ONE synchronous
+      // section: no await between them, so neither a competing publish nor the
+      // start of close() can slip in after the check.
+      if (closed || closing) return;
+      let current: string | undefined;
+      try { current = readFileSync(discoveryFile, "utf8"); } catch { current = undefined; }
+      if (current !== snapshot) return; // another instance published meanwhile: its record wins this tick
+      renameSync(temporary, discoveryFile);
+    } finally {
+      await rm(temporary, { force: true }); // a cancelled write's leftover (a published temp no longer exists)
+    }
+    report("restored", `[main] Sessions API: rewrote its discovery file ${discoveryFile}`);
+  };
+  const healDiscoveryFile = async (): Promise<void> => {
+    let snapshot: string | undefined;
+    try { snapshot = await readFile(discoveryFile, "utf8"); } catch { snapshot = undefined; }
+    if (closed || closing) return;
+    if (snapshot === undefined) { await publish(snapshot); return; } // the file is gone
+    let record: { token?: string; url?: string; endpoint?: LocalEndpoint } = {};
+    try {
+      const parsed = JSON.parse(snapshot) as { token?: unknown; url?: unknown } | null;
+      record = {
+        token: typeof parsed?.token === "string" ? parsed.token : undefined,
+        url: typeof parsed?.url === "string" ? parsed.url : undefined,
+        endpoint: parseLocalEndpoint(parsed?.url),
+      };
+    } catch { /* unparsable content: no client can reach any server through it */ }
+    // Healthy: our token on exactly the URL we published (path and query included —
+    // this server answers `/mcp` only). Anything else that is still ours — our
+    // token, or any token on our own listener — is restored without probing.
+    if (record.token === token && record.url === url) { lastReport = undefined; return; }
+    if (record.token === token || (record.endpoint !== undefined && sameEndpoint(record.endpoint, ownEndpoint))) { await publish(snapshot); return; }
+    if (record.endpoint === undefined) { await publish(snapshot); return; } // not an AnyCode local endpoint
+    let alive = true;
+    try { alive = await probe(record.endpoint, DISCOVERY_PROBE_TIMEOUT_MS, probeAbort.signal); } catch { alive = false; }
+    if (closed || closing) return;
+    if (alive) {
+      report("foreign-live", `[main] Sessions API: the discovery file ${discoveryFile} is held by another running server at ${record.endpoint.host}:${record.endpoint.port}; leaving it untouched`);
+      return;
+    }
+    await publish(snapshot);
+  };
+  let healInFlight: Promise<void> | undefined;
+  const healTimer = setInterval(() => {
+    if (closed || closing || healInFlight) return;
+    healInFlight = healDiscoveryFile().catch(() => { /* keep serving; the next tick retries */ }).finally(() => { healInFlight = undefined; });
+  }, options.discoveryHealIntervalMs ?? DISCOVERY_HEAL_INTERVAL_MS);
+  healTimer.unref();
+  let closePromise: Promise<void> | undefined;
+  const close = (): Promise<void> => (closePromise ??= (async () => {
+    closed = true;
+    closing = true;
+    clearInterval(healTimer);
+    probeAbort.abort(); // a parked probe resolves now instead of holding close() for up to a second
+    await healInFlight; // a tick that already passed its last check finishes before we read and remove
+    for (const waiter of waiters) waiter.abort();
+    stopObserving();
+    http.closeAllConnections();
+    await new Promise<void>((resolve) => http.close(() => resolve()));
+    if (!options.getBroker) await broker.dispose(); else await ledger.flush();
+    // Remove only a record that is still ours: the final read and the unlink run in ONE
+    // synchronous section, exactly like a restore's publish, so nothing can publish in between.
+    try {
+      const current = JSON.parse(readFileSync(discoveryFile, "utf8")) as { token?: unknown };
+      if (current.token === token) unlinkSync(discoveryFile);
+    } catch { /* ENOENT: already removed; anything else: the record is not ours to remove, and a shutdown never fails over it */ }
+  })());
+  return { url, discoveryFile, close };
 }
