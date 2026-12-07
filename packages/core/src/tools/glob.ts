@@ -44,13 +44,12 @@ interface WalkedFile {
 }
 
 /** Recursively lists files under `dir` with their mtime, skipping ignored directory names at any depth. */
-async function walk(fs: FileSystemPort, dir: string): Promise<WalkedFile[]> {
-  const out: WalkedFile[] = [];
+async function walk(fs: FileSystemPort, dir: string, out: WalkedFile[]): Promise<void> {
   let entries: string[];
   try {
     entries = await fs.readdir(dir);
   } catch {
-    return out;
+    return;
   }
   for (const entry of entries) {
     if (IGNORED_DIR_NAMES.has(entry)) continue;
@@ -62,12 +61,31 @@ async function walk(fs: FileSystemPort, dir: string): Promise<WalkedFile[]> {
       continue; // broken symlink or race with deletion
     }
     if (stat.isDirectory) {
-      out.push(...(await walk(fs, full)));
+      await walk(fs, full, out);
     } else if (stat.isFile) {
       out.push({ path: full, mtimeMs: stat.mtimeMs });
     }
   }
-  return out;
+}
+
+/** Only narrow when every base segment is an unambiguous literal directory. */
+async function walkRoot(fs: FileSystemPort, root: string, pattern: string): Promise<string> {
+  const base = picomatch.scan(pattern).base;
+  if (!base || pattern.startsWith("!") || pattern.startsWith("./") || base.startsWith("/")) return root;
+  const segments = base.split("/");
+  if (segments.some((s) => !/^[\w.-]+$/.test(s) || s === "." || s === ".." || IGNORED_DIR_NAMES.has(s))) return root;
+  let dir = root;
+  try {
+    for (const segment of segments) {
+      // Exact directory entry spelling preserves paths on case-insensitive file systems.
+      if (!(await fs.readdir(dir)).includes(segment)) return root;
+      dir = joinPath(dir, segment);
+      if (!(await fs.stat(dir)).isDirectory) return root;
+    }
+    return dir;
+  } catch {
+    return root;
+  }
 }
 
 export const globTool: ToolDefinition<GlobInput, GlobOutput> = {
@@ -86,7 +104,8 @@ export const globTool: ToolDefinition<GlobInput, GlobOutput> = {
     }
 
     const isMatch = picomatch(input.pattern);
-    const walked = await walk(ctx.ports.fs, root);
+    const walked: WalkedFile[] = [];
+    await walk(ctx.ports.fs, await walkRoot(ctx.ports.fs, root, input.pattern), walked);
     const matched = walked.filter((f) => isMatch(toRelative(root, f.path)));
 
     // mtime desc, path asc as a deterministic tiebreak for equal mtimes.

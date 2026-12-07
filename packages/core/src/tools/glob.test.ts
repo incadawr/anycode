@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdtemp, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import picomatch from "picomatch";
 import { NodeExecutionAdapter } from "../adapters/node/node-execution.js";
 import { NodeFileSystemAdapter } from "../adapters/node/node-file-system.js";
 import { NodeHttpAdapter } from "../adapters/node/node-http.js";
@@ -132,5 +133,59 @@ describe("globTool", () => {
     );
 
     expect(result.ok).toBe(false);
+  });
+
+  it("handles more than 150,000 files in a child directory", async () => {
+    const names = Array.from({ length: 150_001 }, (_, i) => `f${i}.ts`);
+    const ctx = ctxFor("/root");
+    ctx.ports.fs = {
+      ...ctx.ports.fs,
+      exists: async () => true,
+      readdir: async (path) => path === "/root" ? ["child"] : names,
+      stat: async (path) => ({ isDirectory: path === "/root" || path === "/root/child", isFile: path !== "/root" && path !== "/root/child", mtimeMs: 0, size: 0 }),
+    };
+    const result = await globTool.handler({ pattern: "**/*.ts" }, ctx);
+    expect(result.output?.totalMatched).toBe(150_001);
+    expect(result.output?.files).toHaveLength(GLOB_MAX_RESULTS);
+    expect(result.output?.truncated).toBe(true);
+  }, 30_000);
+
+  it("limits traversal to a literal base and preserves full-walk results", async () => {
+    tmpDir = await setupTree();
+    await fs.mkdir(join(tmpDir, "some", "dir"));
+    await fs.writeFile(join(tmpDir, "some", "dir", "x.md"), "x");
+    await fs.mkdir(join(tmpDir, "some", "other"));
+    await fs.writeFile(join(tmpDir, "some", "other", "y.md"), "y");
+    await fs.mkdir(join(tmpDir, "a{b,c}"));
+    await fs.writeFile(join(tmpDir, "a{b,c}", "z.md"), "z");
+    const all: { path: string; mtimeMs: number }[] = [];
+    const fullWalk = async (dir: string): Promise<void> => {
+      for (const entry of await fs.readdir(dir)) {
+        if ([".git", "node_modules", "dist"].includes(entry)) continue;
+        const path = join(dir, entry);
+        const stat = await fs.stat(path);
+        if (stat.isDirectory) await fullWalk(path);
+        else if (stat.isFile) all.push({ path, mtimeMs: stat.mtimeMs });
+      }
+    };
+    await fullWalk(tmpDir);
+    const reads: string[] = [];
+    const ctx = ctxFor("/unused");
+    ctx.ports.fs = new Proxy(fs, { get(target, prop, receiver) {
+      if (prop === "readdir") return async (path: string) => { reads.push(path); return fs.readdir(path); };
+      return Reflect.get(target, prop, receiver);
+    } });
+    const patterns = ["some/dir/*.md", "some/**/*.md", "**/*.ts", "./sub/*.ts", "../sub/*.ts", "/sub/*.ts", "node_modules/*.ts", "missing/*.ts", "a.ts/*.ts", "Sub/*.ts", "a{b,c}/*.md", "a\\{b,c\\}/*.md", "@(some|sub)/**/*.ts", "!sub/*.ts"];
+    for (const pattern of patterns) {
+      reads.length = 0;
+      const result = await globTool.handler({ pattern, path: tmpDir }, ctx);
+      const matches = all.filter((f) => picomatch(pattern)(f.path.slice(tmpDir.length + 1)))
+        .sort((a, b) => b.mtimeMs - a.mtimeMs || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+      expect(result.output, pattern).toEqual({ files: matches.slice(0, GLOB_MAX_RESULTS).map((f) => f.path), totalMatched: matches.length, truncated: matches.length > GLOB_MAX_RESULTS });
+      if (pattern === "some/dir/*.md") expect(reads).not.toContain(join(tmpDir, "some", "other"));
+      if (["./sub/*.ts", "../sub/*.ts", "/sub/*.ts", "node_modules/*.ts", "missing/*.ts", "a.ts/*.ts", "Sub/*.ts"].includes(pattern)) {
+        expect(reads, pattern).toContain(join(tmpDir, "some", "other"));
+      }
+    }
   });
 });

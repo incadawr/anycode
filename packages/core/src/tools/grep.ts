@@ -78,8 +78,7 @@ function globToRegExp(glob: string): RegExp {
  * depth and hidden entries (rg's default — `.git`/`node_modules`/`dist` stay
  * excluded either way). Sizes come from the same `stat` the walk already does.
  */
-async function walk(fs: FileSystemPort, dir: string): Promise<WalkedFile[]> {
-  const out: WalkedFile[] = [];
+async function walk(fs: FileSystemPort, dir: string, out: WalkedFile[] = []): Promise<WalkedFile[]> {
   let entries: string[];
   try {
     entries = await fs.readdir(dir);
@@ -97,7 +96,7 @@ async function walk(fs: FileSystemPort, dir: string): Promise<WalkedFile[]> {
       continue; // broken symlink or race with deletion
     }
     if (stat.isDirectory) {
-      out.push(...(await walk(fs, full)));
+      await walk(fs, full, out);
     } else if (stat.isFile) {
       out.push({ path: full, size: stat.size });
     }
