@@ -7,6 +7,20 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.121] - 2026-12-07
+
+### Changed
+
+- The context meter in the composer opens in three steps: a hover hint, a panel with the context breakdown and this turn's steps, and a wide view that moves session usage into a second column. The panel now closes on Escape, a click outside or a second click on the meter instead of when the pointer leaves it, and reduced motion switches between the views without animation.
+
+### Fixed
+
+- A resumed Claude tab keeps Opus Plan Mode (`opusplan`, including the 1M variant) selected. Before, the picker fell back to the default and showed Sonnet after a resume. A tab that already lost the choice keeps Sonnet until you pick Opus Plan Mode once more.
+- Agents connected through the Sessions API stay connected to the installed app while a development build runs. Before, a development build without its own profile overwrote the app's discovery file, and every agent was refused until the app restarted. The app now restores its discovery file when it goes missing or points at a server that no longer answers.
+- Glob no longer fails with "Maximum call stack size exceeded" in very large workspaces, and a pattern that starts with plain folder names (such as `docs/notes/*.md`) only walks that folder instead of the whole workspace. Grep's built-in scan had the same overflow and is fixed too.
+
+Thanks to @gaou-piou for the Opus Plan Mode report (#121) and to @ecadawr for the Glob report and diagnosis (#123).
+
 ## [0.0.120] - 2026-12-05
 
 ### Added
