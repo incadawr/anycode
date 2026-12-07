@@ -2639,7 +2639,7 @@ describe("ClaudeEngine — reconciliation from the first system/init (hazard (b)
     const catalog = fixtureCatalog();
     const opus = catalog.get("opus")!;
     expect(opus.resolvedModel).not.toBe(opus.value); // the split this test exists for
-    const transport = new FakeTransport({ frames: [initFrame(opus.resolvedModel, "acceptEdits"), RESULT] });
+    const transport = new FakeTransport({ frames: [initFrame(opus.resolvedModel!, "acceptEdits"), RESULT] });
     const engine = engineWith(transport, { model: "haiku", presetId: "ask", catalog });
 
     await collect(engine.runTurn("hi", { signal: new AbortController().signal }));
@@ -2655,7 +2655,7 @@ describe("ClaudeEngine — reconciliation from the first system/init (hazard (b)
   it("keeps an alias selection that ALREADY resolves to the reported id (no spurious flip between aliases)", async () => {
     const catalog = fixtureCatalog();
     const opus = catalog.get("opus")!;
-    const transport = new FakeTransport({ frames: [initFrame(opus.resolvedModel, "default"), RESULT] });
+    const transport = new FakeTransport({ frames: [initFrame(opus.resolvedModel!, "default"), RESULT] });
     const engine = engineWith(transport, { model: "opus", presetId: "ask", catalog });
 
     await collect(engine.runTurn("hi", { signal: new AbortController().signal }));

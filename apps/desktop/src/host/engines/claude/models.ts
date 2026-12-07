@@ -20,9 +20,18 @@ import { claudeModelSuffix } from "../../../shared/claude-model-label.js";
  */
 
 import type { EngineModelChoice } from "../../../shared/protocol.js";
+import type { ConfirmedClaudePlanAlias } from "./plan-alias-probe.js";
 
 /** The CLI's own "whatever this account defaults to" entry — a moving target, not a pin. */
 const DEFAULT_MODEL_ALIAS = "default";
+
+/** CLI plan aliases whose catalog rows may be missing even when selectable. */
+export const CLAUDE_PLAN_MODE_ALIASES = ["opusplan", "opusplan[1m]"] as const;
+export type ClaudePlanModeAlias = typeof CLAUDE_PLAN_MODE_ALIASES[number];
+
+export function isClaudePlanModeAlias(value: string | undefined): value is ClaudePlanModeAlias {
+  return value === "opusplan" || value === "opusplan[1m]";
+}
 
 /**
  * The full `--effort` vocabulary the CLI's own `--help` advertises (
@@ -47,8 +56,8 @@ export function isClaudeEffortLevel(value: string): value is ClaudeEffortLevel {
 export interface ClaudeModelEntry {
   /** The id sent on the wire (`--model` / `set_model`). */
   value: string;
-  /** The id the CLI reports back for this model — the read-back comparison target. */
-  resolvedModel: string;
+  /** The CLI read-back target, if the CLI described the selection. */
+  resolvedModel?: string;
   displayName: string;
   description?: string;
   supportsEffort: boolean;
@@ -175,16 +184,63 @@ export class ClaudeModelCatalog {
       ?? matches.find((entry) => entry.value !== DEFAULT_MODEL_ALIAS) ?? matches[0];
   }
 
+  /** Strict comparison for orchestration. */
+  readBackMatches(selectedValue: string, reportedModel: string, permissionMode?: string): boolean {
+    if (permissionMode === "plan" && isClaudePlanModeAlias(selectedValue)) {
+      return this.has(selectedValue) && (this.matchesEntry("opus", reportedModel) || this.matchesEntry("opus[1m]", reportedModel));
+    }
+    return this.matchesEntry(selectedValue, reportedModel);
+  }
+
+  private matchesEntry(value: string, reportedModel: string): boolean {
+    const entry = this.get(value);
+    return entry !== undefined && (entry.resolvedModel === reportedModel || entry.value === reportedModel);
+  }
+
   /**
-   * Does a CLI-reported model id correspond to the entry we selected? This is
-   * the read-back check for `get_context_usage.model` — `fable`
-   * was REQUESTED but `claude-fable-5-1` is REPORTED, and comparing the two
-   * strings directly would report a spurious divergence.
+   * Keep a plan alias when the reported model is compatible with the selection.
+   * Plan mode can use the alias's ordinary model, and some catalogs only
+   * advertise its planning model under the moving default entry.
    */
-  readBackMatches(selectedValue: string, reportedModel: string): boolean {
-    const entry = this.get(selectedValue);
-    if (entry === undefined) return false;
-    return entry.resolvedModel === reportedModel || entry.value === reportedModel;
+  modelAfterReadBack(selectedValue: string, reportedModel: string, permissionMode?: string): string {
+    if (this.readBackMatches(selectedValue, reportedModel, permissionMode)) return selectedValue;
+    if (isClaudePlanModeAlias(selectedValue) && this.has(selectedValue)) {
+      if (this.matchesEntry(selectedValue, reportedModel)) return selectedValue;
+      if (this.get(selectedValue)?.resolvedModel === undefined
+        && (this.matchesEntry("sonnet", reportedModel) || this.matchesEntry("sonnet[1m]", reportedModel))) return selectedValue;
+      if (permissionMode === "plan" && this.get(DEFAULT_MODEL_ALIAS)?.resolvedModel === reportedModel
+        && reportedModel.startsWith("claude-opus-")
+        && reportedModel.endsWith("[1m]") === selectedValue.endsWith("[1m]")
+        && this.planOpusCompatible(reportedModel)) return selectedValue;
+    }
+    return this.selectableForResolved(reportedModel)?.value ?? selectedValue;
+  }
+
+  /**
+   * Whether a default-only Opus report can be the profile's planning Opus.
+   * With an `opus` row, the report must be its id or that id's `[1m]` variant,
+   * so another Opus version under `default` is a real switch to `default`.
+   * Without an `opus` row the profile names no planning Opus to compare
+   * against, so the family and context checks above are all that is known.
+   */
+  private planOpusCompatible(reportedModel: string): boolean {
+    const opus = this.get("opus")?.resolvedModel;
+    if (opus === undefined) return true;
+    const base = opus.endsWith("[1m]") ? opus.slice(0, -"[1m]".length) : opus;
+    return reportedModel === base || reportedModel === `${base}[1m]`;
+  }
+
+  /** Append a confirmed choice, retaining any catalog metadata the CLI supplied. */
+  withConfirmedPlanAlias({ alias, entry }: ConfirmedClaudePlanAlias): ClaudeModelCatalog {
+    if (!this.available || this.has(alias)) return this;
+    const described = decodeEntry(entry);
+    const added = described?.value === alias ? described : {
+      value: alias,
+      displayName: "Opus Plan Mode",
+      supportsEffort: false,
+      supportedEffortLevels: [],
+    };
+    return new ClaudeModelCatalog([...this.entries, added]);
   }
 
   /** Effort levels this model accepts, for the `apply_flag_settings{settings:{effortLevel}}` path. */

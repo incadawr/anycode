@@ -301,3 +301,188 @@ it("prefers ordinary Opus when the extended alias has the same resolved id", () 
   expect(catalog.selectableForResolved("claude-opus-5-5")?.value).toBe("opus");
   expect(catalog.resolveId("opus[1m]")).toBe("opus[1m]");
 });
+
+describe("ClaudeModelCatalog.withConfirmedPlanAlias", () => {
+  const LISTED = [
+    { value: "default", resolvedModel: "claude-opus-5-5", displayName: "Default (recommended)" },
+    { value: "opus", resolvedModel: "claude-opus-5-5", displayName: "Opus 5.5" },
+    { value: "sonnet", resolvedModel: "claude-sonnet-5-5", displayName: "Sonnet 5.5" },
+  ];
+  /** What a real `initialize` answered for a probe with `--model opusplan`. */
+  const PROBED_OPUSPLAN = {
+    value: "opusplan",
+    resolvedModel: "claude-sonnet-5-5",
+    displayName: "Opus Plan Mode",
+    description: "Opus for planning, Sonnet for execution",
+    supportsEffort: true,
+    supportedEffortLevels: ["low", "medium", "high"],
+  };
+
+  it("adds the probed entry exactly as the CLI described it, after the CLI's own entries", () => {
+    const catalog = ClaudeModelCatalog.fromInitialize(LISTED).withConfirmedPlanAlias({ alias: "opusplan", entry: PROBED_OPUSPLAN });
+    expect(catalog.choices().map(choice => choice.id)).toEqual(["default", "opus", "sonnet", "opusplan"]);
+    expect(catalog.choices().map(choice => choice.label)).toEqual([
+      "Default (recommended)", "Opus 5.5", "Sonnet 5.5", "Opus Plan Mode",
+    ]);
+    // The CLI's own first entry stays the recommended pick, and a persisted
+    // alias now resolves instead of degrading to it.
+    expect(catalog.defaultValue()).toBe("default");
+    expect(catalog.resolveId("opusplan")).toBe("opusplan");
+    expect(catalog.has("opusplan")).toBe(true);
+    // Effort capability comes from the CLI, so a resumed tab keeps its effort.
+    expect(catalog.effortsFor("opusplan")).toEqual(["low", "medium", "high"]);
+    expect(catalog.resolveEffort("opusplan", "high")).toBe("high");
+  });
+
+  it("carries an extended-context alias with the resolved id the CLI reported for it", () => {
+    // Measured on a live CLI with ANTHROPIC_DEFAULT_*_MODEL: the extended plan
+    // alias resolves to extended SONNET, not to an extended Opus.
+    const catalog = ClaudeModelCatalog.fromInitialize([
+      { value: "opus", resolvedModel: "claude-opus-4-6", displayName: "Opus" },
+      { value: "sonnet", resolvedModel: "claude-sonnet-4-6", displayName: "Sonnet" },
+      { value: "default", resolvedModel: "claude-opus-4-6[1m]", displayName: "Default" },
+    ]).withConfirmedPlanAlias({ alias: "opusplan[1m]", entry: {
+      value: "opusplan[1m]",
+      resolvedModel: "claude-sonnet-4-6[1m]",
+      displayName: "Opus Plan Mode",
+      supportsEffort: true,
+      supportedEffortLevels: ["high"],
+    } });
+    expect(catalog.resolveId("opusplan[1m]")).toBe("opusplan[1m]");
+    // The host's existing extended-context suffix rule labels it, as for every `[1m]` entry.
+    expect(catalog.choices().find(choice => choice.id === "opusplan[1m]")!.label).toBe("Opus Plan Mode (1M)");
+    expect(catalog.readBackMatches("opusplan[1m]", "claude-sonnet-4-6[1m]", "default")).toBe(true);
+  });
+
+  it("adds whatever the CLI described, whatever shape this account's catalog has", () => {
+    // A catalog with no plain `opus` row at all (the w0-01 persistence shape):
+    // nothing here decides whether the alias exists — the probe did.
+    const noPlainOpus = ClaudeModelCatalog.fromInitialize([
+      { value: "default", resolvedModel: "claude-opus-4-8[1m]", displayName: "Default (recommended)" },
+      { value: "opus[1m]", resolvedModel: "claude-opus-4-8[1m]", displayName: "Opus 4.8 (1M)" },
+      { value: "claude-fable-5[1m]", resolvedModel: "claude-fable-5[1m]", displayName: "Fable 5 (1M)" },
+      { value: "sonnet", resolvedModel: "claude-sonnet-5", displayName: "Sonnet 5" },
+    ]).withConfirmedPlanAlias({ alias: "opusplan", entry: PROBED_OPUSPLAN });
+    expect(noPlainOpus.has("opusplan")).toBe(true);
+    expect(noPlainOpus.resolveId("opusplan")).toBe("opusplan");
+  });
+
+  it("adds nothing when the probe came back empty", () => {
+    const catalog = ClaudeModelCatalog.fromInitialize(LISTED);
+    expect(catalog.choices().map(choice => choice.id)).toEqual(["default", "opus", "sonnet"]);
+    expect(catalog.resolveId("opusplan")).toBeUndefined();
+    // An unreadable catalog stays unreadable: one probed alias must never turn
+    // "we know nothing about this account's models" into a one-entry picker.
+    const unreadable = ClaudeModelCatalog.fromInitialize(undefined).withConfirmedPlanAlias({ alias: "opusplan", entry: PROBED_OPUSPLAN });
+    expect(unreadable.available).toBe(false);
+    expect(unreadable.choices()).toEqual([]);
+  });
+
+  it("keeps the CLI's own entry when the probe describes an alias this spawn already listed", () => {
+    const listed = ClaudeModelCatalog.fromInitialize([
+      ...LISTED,
+      { value: "opusplan", resolvedModel: "claude-sonnet-5-5", displayName: "Opus Plan Mode", supportsEffort: true, supportedEffortLevels: ["high"] },
+    ]).withConfirmedPlanAlias({ alias: "opusplan", entry: { ...PROBED_OPUSPLAN, displayName: "stale probe copy", supportedEffortLevels: ["low"] } });
+    expect(listed.choices().map(choice => choice.id)).toEqual(["default", "opus", "sonnet", "opusplan"]);
+    expect(listed.effortsFor("opusplan")).toEqual(["high"]);
+  });
+
+  it("shows an accepted alias with no model or effort metadata", () => {
+    const catalog = ClaudeModelCatalog.fromInitialize(LISTED).withConfirmedPlanAlias({ alias: "opusplan[1m]" });
+    expect(catalog.choices().at(-1)).toEqual({ id: "opusplan[1m]", label: "Opus Plan Mode (1M)" });
+    expect(catalog.get("opusplan[1m]")?.resolvedModel).toBeUndefined();
+    expect(catalog.modelAfterReadBack("opusplan[1m]", "claude-sonnet-5-5", "default")).toBe("opusplan[1m]");
+    expect(catalog.readBackMatches("opusplan[1m]", "claude-sonnet-5-5", "default")).toBe(false);
+    expect(catalog.readBackMatches("opusplan[1m]", "unknown", "plan")).toBe(false);
+  });
+});
+
+describe("ClaudeModelCatalog.readBackMatches — posture-aware for a plan alias, unchanged otherwise", () => {
+  const catalog = ClaudeModelCatalog.fromInitialize([
+    { value: "default", resolvedModel: "claude-opus-5-5", displayName: "Default" },
+    { value: "opus", resolvedModel: "claude-opus-5-5", displayName: "Opus" },
+    { value: "sonnet", resolvedModel: "claude-sonnet-5-5", displayName: "Sonnet" },
+    { value: "fable", resolvedModel: "claude-fable-5-2", displayName: "Fable" },
+  ]).withConfirmedPlanAlias({ alias: "opusplan", entry: {
+    value: "opusplan", resolvedModel: "claude-sonnet-5-5", displayName: "Opus Plan Mode",
+  } });
+
+  it("accepts the alias's ordinary model outside Plan mode", () => {
+    for (const mode of [undefined, "default", "acceptEdits"]) {
+      expect(catalog.readBackMatches("opusplan", "claude-sonnet-5-5", mode)).toBe(true);
+    }
+  });
+
+  it("accepts the plan model ONLY in Plan mode", () => {
+    expect(catalog.readBackMatches("opusplan", "claude-opus-5-5", "plan")).toBe(true);
+    expect(catalog.readBackMatches("opusplan", "claude-opus-5-5", "default")).toBe(false);
+    expect(catalog.readBackMatches("opusplan", "claude-opus-5-5", "acceptEdits")).toBe(false);
+    expect(catalog.readBackMatches("opusplan", "claude-opus-5-5")).toBe(false);
+  });
+
+  it("keeps a described plan alias when Plan mode uses its ordinary model", () => {
+    expect(catalog.modelAfterReadBack("opusplan", "claude-sonnet-5-5", "plan")).toBe("opusplan");
+    expect(catalog.readBackMatches("opusplan", "claude-sonnet-5-5", "plan")).toBe(false);
+  });
+
+  it("keeps the extended plan alias when only default names the extended Opus", () => {
+    const extended = ClaudeModelCatalog.fromInitialize([
+      { value: "default", resolvedModel: "claude-opus-4-6[1m]" },
+      { value: "opus", resolvedModel: "claude-opus-4-6" },
+      { value: "sonnet", resolvedModel: "claude-sonnet-4-6" },
+    ]).withConfirmedPlanAlias({ alias: "opusplan[1m]", entry: {
+      value: "opusplan[1m]", resolvedModel: "claude-sonnet-4-6[1m]",
+    } }).withConfirmedPlanAlias({ alias: "opusplan" });
+    expect(extended.modelAfterReadBack("opusplan[1m]", "claude-opus-4-6[1m]", "plan")).toBe("opusplan[1m]");
+    expect(extended.modelAfterReadBack("opusplan", "claude-opus-4-6[1m]", "plan")).toBe("default");
+    expect(extended.modelAfterReadBack("opusplan[1m]", "claude-opus-4-6[1m]", "default")).toBe("default");
+    expect(extended.readBackMatches("opusplan[1m]", "claude-opus-4-6[1m]", "plan")).toBe(false);
+  });
+
+  it("adopts default when it names another Opus version than the profile's planning Opus", () => {
+    const versions = ClaudeModelCatalog.fromInitialize([
+      { value: "default", resolvedModel: "claude-opus-4-8" },
+      { value: "opus", resolvedModel: "claude-opus-4-6" },
+      { value: "sonnet", resolvedModel: "claude-sonnet-5-5" },
+      { value: "opusplan", resolvedModel: "claude-sonnet-5-5" },
+    ]);
+    expect(versions.modelAfterReadBack("opusplan", "claude-opus-4-8", "plan")).toBe("default");
+    expect(versions.modelAfterReadBack("opusplan", "claude-opus-4-6", "plan")).toBe("opusplan");
+    const extended = ClaudeModelCatalog.fromInitialize([
+      { value: "default", resolvedModel: "claude-opus-4-8[1m]" },
+      { value: "opus", resolvedModel: "claude-opus-4-6" },
+      { value: "sonnet", resolvedModel: "claude-sonnet-4-6" },
+    ]).withConfirmedPlanAlias({ alias: "opusplan[1m]", entry: { value: "opusplan[1m]", resolvedModel: "claude-sonnet-4-6[1m]" } });
+    expect(extended.modelAfterReadBack("opusplan[1m]", "claude-opus-4-8[1m]", "plan")).toBe("default");
+  });
+
+  it("keeps a default-only planning Opus when the catalog has no opus row", () => {
+    const noOpus = ClaudeModelCatalog.fromInitialize([
+      { value: "default", resolvedModel: "claude-opus-4-8[1m]" },
+      { value: "sonnet", resolvedModel: "claude-sonnet-4-6" },
+    ]).withConfirmedPlanAlias({ alias: "opusplan[1m]" });
+    expect(noOpus.modelAfterReadBack("opusplan[1m]", "claude-opus-4-8[1m]", "plan")).toBe("opusplan[1m]");
+  });
+
+  it("adopts a different family even when it is only listed as default", () => {
+    const fableDefault = ClaudeModelCatalog.fromInitialize([
+      { value: "default", resolvedModel: "claude-fable-5-2[1m]" },
+    ]).withConfirmedPlanAlias({ alias: "opusplan[1m]" });
+    expect(fableDefault.modelAfterReadBack("opusplan[1m]", "claude-fable-5-2[1m]", "plan")).toBe("default");
+    expect(fableDefault.readBackMatches("opusplan[1m]", "claude-fable-5-2[1m]", "plan")).toBe(false);
+  });
+
+  it("still reports a genuinely different model in Plan mode", () => {
+    expect(catalog.readBackMatches("opusplan", "claude-fable-5-2", "plan")).toBe(false);
+    expect(catalog.modelAfterReadBack("opusplan", "claude-fable-5-2", "plan")).toBe("fable");
+    expect(catalog.readBackMatches("sonnet", "claude-opus-5-5", "plan")).toBe(false);
+    expect(catalog.readBackMatches("opus", "claude-sonnet-5-5", "plan")).toBe(false);
+  });
+
+  it("leaves ordinary selections' read-back exactly as it was", () => {
+    expect(catalog.readBackMatches("sonnet", "claude-sonnet-5-5")).toBe(true);
+    expect(catalog.readBackMatches("sonnet", "claude-opus-5-5")).toBe(false);
+    expect(catalog.readBackMatches("opus", "claude-opus-5-5", "plan")).toBe(true);
+    expect(catalog.readBackMatches("no-such-model", "claude-opus-5-5", "plan")).toBe(false);
+  });
+});

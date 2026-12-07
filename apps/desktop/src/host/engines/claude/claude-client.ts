@@ -71,6 +71,8 @@ export class ClaudeClientError extends Error {
 export interface ClaudeSpawnArgsOptions {
   pluginDir?: string;
   orchestrationSpawn?: import("./orchestration-policy.js").ClaudeOrchestrationSpawnSnapshot;
+  /** A control-only model query with hooks and session persistence disabled. */
+  modelProbe?: boolean;
   /**
    * Omitted entirely (no `--permission-mode` in argv) when undefined. That is
    * the RESUME posture: a resumed native session carries its own surviving
@@ -240,7 +242,10 @@ export function buildClaudeSpawnArgs(options: ClaudeSpawnArgsOptions): string[] 
     overlay ? overlay.settingSources : resolveClaudeSettingSources(options.projectTrusted),
     ...(overlay
       ? ["--tools", overlay.tools, "--settings", overlay.settings, "--mcp-config", overlay.mcpConfig]
-      : claudeModelSettingsArgs(options.configuredModel)),
+      : options.modelProbe
+        ? ["--settings", '{"disableAllHooks":true}']
+        : claudeModelSettingsArgs(options.configuredModel)),
+    ...(options.modelProbe ? ["--no-session-persistence"] : []),
     ...(options.mcpConfigPath !== undefined ? ["--mcp-config", options.mcpConfigPath] : []),
     "--strict-mcp-config",
     "--append-system-prompt",
@@ -491,6 +496,7 @@ export interface ClaudeClientOptions {
   onBuiltinSkillNotice?: (reason: string) => void;
   onBuiltinSkillReady?: (stage: "prepared" | "CLI-reported", generation: string) => void;
   orchestrationSpawn?: ClaudeSpawnArgsOptions["orchestrationSpawn"];
+  modelProbe?: boolean;
   onTerminal?: () => void;
   binaryPath: string;
   cwd: string;
@@ -623,6 +629,7 @@ export class ClaudeClient {
   private lineBuffer = "";
   private stderr = "";
   private closing = false;
+  private cancelPreflight?: () => void;
   private closePromise: Promise<void> | null = null;
   private terminalError: Error | null = null;
   private stdoutPaused = false;
@@ -688,6 +695,7 @@ export class ClaudeClient {
 
   /** Preflight + spawn only. Caller sends `initialize` after the bootstrap owns disposal. */
   async start(): Promise<void> {
+    if (this.closing) throw new ClaudeClientError("claude client closed");
     if (this.child !== null) throw new ClaudeClientError("claude client already started");
     if (!isAbsolute(this.options.binaryPath)) {
       throw new EngineVersionError("Claude binary path must be absolute");
@@ -732,6 +740,7 @@ export class ClaudeClient {
       const args = buildClaudeSpawnArgs({
         pluginDir,
         orchestrationSpawn: this.options.orchestrationSpawn,
+        modelProbe: this.options.modelProbe,
         // An explicit flag always wins. Without one, a FRESH spawn falls back to
         // the fail-closed `manual` (= wire `default`, the Ask preset), while a
         // RESUME sends no `--permission-mode` at all so the native session's own
@@ -878,6 +887,7 @@ export class ClaudeClient {
   close(): Promise<void> {
     if (this.child === null) {
       this.closing = true;
+      this.cancelPreflight?.();
       this.failTerminal(new ClaudeClientError("claude client closed"));
       // a close before any child existed still owned the file.
       this.cleanupOwnedMcpConfig();
@@ -979,7 +989,7 @@ export class ClaudeClient {
     try {
       await this.preflightVersionOnce();
     } catch (error) {
-      if (!(error instanceof EngineVersionError) || !error.message.startsWith("Claude version preflight timed out after ")) throw error;
+      if (this.closing || !(error instanceof EngineVersionError) || !error.message.startsWith("Claude version preflight timed out after ")) throw error;
       await this.preflightVersionOnce();
     }
   }
@@ -1022,12 +1032,14 @@ export class ClaudeClient {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        this.cancelPreflight = undefined;
         this.signalOwnedProcess(child, "SIGKILL");
         fn();
       };
       const timer = setTimeout(() => {
         settle(() => reject(new EngineVersionError(`Claude version preflight timed out after ${timeoutMs}ms`)));
       }, timeoutMs);
+      this.cancelPreflight = () => settle(() => reject(new ClaudeClientError("claude client closed")));
       child.stdin?.on("error", () => {});
       child.stdout?.on("error", () => {});
       child.stderr?.on("error", () => {});
@@ -1293,6 +1305,7 @@ export class ClaudeClient {
       generation: ownership.generation,
       enginePid: pid,
       pgid: pid,
+      ...(this.options.modelProbe ? { auxiliary: true as const } : {}),
     });
   }
 

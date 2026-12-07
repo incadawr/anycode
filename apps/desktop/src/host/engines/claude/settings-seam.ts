@@ -76,6 +76,10 @@ export class ClaudeSettingsSeam implements EngineSettingsSeam {
     return this.engine.models();
   }
 
+  onModelCatalogChanged(listener: (models: EngineModelChoice[]) => void): () => void {
+    return this.engine.onModelCatalogChanged(listener);
+  }
+
   presets(): EnginePermissionPreset[] {
     return this.engine.presets();
   }

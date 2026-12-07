@@ -509,6 +509,7 @@ export interface TabHost {
   activeRuntimeId?: string;
   candidateEngineProcesses?: Map<string, EngineProcessRegistration[]>;
   retiringEngineProcesses?: EngineProcessRegistration[];
+  auxiliaryEngineProcesses?: EngineProcessRegistration[];
   switchCoordinator?: EngineSwitchCoordinator;
   /** Wall-clock spawn time of the current host, for the per-tab breaker. */
   spawnedAt: number;
@@ -2172,6 +2173,7 @@ export class TabHostManager {
     tab.activeRuntimeId = "boot";
     tab.candidateEngineProcesses = new Map();
     tab.retiringEngineProcesses = [];
+    tab.auxiliaryEngineProcesses = [];
     const cleanup = tab.pendingWorktreeCleanup;
     delete tab.workspaceTrustPending;
     let child: UtilityProcess;
@@ -2390,12 +2392,15 @@ export class TabHostManager {
         },
         commit: (target, identity, requestId) => {
           if (!this.deps.commitEngineSwitchIdentity) throw new Error("Identity persistence is unavailable");
-          if (target.engine !== "core" && !(tab.candidateEngineProcesses?.get(requestId)?.length)) throw new Error("Candidate process is unregistered");
-          this.deps.commitEngineSwitchIdentity(tab.sessionId, tab.engine, target, identity, tab.workspace);
-          if (tab.engineProcess) (tab.retiringEngineProcesses ??= []).push(tab.engineProcess);
           const candidates = tab.candidateEngineProcesses?.get(requestId) ?? [];
-          (tab.retiringEngineProcesses ??= []).push(...candidates.slice(0, -1));
-          tab.engineProcess = candidates.at(-1) ?? null;
+          const transport = candidates.findLast(item => !item.auxiliary);
+          if (target.engine !== "core" && !transport) throw new Error("Candidate process is unregistered");
+          this.deps.commitEngineSwitchIdentity(tab.sessionId, tab.engine, target, identity, tab.workspace);
+          const retiring = tab.retiringEngineProcesses ??= [];
+          if (tab.engineProcess) retiring.push(tab.engineProcess);
+          retiring.push(...(tab.auxiliaryEngineProcesses ?? []), ...candidates.filter(item => !item.auxiliary && item !== transport));
+          tab.auxiliaryEngineProcesses = candidates.filter(item => item.auxiliary);
+          tab.engineProcess = transport ?? null;
           tab.candidateEngineProcesses?.delete(requestId);
           tab.activeRuntimeId = requestId;
           delete tab.permissionMode;
@@ -4490,13 +4495,20 @@ export class TabHostManager {
     if (data.exited) {
       const matches = (item: EngineProcessRegistration) => item.runtimeId === runtimeId && item.enginePid === data.enginePid && item.pgid === data.pgid;
       if (tab.engineProcess && matches(tab.engineProcess)) tab.engineProcess = null;
+      tab.auxiliaryEngineProcesses = tab.auxiliaryEngineProcesses?.filter(item => !matches(item));
       tab.retiringEngineProcesses = tab.retiringEngineProcesses?.filter(item => !matches(item));
       const candidates = tab.candidateEngineProcesses?.get(runtimeId);
       if (candidates) tab.candidateEngineProcesses!.set(runtimeId, candidates.filter(item => !matches(item)));
       return;
     }
-    const registration = { hostPid: data.hostPid!, generation: data.generation!, enginePid: data.enginePid!, pgid: data.pgid!, runtimeId };
+    const registration: EngineProcessRegistration = { hostPid: data.hostPid!, generation: data.generation!, enginePid: data.enginePid!, pgid: data.pgid!, runtimeId,
+      ...(data.auxiliary === true ? { auxiliary: true } : {}) };
     if (runtimeId === (tab.activeRuntimeId ?? "boot")) {
+      if (registration.auxiliary) {
+        const auxiliary = tab.auxiliaryEngineProcesses ??= [];
+        if (!auxiliary.some(item => item.enginePid === registration.enginePid)) auxiliary.push(registration);
+        return;
+      }
       if (tab.engineProcess && tab.engineProcess.enginePid !== registration.enginePid) (tab.retiringEngineProcesses ??= []).push(tab.engineProcess);
       tab.engineProcess = registration;
     } else if (tab.switchCoordinator?.acceptsCandidate(runtimeId)) {
@@ -4538,13 +4550,14 @@ export class TabHostManager {
     tab.engineProcess = null;
     tab.candidateEngineProcesses?.clear();
     tab.retiringEngineProcesses = [];
+    tab.auxiliaryEngineProcesses = [];
     for (const registration of registrations) {
       try { this.deps.reapEngineProcess?.(registration); } catch (error) { this.logger.warn("[main] engine reap failed", error); }
     }
   }
 
   private engineRegistrations(tab: TabHost): EngineProcessRegistration[] {
-    return [...(tab.engineProcess ? [tab.engineProcess] : []), ...(tab.retiringEngineProcesses ?? []), ...[...(tab.candidateEngineProcesses?.values() ?? [])].flat()]
+    return [...(tab.engineProcess ? [tab.engineProcess] : []), ...(tab.retiringEngineProcesses ?? []), ...(tab.auxiliaryEngineProcesses ?? []), ...[...(tab.candidateEngineProcesses?.values() ?? [])].flat()]
       .filter((item, index, all) => all.findIndex(other => other.enginePid === item.enginePid) === index);
   }
 

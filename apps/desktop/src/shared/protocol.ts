@@ -1046,6 +1046,7 @@ export type HostToUiMessage =
   // host->renderer, no zod (only the untrusted UiToHostMessage direction is
   // validated), precedent engine_switched/engine_settings_changed.
   | { type: "engine_capabilities_changed"; capabilities: EngineCapabilitiesProjection }
+  | { type: "engine_model_catalog_changed"; models: EngineModelChoice[] }
   // Codex-fixes (cut §3.3): host acknowledges a `set_engine_preset` or a
   // `set_model` for an engine with native controls — trusted, no zod, precedent
   // mode_changed/model_changed. `appliesFrom:"next_turn"` is the ONLY value today

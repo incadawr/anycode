@@ -58,7 +58,8 @@ import { readClaudeSubagentTranscript } from "./subagent-transcript.js";
 import type { ClaudeSubagentTranscriptResult } from "../../../shared/claude-subagent-transcript.js";
 import { ClaudeSubagentTasks, isClaudeSubagentFrame, type RecoveredClaudeAgentCard } from "./subagent-tasks.js";
 import type { ClaudeMcpBridge } from "./mcp-bridge.js";
-import { ClaudeModelCatalog, isClaudeEffortLevel } from "./models.js";
+import { CLAUDE_PLAN_MODE_ALIASES, ClaudeModelCatalog, isClaudeEffortLevel } from "./models.js";
+import { startClaudePlanAliasProbe, type ClaudePlanAliasProbe } from "./plan-alias-probe.js";
 import {
   EngineVersionError,
   buildFlagSettings,
@@ -202,7 +203,6 @@ interface ClaudeEngineSettings {
   catalog: ClaudeModelCatalog;
   /** The catalog `value` currently selected; "" when the catalog was unreadable. */
   model: string;
-  configuredModel?: string;
   preset: ClaudePermissionPresetDefinition;
   effort?: string;
   /**
@@ -813,13 +813,53 @@ async function connectClaudeEngine(
       signal?.removeEventListener("abort", onAbort);
     }
   };
-  const binding = await openTransport({ ...spawn, ...(options.orchestrationRecovery ? {
+  const initialSpawn: TransportSpawn = { orchestrationSpawn: options.orchestrationSpawn, ...spawn, ...(options.orchestrationRecovery ? {
     permissionModeFlag: permissionModeToFlag(preset.mode), model: recovery?.model ?? options.selection?.model,
-    orchestrationSpawn: undefined } : {}) }, () => true);
+    orchestrationSpawn: undefined,
+  } : {}) };
+  // Start the probe budget alongside the primary handshake. Only a missing
+  // alias needed to resolve the initial choice can delay readiness.
+  const probes = CLAUDE_PLAN_MODE_ALIASES.map(alias => ({
+    alias,
+    probe: startClaudePlanAliasProbe(alias, {
+      binaryPath: options.binaryPath,
+      cwd: options.cwd,
+      sourceEnv: options.sourceEnv,
+      profileDir: options.profileDir,
+      projectTrusted: options.projectTrusted,
+      spawnImpl: options.spawnImpl,
+      binaryTrust: options.binaryTrust,
+      binaryArgs: options.binaryArgs,
+      bootstrap: options.bootstrap,
+      processOwnership: options.processOwnership,
+      orchestrationSpawn: initialSpawn.orchestrationSpawn,
+      permissionModeFlag: initialSpawn.permissionModeFlag ?? (resuming ? undefined : permissionModeToFlag(preset.mode)),
+      maxTurns: options.maxTurns,
+    }),
+  }));
+  const closeProbes = () => Promise.allSettled(probes.map(({ probe }) => probe.close()));
+  let binding: Awaited<ReturnType<typeof openTransport>>;
+  try {
+    binding = await openTransport(initialSpawn, () => true);
+  } catch (error) {
+    void closeProbes();
+    throw error;
+  }
   const { client, approvals, initialized } = binding;
   try {
-    const catalog = ClaudeModelCatalog.fromInitialize(initialized.models);
+    let catalog = ClaudeModelCatalog.fromInitialize(initialized.models);
     const configured = client.configuredModel;
+    const initialChoice = options.selection?.model ?? (resuming ? undefined : configured);
+    const missing = probes.filter(({ alias, probe }) => {
+      if (catalog.available && !catalog.has(alias)) return true;
+      void probe.close().catch(() => {});
+      return false;
+    });
+    const required = missing.find(({ alias }) => alias === initialChoice);
+    if (required !== undefined) {
+      const confirmed = await required.probe.answer;
+      if (confirmed !== undefined) catalog = catalog.withConfirmedPlanAlias(confirmed);
+    }
     const configuredModel = configured === undefined ? undefined : catalog.resolveId(configured);
     const defaultModel = catalog.defaultValue();
     let model: string;
@@ -867,7 +907,6 @@ async function connectClaudeEngine(
     const settings: ClaudeEngineSettings = {
       catalog,
       model,
-      ...(configuredModel !== undefined ? { configuredModel } : {}),
       preset,
       effortsByModel,
       notices,
@@ -888,6 +927,7 @@ async function connectClaudeEngine(
       options.orchestrationRestricted,
       options.deferIdleReader,
     );
+    engine.watchPlanAliasProbes(probes.map(({ probe }) => probe));
     const sources = resolveClaudeSettingSources(options.projectTrusted);
     const childEnv = buildClaudeChildEnv(options.sourceEnv, options.profileDir);
     const config = resolveClaudeConfigDir(options.profileDir) ?? path.join(childEnv.HOME ?? childEnv.USERPROFILE ?? os.homedir(), ".claude");
@@ -909,6 +949,7 @@ async function connectClaudeEngine(
   } catch (error) {
     // Any bounded boot step that fails releases the child — a failed boot must
     // never leave a live `claude` process behind.
+    void closeProbes();
     await binding.close();
     throw error;
   }
@@ -1337,7 +1378,7 @@ export class ClaudeEngine implements SessionEngine {
       const recovered = recoveryNativeBase(options.orchestrationRecovery, "claude");
       this.checkOffInit = init => {
         if (init.session_id !== this.sessionRef || init.permissionMode !== this.settings!.preset.mode
-          || !this.settings!.catalog.readBackMatches(this.settings!.model, init.model)
+          || !this.settings!.catalog.readBackMatches(this.settings!.model, init.model, init.permissionMode)
           || recovered?.engine === "claude" && JSON.stringify([...init.tools].sort()) !== JSON.stringify([...recovered.tools].sort())
           || JSON.stringify(parseClaudeInitMcpServerNames(init.mcp_servers).sort()) !== JSON.stringify([...(initialForward?.claudeNames ?? []), ...(options.mcpBridge ? ["anycode"] : [])].sort()))
           throw new Error("Claude recovered OFF posture drift");
@@ -1371,7 +1412,7 @@ export class ClaudeEngine implements SessionEngine {
           const snapshot = enabled ? prepareClaudeOrchestrationSpawn(true, evidence.version, evidence.facts) : undefined;
           const native = enabled ? await bounded(evidence.readPosture(this.client)) : undefined;
           if (native && (native.session_id !== this.sessionRef || native.claude_code_version !== evidence.version
-            || !this.settings!.catalog.readBackMatches(this.snapshot().model, native.model)
+            || !this.settings!.catalog.readBackMatches(this.snapshot().model, native.model, native.permissionMode)
             || native.permissionMode !== this.settings!.preset.mode)) throw new Error("Claude base posture drift");
           if (native && JSON.stringify(parseClaudeInitMcpServerNames(native.mcp_servers).sort())
             !== JSON.stringify([...(initialForward?.claudeNames ?? []), ...(options.mcpBridge ? ["anycode"] : [])].sort())) throw new Error("Claude base MCP set drift");
@@ -1393,7 +1434,7 @@ export class ClaudeEngine implements SessionEngine {
               if (claudeMcpDigest(forward) !== saved.digest) throw new Error("Claude MCP base changed; restore refused");
             }
             const init = await evidence.readPosture(client);
-            if (init.session_id !== this.sessionRef || !this.settings!.catalog.readBackMatches(saved.model, init.model)) throw new Error("Claude identity or model drift");
+            if (init.session_id !== this.sessionRef || !this.settings!.catalog.readBackMatches(saved.model, init.model, init.permissionMode)) throw new Error("Claude identity or model drift");
             if (snapshot) assertClaudeOrchestrationReadback({ ...init, mcp_servers: init.mcp_servers as { name: string }[] }, snapshot, options.peerToolNames);
             else if (init.permissionMode !== saved.mode || JSON.stringify([...init.tools].sort()) !== JSON.stringify(saved.tools) || JSON.stringify((init.mcp_servers ?? []).map(s => (s as { name: string }).name).sort())
               !== JSON.stringify([...(forward?.claudeNames ?? []), ...(options.mcpBridge ? ["anycode"] : [])].sort())) throw new Error("Claude OFF posture drift");
@@ -1530,6 +1571,29 @@ export class ClaudeEngine implements SessionEngine {
   /** CC-C has no resume source; the shadow transcript that populates this is CC-D. */
   historyItems(): readonly HistoryItem[] {
     return [];
+  }
+
+  private planAliasProbes: readonly ClaudePlanAliasProbe[] = [];
+  private readonly modelCatalogListeners = new Set<(models: EngineModelChoice[]) => void>();
+
+  watchPlanAliasProbes(probes: readonly ClaudePlanAliasProbe[]): void {
+    this.planAliasProbes = probes;
+    for (const probe of probes) {
+      void probe.answer.then(confirmed => {
+        const settings = this.settings;
+        if (confirmed === undefined || settings === undefined || this.disposed) return;
+        const updated = settings.catalog.withConfirmedPlanAlias(confirmed);
+        if (updated === settings.catalog) return;
+        settings.catalog = updated;
+        const models = updated.choices();
+        for (const listener of this.modelCatalogListeners) listener(models);
+      }).catch(() => {});
+    }
+  }
+
+  onModelCatalogChanged(listener: (models: EngineModelChoice[]) => void): () => void {
+    this.modelCatalogListeners.add(listener);
+    return () => { this.modelCatalogListeners.delete(listener); };
   }
 
   models(): EngineModelChoice[] {
@@ -2779,7 +2843,8 @@ export class ClaudeEngine implements SessionEngine {
     for (const w of bridgeWaiters) w.resolve(null);
     void this.sendInterruptOnce();
     const closed = this.closeTransport();
-    return Promise.allSettled([closed, this.replacement]).then(() => {});
+    const probes = this.planAliasProbes.map(probe => probe.close());
+    return Promise.allSettled([closed, this.replacement, ...probes]).then(() => {});
   }
 
   /**
@@ -2965,14 +3030,7 @@ export class ClaudeEngine implements SessionEngine {
       try { this.checkOffInit?.(init); }
       catch (error) { this.offBootVerified = false; this.orchestrationState = "quarantined"; throw error; }
     }
-    // initialize resolves opusplan to Sonnet, while a Plan-mode turn can report Opus.
-    const planAlias = settings.model === settings.configuredModel && init.permissionMode === "plan"
-      && (settings.model === "opusplan" || settings.model === "opusplan[1m]")
-      && (settings.catalog.readBackMatches("opus", init.model) || settings.catalog.readBackMatches("opus[1m]", init.model));
-    if (!planAlias && !settings.catalog.readBackMatches(settings.model, init.model)) {
-      const entry = settings.catalog.selectableForResolved(init.model);
-      if (entry !== undefined) settings.model = entry.value;
-    }
+    settings.model = settings.catalog.modelAfterReadBack(settings.model, init.model, init.permissionMode);
     const preset = findClaudePresetByMode(init.permissionMode);
     if (preset !== undefined) settings.preset = preset;
   }

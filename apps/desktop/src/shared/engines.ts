@@ -346,6 +346,8 @@ export const ENGINE_PROCESS_REGISTRATION_TYPE = "anycode:engine-process";
 export interface EngineProcessRegistration {
   /** Removes a completed temporary or native process from the authenticated custody ledger. */
   exited?: true;
+  /** Owned short-lived child that cannot be promoted to the runtime transport. */
+  auxiliary?: true;
   hostPid: number;
   generation: number;
   enginePid: number;

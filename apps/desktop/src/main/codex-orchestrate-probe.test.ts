@@ -1,7 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
 it.skipIf(process.platform === "win32")("kills descendants even when the server exits cleanly during cleanup", () => {
@@ -30,7 +31,7 @@ descendant.stdout.once('data', () => {
 `);
   chmodSync(bin, 0o755);
   try {
-    const result = spawnSync(process.execPath, [resolve("apps/desktop/scripts/codex-orchestrate-probe.mjs"), "--no-inference", "--bin", bin, "--root", join(dir, "root")], { encoding: "utf8", timeout: 10000 });
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL("../../scripts/codex-orchestrate-probe.mjs", import.meta.url)), "--no-inference", "--bin", bin, "--root", join(dir, "root")], { encoding: "utf8", timeout: 10000 });
     expect(result.status, result.stderr).toBe(0);
     expect(readFileSync(parentExit, "utf8")).toBe("0");
     // The descendant would create this file after the grace period if it survived.

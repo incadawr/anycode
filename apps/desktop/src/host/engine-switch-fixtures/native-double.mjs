@@ -5,7 +5,8 @@ import { randomUUID } from "node:crypto";
 
 const orchestration = process.argv.includes("--double-orchestration");
 const claude = process.argv.includes("--double-claude");
-const log = process.argv.find(arg => arg.startsWith("--double-log="))?.slice("--double-log=".length);
+const sessionLog = process.argv.find(arg => arg.startsWith("--double-log="))?.slice("--double-log=".length);
+const log = process.argv.includes("--no-session-persistence") ? undefined : sessionLog;
 if (process.argv.includes("--version")) {
   process.stdout.write(claude ? "2.1.212 (Claude Code)\n" : (orchestration ? "codex-cli 0.166.0\n" : "codex-cli 0.144.1\n"));
   process.exit(0);

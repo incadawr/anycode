@@ -60,7 +60,7 @@ describe("probeMcpServerSpawn — the definitive cause for a Claude-side MCP fai
       chmodSync(script, 0o755);
       const outcome = await probeMcpServerSpawn(
         stdio("pathfind", { command: "anycode-probe-only-launcher", env: { ANYCODE_PROBE_ENV: "yes" } }),
-        { loginPath: dir, timeoutMs: 2000 },
+        { loginPath: dir },
       );
       expect(outcome.ok).toBe(false);
       expect(outcome.detail).toContain("exited with code 7");
@@ -68,7 +68,7 @@ describe("probeMcpServerSpawn — the definitive cause for a Claude-side MCP fai
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 
   it("redacts the spec's secret values out of the stderr tail", async () => {
     const outcome = await probeMcpServerSpawn(

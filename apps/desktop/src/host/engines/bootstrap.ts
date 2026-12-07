@@ -10,12 +10,15 @@ export interface EngineBootstrap {
   readonly id: EnginePlugin["id"];
   /** Idempotently adopts an already-started engine-local resource. */
   adopt(dispose: () => Promise<void>): void;
+  /** Tracks an auxiliary resource alongside the replaceable transport. */
+  track?(dispose: () => Promise<void>): () => void;
   dispose(): Promise<void>;
 }
 
 class BootstrapScope implements EngineBootstrap {
   private disposer: (() => Promise<void>) | undefined;
   private disposed = false;
+  private readonly auxiliaries = new Set<() => Promise<void>>();
 
   constructor(readonly id: EnginePlugin["id"]) {}
 
@@ -27,18 +30,23 @@ class BootstrapScope implements EngineBootstrap {
     this.disposer = dispose;
   }
 
+  track(dispose: () => Promise<void>): () => void {
+    if (this.disposed) {
+      void dispose().catch(() => {});
+      return () => {};
+    }
+    this.auxiliaries.add(dispose);
+    return () => { this.auxiliaries.delete(dispose); };
+  }
+
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
-    const dispose = this.disposer;
+    const disposers = [...this.auxiliaries];
+    if (this.disposer !== undefined) disposers.push(this.disposer);
+    this.auxiliaries.clear();
     this.disposer = undefined;
-    if (dispose === undefined) return;
-    try {
-      await dispose();
-    } catch {
-      // Boot cleanup is fail-soft: the host still needs to surface its init
-      // error or finish the remaining shutdown stages.
-    }
+    await Promise.allSettled(disposers.map(async dispose => dispose()));
   }
 }
 

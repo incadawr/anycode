@@ -228,6 +228,7 @@ export type EngineSettingsChange =
   | { ok: false; reason: string };
 
 export interface EngineSettingsSeam {
+  onModelCatalogChanged?(listener: (models: EngineModelChoice[]) => void): () => void;
   onSettingsRejected?(listener: (reason: string) => void): () => void;
   models(): EngineModelChoice[];
   presets(): EnginePermissionPreset[];
@@ -2167,7 +2168,12 @@ export class Session {
       ...(base && engine.id !== "core" ? { nativeBase: checkedNativeBase(base,engine.id) } : {}) } };
   }
 
-  private subscribeEngineSettings(seam: EngineSettingsSeam | undefined, engine = this.engine, generation = this.settingsGeneration): (() => void) | undefined {
+  private subscribeEngineSettings(
+    seam: EngineSettingsSeam | undefined,
+    engine = this.engine,
+    generation = this.settingsGeneration,
+    catalogAnnounced = () => true,
+  ): (() => void) | undefined {
     if (!seam) return;
     const current = () => this.ownsRuntime(engine) && this.engineSettings === seam && this.settingsGeneration === generation;
     const appliedSubscription = seam.onSettingsApplied((applied) => {
@@ -2206,7 +2212,11 @@ export class Session {
     const reconciledSubscription = seam.onSettingsReconciled?.(() => {
       if (current()) this.publishPermissionAuthority();
     });
-    return () => { appliedSubscription(); rejectedSubscription?.(); reconciledSubscription?.(); };
+    const catalogSubscription = seam.onModelCatalogChanged?.(models => {
+      // host_ready already carries the current catalog on UI reconnect.
+      if (current() && catalogAnnounced()) this.outbound.sendDirect({ type: "engine_model_catalog_changed", models });
+    });
+    return () => { appliedSubscription(); rejectedSubscription?.(); reconciledSubscription?.(); catalogSubscription?.(); };
   }
 
   /** Attaches (or retargets) the UI wire: routes inbound messages, denies on close. */
@@ -4945,6 +4955,7 @@ export class Session {
     let candidateChildrenUnsubscribe: (() => void) | undefined;
     let committed = false;
     let announceSwitch: (() => void) | undefined;
+    let catalogAnnounced = false;
     const previousEngine = this.engine;
     let prepared = false;
     let nextRuntime: SwitchRuntime | undefined;
@@ -5058,7 +5069,7 @@ export class Session {
       // Subscribe before committing so a broken settings seam leaves the source active.
       await nextSettings?.waitForSettingsChanges?.();
       if (invalid()) throw new Error("session changed during engine switch");
-      candidateSettingsUnsubscribe = this.subscribeEngineSettings(nextSettings,next,this.settingsGeneration + 1);
+      candidateSettingsUnsubscribe = this.subscribeEngineSettings(nextSettings, next, this.settingsGeneration + 1, () => catalogAnnounced);
       candidateChildrenUnsubscribe = nextRuntime?.backgroundChildren?.onChange?.(() => this.pushBackgroundChildren());
       const nextHistory = buildSessionHistory(canonical, this.historyMaxItems);
       const nextMode = next.mode();
@@ -5073,6 +5084,7 @@ export class Session {
         : `Session switched from the "${previousEngine.id}" engine to the "${next.id}" engine. Native engine context was not transferred and no conversation history could be imported; the new engine starts without prior context.`;
       const preparedPresentation = nextRuntime?.presentation;
       const projection = {
+        // Computed before commit so a broken seam still aborts the switch.
         engine: enginePresentation(next, nextSettings) ?? null, shell: next.id === "core" ? null : preparedPresentation?.shell ?? null,
         model: nextRuntime?.identity?.model ?? message.model, mode: nextMode, reasoningEffort: next.reasoningEffort() ?? "off",
         availableEffortLevels: nextRuntime?.callbacks?.effortResolution?.levels(message.model),
@@ -5096,10 +5108,21 @@ export class Session {
       committed = true;
       candidate = undefined;
       this.engine = next;
-      announceSwitch = () => this.outbound.sendDirect({ type: "engine_switched", requestId: message.requestId, engine: next.id, previousEngine: previousEngine.id,
-        ...(this.engineSwitchCoordinator ? { generation: this.engineSwitchCoordinator.generation } : {}),
-        projection,
-      });
+      announceSwitch = () => {
+        // Probes can complete during commit or retirement. The first projection
+        // absorbs those updates before the candidate can publish catalog events.
+        // After commit the switch must still be announced, so a refresh failure
+        // falls back to the pre-commit presentation.
+        let engine = projection.engine;
+        try { engine = enginePresentation(next, nextSettings) ?? null; }
+        catch (error) { console.error(`[host] switched engine presentation refresh failed: ${describeError(error)}`); }
+        catalogAnnounced = true;
+        this.outbound.sendDirect({
+          type: "engine_switched", requestId: message.requestId, engine: next.id, previousEngine: previousEngine.id,
+          ...(this.engineSwitchCoordinator ? { generation: this.engineSwitchCoordinator.generation } : {}),
+          projection: { ...projection, engine },
+        });
+      };
       this.claudeRestartAvailable = false;
       this.pushClaudeRestartState();
       this.preOrchestrateMode = this.orchestrate ? targetBase : null;

@@ -234,7 +234,7 @@ describe("host switch engine factory", () => {
       h.send({ type: "user_message", requestId: "clean", text: "clean candidate turn" });
       await h.waitUntil(() => h.received.filter(message => message.type === "agent_event" && message.event.type === "loop_end").length === 3);
       expect(h.received.filter(message => message.type === "engine_switched")).toHaveLength(1);
-      expect(registrations.filter(message => !message.exited)).toHaveLength(2 * ((source === "core" ? 0 : 1) + (target === "core" ? 0 : 1)));
+      expect(registrations.filter(message => !message.exited && !message.auxiliary)).toHaveLength(2 * ((source === "core" ? 0 : 1) + (target === "core" ? 0 : 1)));
       for (const registration of registrations) expect(registration).toMatchObject({ hostPid: process.pid, generation: 9 });
       if (target !== "core") {
         const messages = readFileSync(join(dir, `${target}.log`), "utf8").trim().split("\n").map(line => JSON.parse(line));

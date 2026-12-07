@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createServer } from "node:http";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { SqlitePersistenceAdapter } from "@anycode/core";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -17,7 +17,7 @@ class Port extends EventEmitter {
   send(message: unknown) { this.emit("message", { data: message }); }
 }
 
-const fixture = resolve("apps/desktop/scripts/compact-fixtures/claude.mjs");
+const fixture = new URL("../../scripts/compact-fixtures/claude.mjs", import.meta.url);
 
 describe("native context boot", () => {
   it("queries a legacy session and persists a new reading across a real host restart", async () => {
@@ -245,7 +245,7 @@ describe("Codex context boot", () => {
     const saved = join(dir, "saved.sqlite");
     const binaryDir = makeTrustedScratchDir("context-boot-codex");
     const binary = join(binaryDir, "codex.mjs");
-    const fixture = resolve("apps/desktop/scripts/compact-fixtures/codex.mjs");
+    const fixture = new URL("../../scripts/compact-fixtures/codex.mjs", import.meta.url);
     // The fixture auto-completes each turn with its own usage reading after
     // 30ms; pin that reading to this test's numbers instead of patching a
     // literal turn-id response the fixture no longer spells out.

@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { materializeMcpForwardFile } from "./mcp-forward-file.js";
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
-import { CLAUDE_NOT_SIGNED_IN, ClaudeEngine, resumeClaudeEngine, startClaudeEngine } from "./claude-engine.js";
+import { CLAUDE_ENGINE_CAPABILITIES, CLAUDE_NOT_SIGNED_IN, ClaudeEngine, resumeClaudeEngine, startClaudeEngine } from "./claude-engine.js";
 import { IpcPermissionBroker } from "../../permission-broker.js";
 import * as overlayPolicy from "./orchestration-policy.js";
 import { EngineVersionError, type ClaudeSystemInitMessage } from "./protocol.js";
@@ -31,6 +31,8 @@ import { OrchestrationNotReadyError } from "../../orchestration-policy.js";
 import { ClaudeMcpBridge } from "./mcp-bridge.js";
 import { createBridgePresentationStamp } from "./bridge-presentation-stamp.js";
 import { createEngineBrowserBridge } from "../browser-bridge.js";
+import { ClaudeSettingsSeam } from "./settings-seam.js";
+import type { SessionEngine } from "../session-engine.js";
 
 interface FakeStream extends EventEmitter {
   write(chunk: unknown): boolean;
@@ -72,7 +74,7 @@ function fakeSpawn(
   account: Record<string, unknown> = { tokenSource: "oauth" },
   models: unknown = MODELS,
   initialization?: { hold?: boolean; crash?: boolean; error?: string; commands?: unknown[]; setModelError?: string;
-    modelsForArgs?: (args: readonly string[]) => unknown },
+    modelsForArgs?: (args: readonly string[]) => unknown; wait?: Promise<void> },
   shutdown?: { wait: Promise<void>; started: () => void },
 ): {
   spawnImpl: (command: string, args: readonly string[]) => unknown;
@@ -192,10 +194,12 @@ function fakeSpawn(
             // The real CLI answers OUR initialize only once its own handshake
             // is done (probes.md P0) — a later microtask reproduces that
             // ordering rather than answering both in the same tick.
-            queueMicrotask(respondToInitialize);
+            if (initialization?.wait) void initialization.wait.then(respondToInitialize);
+            else queueMicrotask(respondToInitialize);
           });
         } else {
-          queueMicrotask(respondToInitialize);
+          if (initialization?.wait) void initialization.wait.then(respondToInitialize);
+          else queueMicrotask(respondToInitialize);
         }
       }
       return true;
@@ -213,7 +217,30 @@ function fakeSpawn(
   };
 }
 
-function baseOptions(spawnImpl: (command: string, args: readonly string[]) => unknown) {
+/**
+ * A probe child is the only spawn with neither `--session-id` nor `--resume`.
+ * By default probes answer "this alias is not available here", which leaves a
+ * session exactly as it was before the probe existed; the tests that pin the
+ * alias behaviour route them to a fake of their own.
+ */
+function isProbeSpawn(args: readonly string[]): boolean {
+  return !args.includes("--version") && !args.includes("--help") && !args.includes("--session-id") && !args.includes("--resume");
+}
+
+function routeProbes(
+  session: { spawnImpl: (command: string, args: readonly string[]) => unknown },
+  probe: { spawnImpl: (command: string, args: readonly string[]) => unknown },
+): (command: string, args: readonly string[]) => unknown {
+  return (command, args) => (isProbeSpawn(args) ? probe.spawnImpl(command, args) : session.spawnImpl(command, args));
+}
+
+function baseOptions(
+  spawnImpl: (command: string, args: readonly string[]) => unknown,
+  probeSpawnImpl?: (command: string, args: readonly string[]) => unknown,
+) {
+  const probes = probeSpawnImpl === undefined
+    ? fakeSpawn({ tokenSource: "oauth" }, [], { setModelError: "unavailable" })
+    : { spawnImpl: probeSpawnImpl };
   return {
     bootstrap: { adopt: () => {} } as never,
     broker: new IpcPermissionBroker(() => {}),
@@ -222,7 +249,7 @@ function baseOptions(spawnImpl: (command: string, args: readonly string[]) => un
     profileDir: "/home/test/.anycode/claude/profile-default",
     sourceEnv: { HOME: "/home/test", PATH: process.env.PATH },
     binaryTrust: () => null,
-    spawnImpl: spawnImpl as never,
+    spawnImpl: routeProbes({ spawnImpl }, probes) as never,
   };
 }
 
@@ -528,6 +555,438 @@ describe("connect: Claude Code's configured model", () => {
       rmSync(profileDir, { recursive: true, force: true });
     }
   }, 5_000);
+});
+
+/** Plan aliases can be selectable even when initialize omits them. */
+describe("connect: a plan alias the session's own initialize cannot list", () => {
+  /** The w0-01 persistence catalog: `default`/`opus[1m]`/`sonnet`/`haiku`, no plain `opus`. */
+  const W0_01 = [
+    { value: "default", resolvedModel: "claude-opus-4-8[1m]", displayName: "Default (recommended)" },
+    { value: "opus[1m]", resolvedModel: "claude-opus-4-8[1m]", displayName: "Opus" },
+    { value: "claude-fable-5[1m]", resolvedModel: "claude-fable-5", displayName: "Fable" },
+    { value: "sonnet", resolvedModel: "claude-sonnet-5", displayName: "Sonnet" },
+    { value: "haiku", resolvedModel: "claude-haiku-4-5-20251001", displayName: "Haiku" },
+  ];
+  /** Measured with ANTHROPIC_DEFAULT_OPUS_MODEL/SONNET_MODEL: no `opus[1m]` row at all. */
+  const ASTRA = [
+    { value: "opus", resolvedModel: "claude-opus-4-6", displayName: "Opus" },
+    { value: "sonnet", resolvedModel: "claude-sonnet-4-6", displayName: "Sonnet" },
+    { value: "default", resolvedModel: "claude-opus-4-6[1m]", displayName: "Default" },
+    { value: "fable", resolvedModel: "claude-fable-5-2", displayName: "Fable" },
+  ];
+  /** What the CLI answered for a probe with `--model opusplan` (effort included). */
+  const OPUSPLAN = {
+    value: "opusplan", resolvedModel: "claude-sonnet-5", displayName: "Opus Plan Mode",
+    supportsEffort: true, supportedEffortLevels: ["low", "medium", "high"],
+  };
+  /** What the CLI answered for `--model opusplan[1m]`: extended SONNET, not an extended Opus. */
+  const OPUSPLAN_1M = {
+    value: "opusplan[1m]", resolvedModel: "claude-sonnet-4-6[1m]", displayName: "Opus Plan Mode",
+    supportsEffort: true, supportedEffortLevels: ["high"],
+  };
+  const emitInit = (fake: ReturnType<typeof fakeSpawn>, sessionRef: string, frame: { model: string; permissionMode: string }): void => {
+    fake.streams[0]!.emit("data", Buffer.from(JSON.stringify({
+      type: "system", subtype: "init", session_id: sessionRef, capabilities: ["interrupt_receipt_v1"],
+      tools: [], mcp_servers: [], ...frame,
+    }) + "\n"));
+  };
+
+
+  it("a resume keeps the persisted alias, its effort and its picker entry on the w0-01 catalog", async () => {
+    const session = fakeSpawn({ tokenSource: "oauth" }, W0_01);
+    const probe = fakeSpawn({ tokenSource: "oauth" }, [], { modelsForArgs: args => (args.includes("opusplan[1m]") ? [] : [OPUSPLAN]) });
+    const connected = await resumeClaudeEngine({
+      ...baseOptions(session.spawnImpl as never, probe.spawnImpl as never),
+      externalSessionRef: "ref-opusplan",
+      selection: { model: "opusplan", presetId: "ask", effort: "high", origin: "persisted" },
+    });
+    try {
+      expect(connected.model).toBe("opusplan");
+      expect(connected.engine.models().map(choice => choice.id)).toContain("opusplan");
+      // Effort rides the probed entry, so a resumed tab keeps what was chosen…
+      expect(connected.engine.snapshot().effort).toBe("high");
+      // …and a respawn carries it, instead of dropping to the CLI's default.
+      await connected.engine.replaceTransport({ resume: "ref-opusplan" });
+      const args = session.capturedArgs()!;
+      expect(args[args.indexOf("--effort") + 1]).toBe("high");
+      // Hazard (b) still holds: the resumed session's own posture is never overwritten.
+      expect(session.capturedControls().filter(control => control.subtype === "set_model")).toEqual([]);
+      expect(args).not.toContain("--model");
+    } finally {
+      await connected.engine.dispose("session-close");
+    }
+  });
+
+  it.each([
+    ["default", "claude-sonnet-4-6[1m]"],
+    ["plan", "claude-sonnet-4-6[1m]"],
+    ["plan", "claude-opus-4-6[1m]"],
+  ])("keeps the extended alias in %s mode with reported %s and no opus[1m] row", async (permissionMode, model) => {
+    const session = fakeSpawn({ tokenSource: "oauth" }, ASTRA);
+    const probe = fakeSpawn({ tokenSource: "oauth" }, [], { modelsForArgs: args => (args.includes("opusplan[1m]") ? [OPUSPLAN_1M] : []) });
+    const connected = await resumeClaudeEngine({
+      ...baseOptions(session.spawnImpl as never, probe.spawnImpl as never),
+      externalSessionRef: "ref-opusplan-1m",
+      selection: { model: "opusplan[1m]", presetId: "ask", effort: "high", origin: "persisted" },
+    });
+    try {
+      expect(connected.model).toBe("opusplan[1m]");
+      expect(connected.engine.models().map(choice => choice.id)).toContain("opusplan[1m]");
+      emitInit(session, "ref-opusplan-1m", { model, permissionMode });
+      await new Promise(setImmediate);
+      expect(connected.engine.snapshot().model).toBe("opusplan[1m]");
+      expect(connected.engine.snapshot().effort).toBe("high");
+    } finally {
+      await connected.engine.dispose("session-close");
+    }
+  });
+
+  it("keeps a described plan alias on a Sonnet-only account reporting Sonnet in Plan mode", async () => {
+    const sonnet = { value: "sonnet", resolvedModel: OPUSPLAN.resolvedModel };
+    const session = fakeSpawn({ tokenSource: "oauth" }, [{ ...sonnet, value: "default" }, sonnet]);
+    const probe = fakeSpawn({ tokenSource: "oauth" }, [OPUSPLAN]);
+    const connected = await resumeClaudeEngine({
+      ...baseOptions(session.spawnImpl, probe.spawnImpl),
+      externalSessionRef: "sonnet-only", selection: { model: "opusplan", presetId: "read-only", origin: "persisted" },
+    });
+    try {
+      emitInit(session, "sonnet-only", { model: sonnet.resolvedModel, permissionMode: "plan" });
+      await new Promise(setImmediate);
+      expect(connected.engine.snapshot().model).toBe("opusplan");
+    } finally {
+      await connected.engine.dispose("session-close");
+    }
+  });
+
+  it("adopts default when Plan mode reports another Opus version than the profile's opus row", async () => {
+    const session = fakeSpawn({ tokenSource: "oauth" }, [
+      { value: "default", resolvedModel: "claude-opus-4-8", displayName: "Default" },
+      { value: "opus", resolvedModel: "claude-opus-4-6", displayName: "Opus" },
+      { value: "sonnet", resolvedModel: OPUSPLAN.resolvedModel, displayName: "Sonnet" },
+    ]);
+    const probe = fakeSpawn({ tokenSource: "oauth" }, [OPUSPLAN]);
+    const connected = await resumeClaudeEngine({
+      ...baseOptions(session.spawnImpl, probe.spawnImpl),
+      externalSessionRef: "two-opus", selection: { model: "opusplan", presetId: "read-only", origin: "persisted" },
+    });
+    try {
+      expect(connected.model).toBe("opusplan");
+      emitInit(session, "two-opus", { model: "claude-opus-4-8", permissionMode: "plan" });
+      await new Promise(setImmediate);
+      expect(connected.engine.snapshot().model).toBe("default");
+    } finally {
+      await connected.engine.dispose("session-close");
+    }
+  });
+
+  it("resumes an accepted 1M alias without model or effort metadata", async () => {
+    const models = [
+      { value: "default", resolvedModel: "claude-opus-5-5" },
+      { value: "opus", resolvedModel: "claude-opus-5-5" },
+      { value: "sonnet", resolvedModel: "claude-sonnet-5-5" },
+      { value: "fable", resolvedModel: "claude-fable-5-2" },
+    ];
+    const session = fakeSpawn({ tokenSource: "oauth" }, models);
+    const probe = fakeSpawn({ tokenSource: "oauth" }, models);
+    const connected = await resumeClaudeEngine({
+      ...baseOptions(session.spawnImpl, probe.spawnImpl), externalSessionRef: "opaque",
+      selection: { model: "opusplan[1m]", effort: "high", origin: "persisted" },
+    });
+    try {
+      expect(connected.model).toBe("opusplan[1m]");
+      expect(connected.engine.models()).toContainEqual({ id: "opusplan[1m]", label: "Opus Plan Mode (1M)" });
+      expect(connected.engine.snapshot().effort).toBeUndefined();
+      expect(session.capturedArgs()).not.toContain("--model");
+      expect(session.controlSubtypes()).not.toContain("set_model");
+      emitInit(session, "opaque", { model: "claude-sonnet-5-5", permissionMode: "default" });
+      await new Promise(setImmediate);
+      expect(connected.engine.snapshot().model).toBe("opusplan[1m]");
+    } finally {
+      await connected.engine.dispose("session-close");
+    }
+  });
+
+  it("readies an ordinary tab while probes wait and publishes the catalog when they answer", async () => {
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const session = fakeSpawn({ tokenSource: "oauth" }, W0_01);
+    const probe = fakeSpawn({ tokenSource: "oauth" }, [OPUSPLAN], { wait });
+    const connected = await startClaudeEngine({
+      ...baseOptions(session.spawnImpl, probe.spawnImpl), selection: { model: "sonnet", origin: "draft" },
+    });
+    const h = createHarness({ steps: [], engine: connected.engine, engineSettings: new ClaudeSettingsSeam(connected.engine) });
+    try {
+      expect(connected.engine.models().map(choice => choice.id)).not.toContain("opusplan");
+      h.send({ type: "ui_ready" });
+      await h.waitUntil(() => h.received.some(message => message.type === "host_ready"));
+      release();
+      await h.waitUntil(() => h.received.some(message => message.type === "engine_model_catalog_changed"
+        && message.models.some(model => model.id === "opusplan")));
+      const renderer = createDesktopStore({ schedule: fn => fn() });
+      for (const message of h.received) renderer.getState().applyHostMessage(message);
+      expect(renderer.getState().engine?.model).toMatchObject({
+        current: "sonnet", available: expect.arrayContaining([expect.objectContaining({ id: "opusplan" })]),
+      });
+    } finally {
+      release();
+      await h.session.shutdown();
+      h.close();
+    }
+  });
+
+  it.each(["commit", "dispose"] as const)("publishes the switched Claude catalog when a probe completes during %s", async phase => {
+    const gate = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>(release => { resolve = release; });
+      return { promise, resolve };
+    };
+    const plain = gate();
+    const extended = gate();
+    const switchGate = gate();
+    const enterGate = vi.fn(() => switchGate.promise);
+    const session = fakeSpawn({ tokenSource: "oauth" }, ASTRA);
+    const plainProbe = fakeSpawn({ tokenSource: "oauth" }, [OPUSPLAN], { wait: plain.promise });
+    const extendedProbe = fakeSpawn({ tokenSource: "oauth" }, [OPUSPLAN_1M], { wait: extended.promise });
+    let candidate: Awaited<ReturnType<typeof buildClaudeRuntime>> | undefined;
+    const factory = async () => {
+      candidate = await buildClaudeRuntime({
+        ...baseOptions(session.spawnImpl, (command, args) =>
+          (args.includes("opusplan[1m]") ? extendedProbe : plainProbe).spawnImpl(command, args)),
+        selection: { model: "sonnet", origin: "draft" },
+      });
+      return candidate;
+    };
+    const source: SessionEngine = {
+      id: "codex", capabilities: CLAUDE_ENGINE_CAPABILITIES,
+      mode: () => "build", historyItems: () => [], reasoningEffort: () => undefined,
+      setReasoningEffort: () => {}, async *runTurn() {},
+      dispose: async () => { if (phase === "dispose") await enterGate(); },
+    };
+    const h = createHarness({
+      steps: [], engine: source, switchEngineFactory: factory,
+      engineSettings: {
+        models: () => [{ id: "gpt-test", label: "Codex test model" }], presets: () => [],
+        snapshot: () => ({ model: "gpt-test", activePresetId: "ask" }),
+        selectModel: () => ({ ok: false, reason: "test" }), selectPreset: () => ({ ok: false, reason: "test" }),
+        onSettingsApplied: () => () => {},
+      },
+      engineSwitchCoordinator: {
+        generation: 1, prepare: async () => factory,
+        commit: async () => { if (phase === "commit") await enterGate(); },
+        retire: async () => {}, abort: async () => {},
+      },
+    });
+    const renderer = createDesktopStore({ schedule: fn => fn() });
+    let rendered = 0;
+    const render = () => {
+      for (const message of h.received.slice(rendered)) renderer.getState().applyHostMessage(message);
+      rendered = h.received.length;
+    };
+    const choices = () => renderer.getState().engine?.model?.available.map(model => model.id);
+    try {
+      h.send({ type: "ui_ready" });
+      await h.waitFor(message => message.type === "host_ready");
+      render();
+      const target = { engine: "claude", model: "sonnet" } as const;
+      const generation = renderer.getState().beginEngineSwitch("catalog-switch", target);
+      expect(generation).toBe(1);
+      h.send({ type: "engine_switch_request", requestId: "catalog-switch", generation: generation!, ...target });
+      await vi.waitFor(() => expect(enterGate).toHaveBeenCalledOnce());
+
+      plain.resolve();
+      await vi.waitFor(() => expect(candidate?.engine.models().map(model => model.id)).toContain("opusplan"));
+      await h.flush();
+      render();
+      expect(h.received.some(message => message.type === "engine_model_catalog_changed")).toBe(false);
+      expect(renderer.getState().engine?.id).toBe("codex");
+      expect(choices()).toEqual(["gpt-test"]);
+
+      switchGate.resolve();
+      await h.waitFor(message => message.type === "engine_switched");
+      render();
+      expect(renderer.getState().engine?.id).toBe("claude");
+      expect(choices()).toContain("opusplan");
+      expect(choices()).not.toContain("opusplan[1m]");
+
+      extended.resolve();
+      await h.waitFor(message => message.type === "engine_model_catalog_changed");
+      render();
+      expect(renderer.getState().engine?.model?.current).toBe("sonnet");
+      expect(choices()).toEqual(expect.arrayContaining(["opusplan", "opusplan[1m]"]));
+    } finally {
+      plain.resolve();
+      extended.resolve();
+      switchGate.resolve();
+      await h.session.shutdown();
+      h.close();
+    }
+  });
+
+  it("readies a resumed tab after the needed probe answers even while it exits and the other probe waits", async () => {
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const eof = vi.fn();
+    const session = fakeSpawn({ tokenSource: "oauth" }, W0_01);
+    const needed = fakeSpawn({ tokenSource: "oauth" }, [OPUSPLAN], undefined, { wait: hold, started: eof });
+    const sibling = fakeSpawn({ tokenSource: "oauth" }, [], { hold: true });
+    const connected = await resumeClaudeEngine({
+      ...baseOptions(session.spawnImpl, (command, args) =>
+        (args.includes("opusplan[1m]") ? sibling : needed).spawnImpl(command, args)),
+      externalSessionRef: "ref-slow-eof", selection: { model: "opusplan", origin: "persisted" },
+    });
+    try {
+      expect(connected.model).toBe("opusplan");
+      expect(eof).toHaveBeenCalledOnce();
+      expect(sibling.controlSubtypes()).toEqual(["initialize"]);
+    } finally {
+      release();
+      await connected.engine.dispose("session-close");
+    }
+  });
+
+  it("reads back posture-aware: Opus is the plan model in Plan mode and a real switch outside it", async () => {
+    for (const [permissionMode, reported, expected] of [
+      ["plan", "claude-opus-4-6", "opusplan"], ["default", "claude-opus-4-6", "opus"],
+      ["acceptEdits", "claude-opus-4-6", "opus"], ["plan", "claude-fable-5-2", "fable"],
+    ] as const) {
+      const session = fakeSpawn({ tokenSource: "oauth" }, ASTRA);
+      const probe = fakeSpawn({ tokenSource: "oauth" }, [], { modelsForArgs: () => [OPUSPLAN] });
+      const connected = await resumeClaudeEngine({
+        ...baseOptions(session.spawnImpl as never, probe.spawnImpl as never),
+        externalSessionRef: "ref-posture",
+        selection: { model: "opusplan", presetId: "ask", origin: "persisted" },
+      });
+      try {
+        emitInit(session, "ref-posture", { model: reported, permissionMode });
+        await new Promise(setImmediate);
+        expect(connected.engine.snapshot().model).toBe(expected);
+      } finally {
+        await connected.engine.dispose("session-close");
+      }
+    }
+  });
+
+  it("refuses a recovered OFF posture if the reported model disagrees with the alias", async () => {
+    const { claudeMcpDigest } = await import("../../native-base.js");
+    const emptyForward = async () => ({ claudeConfigPath: null, claudeJson: null, claudeNames: [], loaderProblems: [], forwardProblems: [], notices: [], cleanupFile() {} });
+    for (const [reported, permissionMode, preset, refuses] of [
+      ["claude-opus-4-6", "default", "ask", true], ["claude-sonnet-4-6", "default", "ask", false],
+      ["claude-fable-5-2", "plan", "read-only", true], ["claude-opus-4-6", "plan", "read-only", false],
+      ["claude-sonnet-4-6", "plan", "read-only", true],
+    ] as const) {
+      const nativeBase = { version: 1, engine: "claude", model: "opusplan", preset, permissionMode,
+        mcpDigest: claudeMcpDigest(await emptyForward()), tools: [] };
+      const session = fakeSpawn({ tokenSource: "oauth" }, ASTRA);
+      const probe = fakeSpawn({ tokenSource: "oauth" }, [], { modelsForArgs: () => [{ ...OPUSPLAN, resolvedModel: "claude-sonnet-4-6" }] });
+      const connected = await resumeClaudeEngine({
+        ...baseOptions(session.spawnImpl as never, probe.spawnImpl as never),
+        externalSessionRef: "ref-off",
+        selection: { model: "opusplan", presetId: preset, origin: "persisted" },
+        orchestrationRecovery: { nativeBase },
+        resolveMcpForward: emptyForward,
+      });
+      try {
+        emitInit(session, "ref-off", { model: reported, permissionMode });
+        await new Promise(setImmediate);
+        expect(connected.engine.orchestrationState).toBe(refuses ? "quarantined" : "off");
+        if (refuses) await expect(connected.engine.verifyOrchestrationOff()).rejects.toThrow("not verified");
+        else await expect(connected.engine.verifyOrchestrationOff()).resolves.toBeUndefined();
+      } finally {
+        await connected.engine.dispose("session-close");
+      }
+    }
+  });
+
+  it("offers the CLI-described alias to a tab started on another model, and sends it on the wire", async () => {
+    const session = fakeSpawn({ tokenSource: "oauth" }, W0_01);
+    const probe = fakeSpawn({ tokenSource: "oauth" }, [], { modelsForArgs: args => (args.includes("opusplan[1m]") ? [] : [OPUSPLAN]) });
+    const connected = await startClaudeEngine({
+      ...baseOptions(session.spawnImpl as never, probe.spawnImpl as never),
+      selection: { model: "sonnet", presetId: "ask", origin: "draft" },
+    });
+    try {
+      expect(connected.model).toBe("sonnet");
+      expect(connected.engine.models().map(choice => choice.id)).toContain("opusplan");
+      await expect(connected.engine.selectModel("opusplan")).resolves.toEqual({ ok: true, model: "opusplan" });
+      expect(session.capturedControls().filter(control => control.subtype === "set_model").map(control => control.request.model))
+        .toEqual(["sonnet", "opusplan"]);
+    } finally {
+      await connected.engine.dispose("session-close");
+    }
+  });
+
+  it("adds nothing when policy refuses the alias, and the resume degrades exactly as before", async () => {
+    const session = fakeSpawn({ tokenSource: "oauth" }, W0_01);
+    const probe = fakeSpawn({ tokenSource: "oauth" }, [], {
+      modelsForArgs: () => [OPUSPLAN],
+      setModelError: "Model 'opusplan' is restricted by your organization's settings. Using claude-opus-4-8 instead.",
+    });
+    const connected = await resumeClaudeEngine({
+      ...baseOptions(session.spawnImpl as never, probe.spawnImpl as never),
+      externalSessionRef: "ref-restricted",
+      selection: { model: "opusplan", presetId: "ask", origin: "persisted" },
+    });
+    try {
+      expect(connected.model).toBe("default");
+      expect(connected.engine.models().map(choice => choice.id)).not.toContain("opusplan");
+      expect(session.capturedControls().filter(control => control.subtype === "set_model")).toEqual([]);
+    } finally {
+      await connected.engine.dispose("session-close");
+    }
+  });
+
+  it("adds nothing when the probe cannot answer, and an ordinary resume is unchanged", async () => {
+    const silent = fakeSpawn({ tokenSource: "oauth" }, W0_01);
+    const silentProbe = fakeSpawn({ tokenSource: "oauth" }, [], { crash: true });
+    const refused = await resumeClaudeEngine({
+      ...baseOptions(silent.spawnImpl as never, silentProbe.spawnImpl as never),
+      externalSessionRef: "ref-silent",
+      selection: { model: "opusplan", presetId: "ask", origin: "persisted" },
+    });
+    try {
+      expect(refused.model).toBe("default");
+      expect(refused.engine.models().map(choice => choice.id)).not.toContain("opusplan");
+    } finally {
+      await refused.engine.dispose("session-close");
+    }
+
+    for (const model of ["sonnet", "opus[1m]"]) {
+      const session = fakeSpawn({ tokenSource: "oauth" }, W0_01);
+      const probe = fakeSpawn({ tokenSource: "oauth" }, [], { modelsForArgs: () => [OPUSPLAN] });
+      const connected = await resumeClaudeEngine({
+        ...baseOptions(session.spawnImpl as never, probe.spawnImpl as never),
+        externalSessionRef: `ref-${model}`,
+        selection: { model, presetId: "ask", origin: "persisted" },
+      });
+      try {
+        expect(connected.model).toBe(model);
+        expect(session.capturedControls().filter(control => control.subtype === "set_model")).toEqual([]);
+        emitInit(session, `ref-${model}`, {
+          model: model === "sonnet" ? "claude-sonnet-5" : "claude-opus-4-8[1m]", permissionMode: "default",
+        });
+        await new Promise(setImmediate);
+        expect(connected.engine.snapshot().model).toBe(model);
+      } finally {
+        await connected.engine.dispose("session-close");
+      }
+    }
+  });
+
+  it("a persisted model the account really does not offer still degrades quietly", async () => {
+    const session = fakeSpawn({ tokenSource: "oauth" }, W0_01);
+    const probe = fakeSpawn({ tokenSource: "oauth" }, [], { modelsForArgs: () => [OPUSPLAN] });
+    const connected = await resumeClaudeEngine({
+      ...baseOptions(session.spawnImpl as never, probe.spawnImpl as never),
+      externalSessionRef: "ref-gone",
+      selection: { model: "model-gone", presetId: "ask", origin: "persisted" },
+    });
+    try {
+      expect(connected.model).toBe("default");
+      expect(session.capturedControls().filter(control => control.subtype === "set_model")).toEqual([]);
+    } finally {
+      await connected.engine.dispose("session-close");
+    }
+  });
 });
 
 describe("connect: a requested model reaches the engine by alias OR by full resolved id", () => {
@@ -1857,7 +2316,10 @@ it("raises no notice when the built-in skills are prepared and recognized", asyn
 
 it.each([new EngineVersionError("missing required capability"), new OrchestrationNotReadyError("posture unavailable")])("preserves typed non-plugin boot failure: %s", async error => {
   const fake = fakeSpawn(); const spawnImpl = vi.fn(fake.spawnImpl);
-  const initialize = vi.spyOn(ClaudeClient.prototype, "initialize").mockRejectedValueOnce(error);
+  const originalInitialize = ClaudeClient.prototype.initialize;
+  const initialize = vi.spyOn(ClaudeClient.prototype, "initialize").mockImplementation(function (this: ClaudeClient, extra) {
+    return this.hasBuiltinPlugin ? Promise.reject(error) : originalInitialize.call(this, extra);
+  });
   try {
     await expect(startClaudeEngine({ ...baseOptions(spawnImpl), pluginDir: "/sealed" })).rejects.toBe(error);
     expect(fake.capturedArgs()).toContain("--plugin-dir");

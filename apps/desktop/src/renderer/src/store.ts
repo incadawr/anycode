@@ -6539,6 +6539,11 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
           case "context_usage_checkpoint":
             set({ contextUsage: message.contextUsage });
             return;
+          case "engine_model_catalog_changed":
+            set(({ engine }) => engine?.model === undefined ? {} : {
+              engine: { ...engine, model: { ...engine.model, available: message.models } },
+            });
+            return;
           case "engine_settings_changed": {
             set((state) => {
               if (state.engine === null) {

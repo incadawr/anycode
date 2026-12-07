@@ -1012,6 +1012,29 @@ describe("Session — engine switch rebinds the background task manager", () => 
     } finally { finishRetirement(); h.close(); }
   });
 
+  it("still announces a committed switch when refreshing its presentation throws", async () => {
+    let committed = false;
+    const engineSettings = {
+      models: () => { if (committed) throw new Error("catalog unavailable"); return [{ id: "test-model", label: "Test model" }]; },
+      presets: () => [], snapshot: () => ({ model: "test-model", activePresetId: "ask" }),
+      selectModel: () => ({ ok: false as const, reason: "test" }), selectPreset: () => ({ ok: false as const, reason: "test" }),
+      onSettingsApplied: () => () => {},
+    };
+    const factory = async () => ({ engine: new NextFakeEngine(), engineSettings });
+    const h = createHarness({ steps: [], engine: new TaskCoreFakeEngine([]), switchEngineFactory: factory,
+      engineSwitchCoordinator: { generation: 1, prepare: async () => factory,
+        commit: async () => { committed = true; }, retire: async () => {}, abort: async () => {} } });
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      h.send({ type: "ui_ready" });
+      await h.waitFor(isHostReady);
+      h.send({ type: "engine_switch_request", requestId: "switch", engine: "codex", model: "test-model", generation: 1 });
+      const switched = await h.waitFor(isEngineSwitched);
+      expect(switched.projection?.engine?.model?.available.map(model => model.id)).toEqual(["test-model"]);
+      expect(report.mock.calls.some(args => String(args[0]).includes("presentation refresh failed"))).toBe(true);
+    } finally { report.mockRestore(); h.close(); }
+  });
+
   it("announces the new engine before clearing the old core task list", async () => {
     const factory = async () => new NextFakeEngine();
     const h = createHarness({ steps: [], engine: new TaskCoreFakeEngine([]), tasks: fakeTasks("boot-task") as never,

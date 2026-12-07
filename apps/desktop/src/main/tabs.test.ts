@@ -9081,6 +9081,24 @@ describe("TabHostManager — engine switch process custody", () => {
     expect(h.reaped.sort()).toEqual([101, 202]);
   });
 
+  it("reaps auxiliary CLI groups without promoting them to the transport", async () => {
+    const h = rig();
+    h.register(101);
+    h.register(102, undefined, { auxiliary: true });
+    h.send("prepare", { target: { engine: "claude", model: "chosen" } });
+    await vi.waitFor(() => expect(h.tab.switchCoordinator?.acceptsCandidate("switch")).toBe(true));
+    h.register(202, "switch");
+    h.register(203, "switch", { auxiliary: true });
+    h.register(204, "switch", { auxiliary: true });
+    h.register(203, "switch", { auxiliary: true, exited: true });
+    expect(h.tab.engineProcess?.enginePid).toBe(101);
+    h.send("commit", { identity: { model: "chosen", mode: "read-only", externalSessionRef: "native-ref" } });
+    await vi.waitFor(() => expect(h.tab.engine).toBe("claude"));
+    expect(h.tab.engineProcess?.enginePid).toBe(202);
+    h.host.emit("exit", 1);
+    expect(h.reaped.sort()).toEqual([101, 102, 202, 204]);
+  });
+
   it("reaps the candidate and source if the host dies before commit", async () => {
     const h = rig();
     h.register(101);
