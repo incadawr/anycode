@@ -1101,6 +1101,10 @@ export function ctxPopoverOpen(deps: HandlerDeps, tabId: string, open: boolean):
   return deps.callFacade("ctxPopoverOpen", [tabId, open]);
 }
 
+export function ctxPopoverContext(deps: HandlerDeps, tabId: string, expanded: boolean): Promise<unknown> {
+  return deps.callFacade("ctxPopoverContext", [tabId, expanded]);
+}
+
 // --- Agent-card probe (slice-P7.18-cut.md §4 W4): thin wrapper over the
 // frozen facade contract, same discipline as the probes above — the facade
 // owns every guard (tab_not_active / unknown_tab / valid-empty-when-absent),

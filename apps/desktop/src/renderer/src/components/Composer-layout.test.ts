@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { formatTurnStepSummary, formatUsageCostLedger, ctxPopoverAnchorFromRect, UsageCostBlock } from "./Composer.js";
+import { formatTurnStepSummary, formatUsageCostLedger, ctxPopoverAnchorFromRect, UsageCostBlock, CtxPopover, type CtxPopoverProps } from "./Composer.js";
 import { chromeTestTimeout, runChrome } from "../chrome-run.test-utils.js";
 
 const chrome = process.env.CHROME_BIN ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -64,11 +64,11 @@ describe("cost popover layout", () => {
     try {
       const file = resolve(directory, "fixture.html");
       writeFileSync(file, `<style>${css}</style><div class="ctx-popover" style="position:static;animation:none">${markup}</div><pre id="result"></pre><script>
-        const rows = [...document.querySelectorAll('.ctx-popover-total, .ctx-popover-total-qualifier, .ctx-popover-total-sub, .ctx-popover-steps-toggle, .ctx-popover-footnote, .ctx-popover-step-row')];
+        const rows = [...document.querySelectorAll('.ctx-popover-total, .ctx-popover-total-qualifier, .ctx-popover-total-sub, .ctx-popover-steps-toggle, .ctx-popover-footnote, .ctx-popover-step:not(.ctx-popover-step-head)')];
         const box = row => { const style = getComputedStyle(row); const line = parseFloat(style.lineHeight); const font = parseFloat(style.fontSize); const old = row.scrollLeft; row.scrollLeft = row.scrollWidth; return { height: row.getBoundingClientRect().height, line: Number.isFinite(line) ? line : font * 1.2, width: row.clientWidth, content: row.scrollWidth, canScroll: row.scrollLeft > old, title: row.title, text: row.textContent, whiteSpace: style.whiteSpace, overflowX: style.overflowX, overflowY: style.overflowY }; };
         const metrics = rows.map(box);
         // A money group must never split across lines: one client rect per span.
-        const costs = [...document.querySelectorAll('.ctx-popover-step-cost')].map(span => ({ text: span.textContent, lines: span.getClientRects().length, right: span.getBoundingClientRect().right, popRight: document.querySelector('.ctx-popover').getBoundingClientRect().right }));
+        const costs = [...document.querySelectorAll('.ctx-popover-step:not(.ctx-popover-step-head) > span:last-child')].map(span => ({ text: span.textContent, lines: span.getClientRects().length, right: span.getBoundingClientRect().right, popRight: document.querySelector('.ctx-popover').getBoundingClientRect().right }));
         document.querySelector('#result').textContent = JSON.stringify({ popWidth: document.querySelector('.ctx-popover').getBoundingClientRect().width, metrics, costs });
       </script>`);
       const run = runChrome(chrome, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-features=OverlayScrollbar", "--disable-background-networking", "--no-first-run", `--user-data-dir=${directory}/profile`, "--dump-dom", `file://${file}`], { marker: '<pre id="result">' });
@@ -114,7 +114,7 @@ describe("cost popover layout", () => {
         expect(cost.lines).toBe(1);
         expect(cost.right).toBeLessThanOrEqual(cost.popRight);
       }
-      expect(result.costs[1]!.text).toBe("cost ≈ $0.0021");
+      expect(result.costs[1]!.text).toBe("≈ $0.0021");
     } finally { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
   }, chromeTestTimeout());
 
@@ -183,7 +183,7 @@ describe("cost popover layout", () => {
         const header = pop.querySelector('.ctx-popover-header');
         const body = pop.querySelector('.ctx-popover-body');
         const style = getComputedStyle(body);
-        const rows = [...pop.querySelectorAll('.ctx-popover-step-row')];
+        const rows = [...pop.querySelectorAll('.ctx-popover-step:not(.ctx-popover-step-head)')];
         const popTop = popBox.top;
         const headerVisibleAtTop = header.getBoundingClientRect().top >= popBox.top - 1;
         // The usage bar and its divider are text-less flex children with a
@@ -425,6 +425,350 @@ describe("composer chip row geometry", () => {
       for (const id of ["start-wide", "start-narrow"]) {
         expect(result[id]!.inkRight, id).toBeLessThanOrEqual(result[id]!.sendLeft + 0.6);
       }
+    } finally { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+  }, chromeTestTimeout());
+});
+
+describe("ctx popover levels layout", () => {
+  // The three levels of the real view, measured in Chrome: the hover hint is a
+  // 216px non-interactive tooltip, the click dialog is the 280px box with the
+  // context collapsed, and "Session usage" widens it into two 440px columns.
+  // No row may clip horizontally at any level.
+  const breakdown = { messagesTokens: 113_000, systemToolsTokens: 21_600, mcpToolsTokens: 16_700, skillsTokens: 7_900, systemPromptTokens: 12_200, metaTokens: 1_000, totalEstimatedTokens: 172_400 };
+  const step = { turnId: "turn", createdAt: 1, finishReason: "stop", transportRetries: 0 };
+  const steps = [
+    { ...step, step: 1, costUsd: 0.0312, inputTokens: 31_200, cachedInputTokens: 22_100, outputTokens: 4_100 },
+    { ...step, step: 2, costUsd: 0.0081, inputTokens: 12_900, cachedInputTokens: 9_100, outputTokens: 900 },
+    { ...step, step: 3, costUsd: 0.047, inputTokens: 44_000, cachedInputTokens: 31_200, outputTokens: 6_300 },
+  ];
+  const base: Omit<CtxPopoverProps, "level"> = {
+    anchor: null,
+    tint: "",
+    percent: 9,
+    contextUsage: { estimatedTokens: 172_400, budgetTokens: 1_900_000, source: "provider" },
+    contextBreakdown: breakdown,
+    sessionTokens: { input: 1_240_000, output: 86_200, total: 1_326_200, latestCacheRead: 31_200, latestCacheInput: 44_000 },
+    usageAudit: { lastStep: null, totals: { input: 1_240_000, output: 86_200, total: 1_326_200, stepsReported: 42, stepsWithCache: 38, costUsd: 1.482, cacheSavingsUsd: 0.42, priceBasisIds: ["gpt-6.1-terra"], generationTokensPerSecond: 84.2 }, totalSteps: 42, list: steps },
+    latestTurnId: "turn",
+    quota: null,
+    now: 1_700_000_000_000,
+    goConnection: undefined,
+    supportsContextBreakdown: true,
+    timedOut: false,
+    contextWindowAssumed: false,
+    assumedHint: "",
+    canSetContextWindow: false,
+    onSetContextWindow: () => {},
+    codexAccountLine: null,
+    customPricingHint: false,
+    ctxExpanded: false,
+    onToggleContext: () => {},
+    onToggleDetails: () => {},
+    stepsExpanded: false,
+    onToggleSteps: () => {},
+  };
+  const view = (overrides: Partial<CtxPopoverProps> & Pick<CtxPopoverProps, "level">) => renderToStaticMarkup(createElement(CtxPopover, { ...base, ...overrides }));
+
+  // In-page probe: everything the assertions below need, as plain JSON.
+  const probe = `const measure = (pop) => {
+    const style = (el, pseudo) => getComputedStyle(el, pseudo);
+    const cols = pop.querySelector('.ctx-popover-cols');
+    const colEls = cols ? [...cols.children].filter((el) => el.classList.contains('ctx-popover-col')) : [];
+    const rows = [...pop.querySelectorAll('.ctx-popover-total, .ctx-popover-total-qualifier, .ctx-popover-total-sub, .ctx-popover-session, .ctx-popover-stat, .ctx-popover-step, .ctx-popover-kv, .ctx-popover-row, .ctx-popover-headline, .ctx-popover-steps-toggle, .ctx-popover-steps-summary, .ctx-popover-usage-toggle, .ctx-popover-label')];
+    const text = (selector) => { const el = pop.querySelector(selector); return el ? el.textContent : null; };
+    const toggle = pop.querySelector('.ctx-popover-header-toggle');
+    return {
+      width: pop.getBoundingClientRect().width,
+      pointerEvents: style(pop).pointerEvents,
+      role: pop.getAttribute('role'),
+      headline: text('.ctx-popover-headline'),
+      colsDisplay: cols ? style(cols).display : null,
+      dividerWidth: cols ? style(cols, '::before').width : null,
+      cols: colEls.map((el) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, display: style(el).display }; }),
+      rows: pop.querySelectorAll('.ctx-popover-rows > .ctx-popover-row').length,
+      rowTokens: [...pop.querySelectorAll('.ctx-popover-rows > .ctx-popover-row')].map((r) => r.getAttribute('data-tokens')),
+      freeRow: text('.ctx-popover-row-free'),
+      segments: pop.querySelectorAll('.ctx-popover-bar-segment').length,
+      toggle: toggle ? { expanded: toggle.getAttribute('aria-expanded'), text: toggle.textContent } : null,
+      usageToggle: text('.ctx-popover-usage-toggle'),
+      usageToggleExpanded: (() => { const el = pop.querySelector('.ctx-popover-usage-toggle'); return el ? el.getAttribute('aria-expanded') : null; })(),
+      footer: pop.querySelectorAll('.ctx-popover-footer').length,
+      usageToggleInCol: colEls[1] ? colEls[1].querySelectorAll('.ctx-popover-usage-toggle').length : 0,
+      usageFooter: pop.querySelector("[data-ctx-usage='footer']") !== null,
+      usageHeader: pop.querySelector("[data-ctx-usage='header']") !== null,
+      staggerRows: [...pop.querySelectorAll('.ctx-popover-col-usage [data-row]')].map((el) => el.style.getPropertyValue('--i')),
+      stats: pop.querySelectorAll('.ctx-popover-stat').length,
+      steps: pop.querySelectorAll('.ctx-popover-step:not(.ctx-popover-step-head)').length,
+      rightColSteps: colEls[1] ? colEls[1].querySelectorAll('.ctx-popover-step:not(.ctx-popover-step-head)').length : 0,
+      stepLines: [...pop.querySelectorAll('.ctx-popover-step:not(.ctx-popover-step-head)')].map((el) => el.getBoundingClientRect().height),
+      stepsToggle: pop.querySelectorAll('.ctx-popover-steps-toggle').length,
+      stepsSummary: text('.ctx-popover-steps-summary'),
+      sessionLines: [...pop.querySelectorAll('.ctx-popover-session')].map((el) => el.textContent),
+      overflow: rows.filter((r) => r.scrollWidth > r.clientWidth + 1).map((r) => r.className + ':' + r.scrollWidth + '>' + r.clientWidth),
+    };
+  };`;
+
+  /** Dumps the fixture page through headless Chrome and returns its JSON probe. */
+  const measurePage = (file: string, directory: string, size = "1200,900"): unknown => {
+    const run = runChrome(chrome, ["--headless", "--no-sandbox", "--disable-gpu", "--disable-features=OverlayScrollbar", "--disable-background-networking", "--no-first-run", `--window-size=${size}`, `--user-data-dir=${directory}/profile`, "--dump-dom", `file://${file}`], { marker: '<pre id="result">' });
+    expect(run.status, run.stderr).toBe(0);
+    const match = run.stdout.match(/<pre id="result">([^<]+)<\/pre>/);
+    expect(match).not.toBeNull();
+    return JSON.parse(match![1]!);
+  };
+
+  it.skipIf(!existsSync(chrome))("hint is 216px and inert, the dialog 280px with the context collapsed, Session usage two 440px columns", () => {
+    const cssRoot = resolve(import.meta.dirname, "..");
+    const css = ["tokens.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
+    const directory = mkdtempSync(resolve(tmpdir(), "anycode-ctx-levels-"));
+    try {
+      const file = resolve(directory, "fixture.html");
+      // Static flow so every level can be measured in one page; the real
+      // fixed-position anchor is exercised by the narrow-window case below.
+      writeFileSync(file, `<style>${css}.ctx-popover{position:static !important;animation:none !important}</style>
+        <div id="hint">${view({ level: 1 })}</div>
+        <div id="hint-assumed">${view({ level: 1, contextWindowAssumed: true, assumedHint: "Using 1M tokens for this model" })}</div>
+        <div id="dialog">${view({ level: 2 })}</div>
+        <div id="dialog-open">${view({ level: 2, ctxExpanded: true })}</div>
+        <div id="details">${view({ level: 3 })}</div>
+        <div id="details-open">${view({ level: 3, ctxExpanded: true })}</div>
+        <pre id="result"></pre><script>${probe}
+          const result = {};
+          for (const id of ['hint', 'hint-assumed', 'dialog', 'dialog-open', 'details', 'details-open']) result[id] = measure(document.querySelector('#' + id + ' .ctx-popover'));
+          document.querySelector('#result').textContent = JSON.stringify(result);
+        </script>`);
+      const result = measurePage(file, directory) as Record<string, {
+        width: number; pointerEvents: string; role: string | null; headline: string | null; colsDisplay: string | null; dividerWidth: string | null;
+        cols: Array<{ left: number; right: number; display: string }>; rows: number; rowTokens: Array<string | null>; freeRow: string | null;
+        segments: number; toggle: { expanded: string | null; text: string | null } | null; usageToggle: string | null; usageToggleExpanded: string | null;
+        footer: number; usageToggleInCol: number;
+        usageFooter: boolean; usageHeader: boolean; staggerRows: string[];
+        stats: number; steps: number; rightColSteps: number; stepLines: number[]; stepsToggle: number; stepsSummary: string | null;
+        sessionLines: Array<string | null>; overflow: Array<string>;
+      }>;
+
+      // Level 1 — the hover hint: 216px, no pointer events, no dialog chrome.
+      expect(result.hint!.width).toBe(216);
+      expect(result.hint!.pointerEvents).toBe("none");
+      expect(result.hint!.role).toBe("tooltip");
+      expect(result.hint!.toggle).toBeNull();
+      expect(result.hint!.sessionLines).toContain("172.4K / 1.9M tokens");
+      expect(result.hint!.sessionLines).toContain("Cache hit rate 71%");
+      expect(result.hint!.headline).toBe("9%");
+      expect(result.hint!.overflow).toEqual([]);
+
+      // Level 1, assumed window: the percent is marked "≈" and the hint says
+      // in words that the budget is a guess — not just a dotted underline.
+      expect(result["hint-assumed"]!.headline).toBe("≈9%");
+      expect(result["hint-assumed"]!.sessionLines).toContain("≈ Budget assumed — set the window in the connection settings");
+      expect(result["hint-assumed"]!.overflow).toEqual([]);
+
+      // Level 2 — the dialog: 280px, one column, context collapsed behind the header.
+      expect(result.dialog!.width).toBe(280);
+      expect(result.dialog!.role).toBe("dialog");
+      expect(result.dialog!.toggle).toEqual({ expanded: "false", text: "Context window172.4K/1.9M (9%)" });
+      expect(result.dialog!.rows).toBe(0);
+      expect(result.dialog!.colsDisplay).toBe("flex");
+      // One column at level 2: the usage column only exists at level 3.
+      expect(result.dialog!.cols.map((col) => col.display)).toEqual(["contents"]);
+      // The collapsed "Session usage" row lives in the footer, at level 2 only.
+      expect(result.dialog!.usageToggle).toBe("Session usage");
+      expect(result.dialog!.usageToggleExpanded).toBe("false");
+      expect(result.dialog!.footer).toBe(1);
+      expect(result.dialog!.usageToggleInCol).toBe(0);
+      expect(result.dialog!.stepsToggle).toBe(1);
+      // The row the level machine flies into the column's header, and no
+      // stagger lines before the column exists.
+      expect(result.dialog!.usageFooter).toBe(true);
+      expect(result.dialog!.usageHeader).toBe(false);
+      expect(result.dialog!.staggerRows).toEqual([]);
+      expect(result.dialog!.overflow).toEqual([]);
+
+      // Level 2, context expanded by the header: six category rows with their
+      // tokens (raw, for the automation facade), the composition bar, the free row.
+      expect(result["dialog-open"]!.rows).toBe(6);
+      expect(result["dialog-open"]!.rowTokens).toEqual(["113000", "21600", "16700", "7900", "12200", "1000"]);
+      expect(result["dialog-open"]!.segments).toBe(6);
+      expect(result["dialog-open"]!.freeRow).toContain("Free in window");
+      expect(result["dialog-open"]!.freeRow).toContain("1.7M");
+      expect(result["dialog-open"]!.overflow).toEqual([]);
+
+      // Level 3 — "Session usage": 440px, two columns split by a 1px line, the
+      // horizontal divider gone, the turn's steps in the right column. The
+      // toggle is now that column's header and the footer is gone.
+      expect(result.details!.width).toBe(440);
+      expect(result.details!.colsDisplay).toBe("grid");
+      expect(result.details!.dividerWidth).toBe("1px");
+      const [left, right] = result.details!.cols;
+      expect(left!.display).toBe("flex");
+      expect(left!.right).toBeLessThan(right!.left);
+      expect(result.details!.stats).toBe(4);
+      expect(result.details!.steps).toBe(3);
+      expect(result.details!.rightColSteps).toBe(3);
+      expect(result.details!.stepsToggle).toBe(0);
+      // Level 3 states the turn as its own key–value row; the sentence was
+      // replaced by the table + kv form (the mockup's two narrow columns).
+      expect(result.details!.stepsSummary).toBeNull();
+      expect(result.details!.stepLines.every((height) => height < 20)).toBe(true);
+      expect(result.details!.usageToggle).toBe("Session usage");
+      expect(result.details!.usageToggleExpanded).toBe("true");
+      expect(result.details!.usageToggleInCol).toBe(1);
+      expect(result.details!.footer).toBe(0);
+      // The landing spot of the flight, and one stagger index per line in the
+      // order the "Перелёт" reveals them (4 stats, the cache meter, its detail
+      // line, the turn label, then the turn's steps).
+      expect(result.details!.usageFooter).toBe(false);
+      expect(result.details!.usageHeader).toBe(true);
+      expect(result.details!.staggerRows).toEqual(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+      expect(result.details!.overflow).toEqual([]);
+
+      // Level 3 with the context expanded: the categories join the left column.
+      expect(result["details-open"]!.rows).toBe(6);
+      expect(result["details-open"]!.colsDisplay).toBe("grid");
+      expect(result["details-open"]!.overflow).toEqual([]);
+    } finally { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+  }, chromeTestTimeout());
+
+  it.skipIf(!existsSync(chrome))("keeps the assumed-window line and its button apart at both dialog levels", () => {
+    // The review's "Set context window sits flush against the text": the row
+    // used to be one inline flow (text node + button, zero gap). It is a flex
+    // row with tokens now — assert the gap and that the button stays inside.
+    const cssRoot = resolve(import.meta.dirname, "..");
+    const css = ["tokens.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
+    const directory = mkdtempSync(resolve(tmpdir(), "anycode-ctx-assumed-"));
+    try {
+      const file = resolve(directory, "fixture.html");
+      writeFileSync(file, `<style>${css}.ctx-popover{animation:none !important}.ctx-popover[data-wide]{max-width:440px !important}.ctx-popover{width:440px !important}</style><body style="margin:0">
+        ${view({ level: 2, contextWindowAssumed: true, canSetContextWindow: true, assumedHint: "\u2248 Budget assumed — 200K tokens for this model" })}
+        <pre id="result"></pre><script>
+          const pop = document.querySelector('.ctx-popover');
+          const row = pop.querySelector('.ctx-popover-assumed');
+          const btn = row.querySelector('.settings-button');
+          const text = row.firstChild;
+          const range = document.createRange(); range.selectNodeContents(text);
+          const textRect = range.getBoundingClientRect();
+          const btnRect = btn.getBoundingClientRect();
+          const body = pop.querySelector('.ctx-popover-body');
+          document.querySelector('#result').textContent = JSON.stringify({
+            gap: Math.round((btnRect.left - textRect.right) * 10) / 10,
+            sameLine: Math.abs(btnRect.top + btnRect.height / 2 - (textRect.top + textRect.height / 2)) < 6,
+            btnHeight: Math.round(btnRect.height),
+            rowWrap: getComputedStyle(row).flexWrap,
+            btnInside: btnRect.right <= pop.getBoundingClientRect().right,
+            bodyClient: body.clientWidth, bodyScroll: body.scrollWidth,
+          });
+        </script>`);
+      const result = measurePage(file, directory) as { gap: number; sameLine: boolean; btnHeight: number; rowWrap: string; btnInside: boolean; bodyClient: number; bodyScroll: number };
+      expect(result.gap).toBeGreaterThanOrEqual(4);
+      expect(result.sameLine).toBe(true);
+      expect(result.rowWrap).toBe("wrap");
+      expect(result.btnInside).toBe(true);
+      expect(result.bodyScroll).toBeLessThanOrEqual(result.bodyClient);
+      // Compact under the popover's density, not a 32px form control.
+      expect(result.btnHeight).toBeLessThanOrEqual(20);
+    } finally { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+  }, chromeTestTimeout());
+
+  it.skipIf(!existsSync(chrome))("keeps the level-3 body free of horizontal overflow with a real scrollbar, one line per step", () => {
+    // The review's B2: the body reported scrollWidth 424 against clientWidth
+    // 416 in the live window. Cause was the "Session usage" row's padding
+    // bleed (width 100% + 16px, negative margins) inside the scrolling body —
+    // it may only bleed in the footer, which lives in the padded box itself.
+    // Scrollbars are NOT hidden here: the run uses classic (non-overlay)
+    // scrollbars, the closest headless stand-in for the live window.
+    const manySteps = Array.from({ length: 40 }, (_, index) => ({
+      turnId: "turn", step: index + 1, createdAt: index + 1, finishReason: "stop", transportRetries: 0,
+      costUsd: 0.0021, inputTokens: 6_700, cachedInputTokens: 6_400, outputTokens: 120,
+    }));
+    const cssRoot = resolve(import.meta.dirname, "..");
+    const css = ["tokens.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
+    const directory = mkdtempSync(resolve(tmpdir(), "anycode-ctx-scroll-"));
+    try {
+      const file = resolve(directory, "fixture.html");
+      writeFileSync(file, `<style>${css}.ctx-popover{animation:none !important}</style><body style="margin:0">
+        ${view({ level: 3, ctxExpanded: true, anchor: { left: 8, bottom: 8, maxHeight: 320 }, usageAudit: { lastStep: manySteps[manySteps.length - 1]!, totals: { input: 268_000, output: 4_800, total: 272_800, stepsReported: 40, stepsWithCache: 40, costUsd: 0.084 }, totalSteps: 40, list: manySteps } })}
+        <pre id="result"></pre><script>
+          const pop = document.querySelector('.ctx-popover');
+          const body = pop.querySelector('.ctx-popover-body');
+          const steps = [...pop.querySelectorAll('.ctx-popover-step:not(.ctx-popover-step-head)')];
+          const screenshot = () => ({ clientWidth: body.clientWidth, scrollWidth: body.scrollWidth, clientHeight: body.clientHeight, scrollHeight: body.scrollHeight, gutter: body.offsetWidth - body.clientWidth });
+          const before = screenshot();
+          body.scrollTop = body.scrollHeight;
+          const after = screenshot();
+          document.querySelector('#result').textContent = JSON.stringify({
+            before, after,
+            popWidth: pop.getBoundingClientRect().width,
+            stepWidths: steps.map((el) => Math.round(el.getBoundingClientRect().width)),
+            colWidth: (() => { const col = pop.querySelector('.ctx-popover-col-usage'); const style = getComputedStyle(col); return Math.round(col.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)); })(),
+            stepHeights: steps.slice(0, 5).map((el) => Math.round(el.getBoundingClientRect().height)),
+            bodyRight: body.getBoundingClientRect().right,
+            popRight: pop.getBoundingClientRect().right,
+          });
+        </script>`);
+      const result = measurePage(file, directory) as {
+        before: { clientWidth: number; scrollWidth: number; clientHeight: number; scrollHeight: number; gutter: number };
+        after: { clientWidth: number; scrollWidth: number; clientHeight: number; scrollHeight: number; gutter: number };
+        popWidth: number; stepWidths: number[]; colWidth: number; stepHeights: number[]; bodyRight: number; popRight: number;
+      };
+      expect(result.popWidth).toBe(440);
+      // A vertical scrollbar is really there (the long turn overflows the 320px box).
+      expect(result.before.scrollHeight).toBeGreaterThan(result.before.clientHeight);
+      // No horizontal overflow, before or after the scroll, and the box never
+      // grows a second scrollbar: the row fits the body's content width.
+      for (const shot of [result.before, result.after]) {
+        expect(shot.scrollWidth).toBeLessThanOrEqual(shot.clientWidth);
+      }
+      // The gutter is reserved, so content width does not change with scroll.
+      expect(result.after.clientWidth).toBe(result.before.clientWidth);
+      // Each step is as wide as the usage column it lives in — the two columns
+      // inside the 440px box, not the body.
+      expect(result.stepWidths).toEqual(new Array(result.stepWidths.length).fill(result.colWidth));
+      // `# · in / out · cost` stays on one line.
+      expect(result.stepHeights.every((height) => height < 20)).toBe(true);
+      expect(result.bodyRight).toBeLessThanOrEqual(result.popRight);
+    } finally { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+  }, chromeTestTimeout());
+
+  it.skipIf(!existsSync(chrome))("stacks the Session usage columns when the popover is clamped narrower than 400px", () => {
+    const cssRoot = resolve(import.meta.dirname, "..");
+    const css = ["tokens.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
+    const directory = mkdtempSync(resolve(tmpdir(), "anycode-ctx-narrow-"));
+    try {
+      const file = resolve(directory, "fixture.html");
+      // Real fixed anchor, and the clamp a narrow window applies (the CSS
+      // `max-width: calc(100vw - 16px)`; headless Chrome refuses a window
+      // narrower than ~500px, so the clamp is pinned here instead). What
+      // matters below 400px is the container query: the columns stack.
+      writeFileSync(file, `<style>${css}.ctx-popover{animation:none !important}.ctx-popover[data-wide]{max-width:360px !important}</style><body style="margin:0">
+        ${view({ level: 3, anchor: { left: 8, bottom: 8, maxHeight: 700 } })}
+        <div id="open">${view({ level: 3, ctxExpanded: true, anchor: { left: 8, bottom: 8, maxHeight: 700 } })}</div>
+        <pre id="result"></pre><script>${probe}
+          const pop = document.querySelector('.ctx-popover');
+          const measured = measure(pop);
+          const widths = (root, selector) => [...root.querySelectorAll(selector)].map((el) => Math.round(el.getBoundingClientRect().width));
+          const body = pop.querySelector('.ctx-popover-body');
+          const open = document.querySelector('#open .ctx-popover');
+          const openBody = open.querySelector('.ctx-popover-body');
+          document.querySelector('#result').textContent = JSON.stringify({ ...measured, right: pop.getBoundingClientRect().right, pageScrollWidth: document.documentElement.scrollWidth,
+            bodyClient: body.clientWidth, bodyScroll: body.scrollWidth,
+            statWidths: widths(pop, '.ctx-popover-stat'), stepWidths: widths(pop, '.ctx-popover-step'), kvWidths: widths(pop, '.ctx-popover-kv'),
+            openBodyClient: openBody.clientWidth, rowWidths: widths(open, '.ctx-popover-row'), openStatWidths: widths(open, '.ctx-popover-stat') });
+        </script>`);
+      const result = measurePage(file, directory) as { width: number; right: number; colsDisplay: string | null; cols: Array<{ display: string }>; overflow: Array<string>; pageScrollWidth: number; bodyClient: number; bodyScroll: number; openBodyClient: number; rowWidths: number[]; statWidths: number[]; stepWidths: number[]; kvWidths: number[]; openStatWidths: number[] };
+      expect(result.width).toBe(360);
+      expect(result.right).toBeLessThanOrEqual(368);
+      expect(result.colsDisplay).toBe("flex");
+      expect(result.cols.map((col) => col.display)).toEqual(["contents", "contents"]);
+      expect(result.overflow).toEqual([]);
+      expect(result.pageScrollWidth).toBeLessThanOrEqual(1200);
+      // Stacked, every fact spans the body: the wide grid's `align-items:
+      // start` used to survive into the flex column and leave each row at its
+      // max-content width (a 182px category row inside a 324px body).
+      expect(result.bodyScroll).toBeLessThanOrEqual(result.bodyClient);
+      expect(result.stepWidths).toEqual(new Array(result.stepWidths.length).fill(result.bodyClient));
+      expect(result.kvWidths).toEqual(new Array(result.kvWidths.length).fill(result.bodyClient));
+      expect(result.rowWidths).toEqual(new Array(result.rowWidths.length).fill(result.openBodyClient));
+      expect(result.openStatWidths).toEqual(new Array(result.openStatWidths.length).fill((result.openBodyClient - 12) / 2));
     } finally { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
   }, chromeTestTimeout());
 });

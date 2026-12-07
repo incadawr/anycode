@@ -3,9 +3,10 @@
  * REAL Electron dev instance end-to-end over the automation HTTP channel
  * (`main/automation/*`, see `automation/README.md`'s "Ctx-popover probe/driver"
  * section) and exercises the frozen 4-step scenario — a real turn producing a
- * `context_usage` reading, opening the ctx-meter hover popover for real (a
- * genuine DOM click on `.composer-ctx-meter`, not a store poke), asserting its
- * rendered headline/rows/session-tokens shape, then closing it again.
+ * `context_usage` reading, opening the ctx-meter popover for real (a genuine
+ * DOM click on `.composer-ctx-meter`, not a store poke), expanding its collapsed
+ * context section with a click on the header toggle, asserting its rendered
+ * headline/rows/session-tokens shape, then closing it again.
  *
  * Boot/attach/teardown scaffold + process/fs/HTTP helpers lifted verbatim from
  * `model-pill-smoke.mjs` (same P7.H per-run disposable profile discipline;
@@ -338,6 +339,15 @@ async function ctxOpen(ctx, step, tabId, open) {
   return resp.body;
 }
 
+async function ctxContext(ctx, step, tabId, expanded) {
+  const resp = await api(ctx, "POST", `/tabs/${encodeURIComponent(tabId)}/ctx-popover/context`, { expanded });
+  if (resp.status !== 200) {
+    fail(step, `POST /tabs/${tabId}/ctx-popover/context ${JSON.stringify({ expanded })} -> HTTP ${resp.status}: ${JSON.stringify(resp.body)}`);
+  }
+  assert(step, resp.body?.ok === true, `ctx-popover context(${expanded}) rejected: ${JSON.stringify(resp.body)}`);
+  return resp.body;
+}
+
 // ── step 1: bootstrap a temp profile/workspace + launch (or attach to) the dev app, discover the boot tab ──
 
 async function step1LaunchApp(ctx) {
@@ -486,13 +496,21 @@ async function step2RealTurn(ctx) {
 
 async function step3OpenAndAssert(ctx) {
   await ctxOpen(ctx, 3, ctx.tabId, true);
+  // The context section is COLLAPSED by default: the panel opens with the
+  // header as its toggle and no rows rendered. Assert that, then expand it the
+  // way a user does — a real click on the header toggle.
+  const collapsed = await ctxState(ctx, 3, ctx.tabId);
+  assert(3, collapsed.open === true, `expected open:true after ctxPopoverOpen(true): ${JSON.stringify(collapsed)}`);
+  assert(3, collapsed.contextExpanded === false && collapsed.rows.length === 0, `expected the context collapsed with no rows before expanding: ${JSON.stringify(collapsed)}`);
+  await ctxContext(ctx, 3, ctx.tabId, true);
+
   // The on-demand breakdown fetch is a real host round-trip (context_breakdown_request
   // -> host computes -> context_breakdown reply) — poll until the rows land
   // rather than assuming the very next read already has them.
   let state;
   for (let i = 0; i < 30; i += 1) {
     state = await ctxState(ctx, 3, ctx.tabId);
-    if (state.open === true && state.rows.length > 0) {
+    if (state.contextExpanded === true && state.rows.length > 0) {
       break;
     }
     await sleep(200);
@@ -522,7 +540,7 @@ async function step4Close(ctx) {
   await ctxOpen(ctx, 4, ctx.tabId, false);
   const state = await ctxState(ctx, 4, ctx.tabId);
   assert(4, state.open === false, `expected open:false after ctxPopoverOpen(false): ${JSON.stringify(state)}`);
-  assert(4, state.headline === null && state.rows.length === 0 && state.sessionTokens === null, `expected headline/rows/sessionTokens to reset to their closed defaults: ${JSON.stringify(state)}`);
+  assert(4, state.headline === null && state.rows.length === 0 && state.sessionTokens === null && state.contextExpanded === false, `expected headline/rows/sessionTokens/contextExpanded to reset to their closed defaults: ${JSON.stringify(state)}`);
 
   const filePath = await settledScreenshot(ctx, "step-4-popover-closed");
   assert(4, typeof filePath === "string", "screenshot capture failed (see warning above)");

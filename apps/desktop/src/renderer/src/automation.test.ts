@@ -3493,7 +3493,8 @@ describe("automation facade — ctxPopoverState / ctxPopoverOpen (design/slice-P
       open: boolean;
       percentText: string | null;
       headline: string | null;
-      rows: { label: string; percent: number }[];
+      rows: { label: string; percent: number; tokens: number }[];
+      contextExpanded: boolean;
       sessionLineVisible: boolean;
     }> = {},
   ): CtxPopoverDom {
@@ -3504,6 +3505,8 @@ describe("automation facade — ctxPopoverState / ctxPopoverOpen (design/slice-P
       percentText: () => overrides.percentText ?? "42% ctx",
       headline: () => overrides.headline ?? "1.2K/10K (12%)",
       rows: () => overrides.rows ?? [],
+      contextExpanded: () => overrides.contextExpanded ?? false,
+      clickContextToggle: vi.fn<() => void>(),
       sessionLineVisible: () => overrides.sessionLineVisible ?? false,
     };
   }
@@ -3548,6 +3551,7 @@ describe("automation facade — ctxPopoverState / ctxPopoverOpen (design/slice-P
       expect(facade.ctxPopoverState(tabId)).toEqual({
         ok: true,
         open: false,
+        contextExpanded: false,
         headline: null,
         percentText: null,
         rows: [],
@@ -3563,6 +3567,7 @@ describe("automation facade — ctxPopoverState / ctxPopoverOpen (design/slice-P
       expect(facade.ctxPopoverState(tabId)).toEqual({
         ok: true,
         open: false,
+        contextExpanded: false,
         percentText: "7% ctx",
         headline: null,
         rows: [],
@@ -3582,20 +3587,22 @@ describe("automation facade — ctxPopoverState / ctxPopoverOpen (design/slice-P
         percentText: "42% ctx",
         headline: "1.2K/10K (12%)",
         rows: [
-          { label: "Messages", percent: 60 },
-          { label: "System prompt", percent: 40 },
+          { label: "Messages", percent: 60, tokens: 600 },
+          { label: "System prompt", percent: 40, tokens: 400 },
         ],
+        contextExpanded: true,
         sessionLineVisible: true,
       });
       const facade = buildFacade(registry, tabsStore, dom);
       expect(facade.ctxPopoverState(tabId)).toEqual({
         ok: true,
         open: true,
+        contextExpanded: true,
         percentText: "42% ctx",
         headline: "1.2K/10K (12%)",
         rows: [
-          { label: "Messages", percent: 60 },
-          { label: "System prompt", percent: 40 },
+          { label: "Messages", percent: 60, tokens: 600 },
+          { label: "System prompt", percent: 40, tokens: 400 },
         ],
         sessionTokens: { input: 100, output: 50, total: 150, latestCacheRead: 75, latestCacheInput: 100 },
       });
@@ -3669,6 +3676,8 @@ describe("automation facade — ctxPopoverState / ctxPopoverOpen (design/slice-P
         percentText: () => "1% ctx",
         headline: () => null,
         rows: () => [],
+        contextExpanded: () => false,
+        clickContextToggle: vi.fn<() => void>(),
         sessionLineVisible: () => false,
       };
       const facade = buildFacade(registry, tabsStore, dom);
@@ -3692,6 +3701,67 @@ describe("automation facade — ctxPopoverState / ctxPopoverOpen (design/slice-P
       const facade = buildFacade(registry, tabsStore, dom);
       await expect(atDeadline(() => facade.ctxPopoverOpen(tabId, false), 500)).resolves.toEqual({ ok: false, reason: "did_not_close" });
       expect(dom.clickTrigger).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("ctxPopoverContext", () => {
+    it("refuses a tabId that isn't the active tab (tab_not_active), touching no DOM", async () => {
+      const { registry, tabsStore, tabId } = setupReadyTab("tab-a");
+      registry.registerPort("tab-b", "/ws/b", asPort(new FakeMessagePort()));
+      tabsStore.getState().setActiveTab("tab-b");
+      const dom = fakeCtxPopoverDom();
+      const facade = buildFacade(registry, tabsStore, dom);
+      await expect(facade.ctxPopoverContext(tabId, true)).resolves.toEqual({ ok: false, reason: "tab_not_active" });
+      expect(dom.clickContextToggle).not.toHaveBeenCalled();
+    });
+
+    it("refuses with not_present when the ctx meter isn't mounted", async () => {
+      const { registry, tabsStore, tabId } = setupReadyTab();
+      tabsStore.getState().setActiveTab(tabId);
+      const dom = fakeCtxPopoverDom({ mounted: false });
+      const facade = buildFacade(registry, tabsStore, dom);
+      await expect(facade.ctxPopoverContext(tabId, true)).resolves.toEqual({ ok: false, reason: "not_present" });
+      expect(dom.clickContextToggle).not.toHaveBeenCalled();
+    });
+
+    it("no-ops (ok:true, no click) when the section already reports the requested state", async () => {
+      const { registry, tabsStore, tabId } = setupReadyTab();
+      tabsStore.getState().setActiveTab(tabId);
+      const dom = fakeCtxPopoverDom({ mounted: true, open: true, contextExpanded: true });
+      const facade = buildFacade(registry, tabsStore, dom);
+      await expect(facade.ctxPopoverContext(tabId, true)).resolves.toEqual({ ok: true });
+      expect(dom.clickContextToggle).not.toHaveBeenCalled();
+    });
+
+    it("opens the panel first when it is closed, then clicks the header toggle (the toggle only exists in the dialog)", async () => {
+      const { registry, tabsStore, tabId } = setupReadyTab();
+      tabsStore.getState().setActiveTab(tabId);
+      let open = false;
+      let expanded = false;
+      const dom: CtxPopoverDom = {
+        mounted: () => true,
+        open: () => open,
+        clickTrigger: vi.fn(() => { setTimeout(() => { open = true; }, 0); }),
+        percentText: () => "1% ctx",
+        headline: () => null,
+        rows: () => [],
+        contextExpanded: () => expanded,
+        clickContextToggle: vi.fn(() => { setTimeout(() => { expanded = true; }, 0); }),
+        sessionLineVisible: () => false,
+      };
+      const facade = buildFacade(registry, tabsStore, dom);
+      await expect(facade.ctxPopoverContext(tabId, true)).resolves.toEqual({ ok: true });
+      expect(dom.clickTrigger).toHaveBeenCalledTimes(1);
+      expect(dom.clickContextToggle).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses with did_not_expand when the toggle click never expands the section, bounded by the commit-poll deadline", async () => {
+      const { registry, tabsStore, tabId } = setupReadyTab();
+      tabsStore.getState().setActiveTab(tabId);
+      const dom = fakeCtxPopoverDom({ mounted: true, open: true, contextExpanded: false });
+      const facade = buildFacade(registry, tabsStore, dom);
+      await expect(atDeadline(() => facade.ctxPopoverContext(tabId, true), 500)).resolves.toEqual({ ok: false, reason: "did_not_expand" });
+      expect(dom.clickContextToggle).toHaveBeenCalledTimes(1);
     });
   });
 });
@@ -4088,6 +4158,8 @@ describe("automation facade — agentCardState (design/slice-P7.18-cut.md §4 W4
     percentText: () => null,
     headline: () => null,
     rows: () => [],
+    contextExpanded: () => false,
+    clickContextToggle: () => {},
     sessionLineVisible: () => false,
   };
 
@@ -4240,6 +4312,8 @@ describe("automation facade — agentCardExpand (design/slice-P7.18-cut.md §4 W
     percentText: () => null,
     headline: () => null,
     rows: () => [],
+    contextExpanded: () => false,
+    clickContextToggle: () => {},
     sessionLineVisible: () => false,
   };
 
@@ -4391,6 +4465,8 @@ describe("automation facade — Skills pane probe/driver (design/slice-P7.20-cut
     percentText: () => null,
     headline: () => null,
     rows: () => [],
+    contextExpanded: () => false,
+    clickContextToggle: () => {},
     sessionLineVisible: () => false,
   };
   const inertAgentCardDom4: AgentCardDom = { state: () => null, clickToggle: vi.fn(() => false) };
@@ -4873,6 +4949,8 @@ describe("automation facade — MCP pane add-server driver (item 4)", () => {
     percentText: () => null,
     headline: () => null,
     rows: () => [],
+    contextExpanded: () => false,
+    clickContextToggle: () => {},
     sessionLineVisible: () => false,
   };
   const inertAgentCardDom6: AgentCardDom = { state: () => null, clickToggle: vi.fn(() => false) };
@@ -5476,6 +5554,8 @@ describe("automation facade — Subagents pane probe/driver (design/slice-P7.21-
     percentText: () => null,
     headline: () => null,
     rows: () => [],
+    contextExpanded: () => false,
+    clickContextToggle: () => {},
     sessionLineVisible: () => false,
   };
   const inertAgentCardDom5: AgentCardDom = { state: () => null, clickToggle: vi.fn(() => false) };

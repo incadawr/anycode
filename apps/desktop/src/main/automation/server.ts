@@ -90,6 +90,7 @@ import {
   modelPillPick,
   ctxPopoverState,
   ctxPopoverOpen,
+  ctxPopoverContext,
   agentCardState,
   agentCardExpand,
   tryAgainButtonState,
@@ -409,6 +410,10 @@ const modelPillPickBody = z.discriminatedUnion("kind", [
 // pick body above — a plain `{open: boolean}` body, since the driver is a
 // single binary toggle (unlike the model-pill's multi-kind pick union). ──
 const ctxPopoverOpenBody = z.object({ open: z.boolean() }).strict();
+
+// The context section is a second binary on the same panel: it starts
+// collapsed, and the smoke has to expand it before it can read rows.
+const ctxPopoverContextBody = z.object({ expanded: z.boolean() }).strict();
 
 // the workflow-map toggle body rides the same `{open: boolean}`
 // shape as the ctx-popover body above — the map driver is the same kind of
@@ -1644,6 +1649,14 @@ async function route(
     const tabId = decodeURIComponent(parts[1]!);
     const body = parseBody(rawBody, ctxPopoverOpenBody);
     return ctxPopoverOpen(deps, tabId, body.open);
+  }
+  // Ctx-popover context section (expand/collapse): `/tabs/:tabId/ctx-popover/context`
+  // — same shape as the open route above. The context starts collapsed, so a
+  // probe that wants the breakdown rows has to expand it like a user does.
+  if (method === "POST" && parts[0] === "tabs" && parts.length === 4 && parts[2] === "ctx-popover" && parts[3] === "context") {
+    const tabId = decodeURIComponent(parts[1]!);
+    const body = parseBody(rawBody, ctxPopoverContextBody);
+    return ctxPopoverContext(deps, tabId, body.expanded);
   }
   // Slash-command menu drivers (slice-P7.23-cut.md §7 W4): `/tabs/:tabId/slash-menu/type`
   // and `/tabs/:tabId/slash-menu/key` — same `parts.length === 4` shape as the

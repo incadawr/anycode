@@ -486,6 +486,9 @@ state" discipline as the model-pill probe above. `GET .../ctx-popover` refuses
 (headline/percentText null, rows/sessionTokens empty) is a normal reading, not
 an error — the meter hasn't rendered yet (pre-`context_usage`, `Composer`'s
 own `ctxPercent !== null` mount gate), or the popover is simply closed.
+`contextExpanded` reports the context section, which starts COLLAPSED behind the
+panel's header toggle — a freshly opened panel legitimately reads `rows: []` until
+`POST .../ctx-popover/context` expands it.
 `open`/`headline`/`rows` are read straight off the DOM (the popover's open
 state is local component `useState`, not store-observable, and
 headline/rows only exist as rendered strings with no store-side counterpart);
@@ -504,13 +507,15 @@ A no-op when the panel already reports the requested state (no click fired).
 
 | Method / path | Body | Returns |
 |---|---|---|
-| `GET /tabs/:tabId/ctx-popover` | — | `{ok:true, open, headline:string\|null, percentText:string\|null, rows:[{label,percent}], sessionTokens:{input,output,total}\|null}` \| `{ok:false, reason:"tab_not_active"}` |
+| `GET /tabs/:tabId/ctx-popover` | — | `{ok:true, open, contextExpanded:boolean, headline:string\|null, percentText:string\|null, rows:[{label,percent,tokens}], sessionTokens:{input,output,total}\|null}` \| `{ok:false, reason:"tab_not_active"}` |
 | `POST /tabs/:tabId/ctx-popover/open` | `{open:boolean}` | `{ok:true}` \| `{ok:false, reason:"tab_not_active"\|"not_present"\|"did_not_open"\|"did_not_close"}` |
+| `POST /tabs/:tabId/ctx-popover/context` | `{expanded:boolean}` | `{ok:true}` \| `{ok:false, reason:"tab_not_active"\|"unknown_tab"\|"not_present"\|"did_not_open"\|"did_not_expand"\|"did_not_collapse"}` |
 
 ```bash
 curl "${A[@]}" "$B/tabs/$TAB/ctx-popover"
 curl "${A[@]}" "${J[@]}" -X POST $B/tabs/$TAB/ctx-popover/open -d '{"open":true}'
 curl "${A[@]}" "${J[@]}" -X POST $B/tabs/$TAB/ctx-popover/open -d '{"open":false}'
+curl "${A[@]}" "${J[@]}" -X POST $B/tabs/$TAB/ctx-popover/context -d '{"expanded":true}'
 ```
 
 ### Settings probe/driver (slice-P7.16 F11, W4)

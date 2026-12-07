@@ -715,6 +715,8 @@ export interface ModelPillDom {
 export interface CtxPopoverState {
   ok: true;
   open: boolean;
+  /** Whether the panel's context section is expanded (it starts collapsed; the header toggles it). */
+  contextExpanded: boolean;
   headline: string | null;
   percentText: string | null;
   rows: CtxPopoverRow[];
@@ -742,8 +744,12 @@ export interface CtxPopoverDom {
   percentText(): string | null;
   /** The open panel's headline text (`.ctx-popover-headline`), or `null` if absent/closed. */
   headline(): string | null;
-  /** Every rendered category row (`.ctx-popover-row`), parsed from its label/percent text nodes; empty if closed or no rows yet. */
-  rows(): { label: string; percent: number }[];
+  /** Every rendered CATEGORY row (`.ctx-popover-rows > .ctx-popover-row`): label/percent from its text nodes, tokens from the row's `data-tokens` (the formatted text loses precision); empty if closed, collapsed or no rows yet. */
+  rows(): CtxPopoverRow[];
+  /** Whether the panel's context section is expanded (`.ctx-popover-header-toggle[aria-expanded]`); false when closed or collapsed. */
+  contextExpanded(): boolean;
+  /** A real `.click()` on the panel's header toggle — expands/collapses the context section through `CtxPopover`'s own `onToggleContext`. */
+  clickContextToggle(): void;
   /** Whether the panel's usage footnote (`.ctx-popover-session`) is currently rendered — used only as a "loaded" gate; the numeric reading itself comes off the live store (see `CtxPopoverState` above). */
   sessionLineVisible(): boolean;
 }
@@ -3106,6 +3112,7 @@ export interface AutomationFacade {
   // ── ctx-meter popover probe/driver (design/slice-P7.17-cut.md F12 W4) ──
   ctxPopoverState(tabId: string): CtxPopoverState | FacadeErr;
   ctxPopoverOpen(tabId: string, open: boolean): Promise<FacadeResult>;
+  ctxPopoverContext(tabId: string, expanded: boolean): Promise<FacadeResult>;
   // ── Agent card probe (design/slice-P7.18-cut.md §4 W4) — reads DOM facts
   // (expanded / prompt-collapsed / feed-row-count / result-rendered) not
   // already carried by snapshot() (§2), same read-only "no mirrored state"
@@ -3915,13 +3922,20 @@ function realCtxPopoverDom(): CtxPopoverDom {
     },
     percentText: () => trigger()?.textContent?.trim() ?? null,
     headline: () => panel()?.querySelector(".ctx-popover-headline")?.textContent?.trim() ?? null,
+    // Category rows only: the "Free in window" row shares the row class but is
+    // not part of the breakdown, and its percent is a share of the BUDGET.
     rows: () =>
-      Array.from(panel()?.querySelectorAll<HTMLDivElement>(".ctx-popover-row") ?? []).map((row) => {
+      Array.from(panel()?.querySelectorAll<HTMLDivElement>(".ctx-popover-rows > .ctx-popover-row") ?? []).map((row) => {
         const label = row.querySelector(".ctx-popover-row-label")?.textContent?.trim() ?? "";
         const percentText = row.querySelector(".ctx-popover-row-percent")?.textContent?.trim() ?? "";
         const percent = Number.parseFloat(percentText);
-        return { label, percent: Number.isFinite(percent) ? percent : 0 };
+        const tokens = Number.parseInt(row.dataset.tokens ?? "", 10);
+        return { label, percent: Number.isFinite(percent) ? percent : 0, tokens: Number.isFinite(tokens) ? tokens : 0 };
       }),
+    contextExpanded: () => panel()?.querySelector(".ctx-popover-header-toggle")?.getAttribute("aria-expanded") === "true",
+    clickContextToggle: () => {
+      panel()?.querySelector<HTMLButtonElement>(".ctx-popover-header-toggle")?.click();
+    },
     sessionLineVisible: () => (panel()?.querySelector(".ctx-popover-session") ?? null) !== null,
   };
 }
@@ -8794,7 +8808,7 @@ export function createAutomationFacade(
         // A valid reading, not an error (modelPillState precedent): the
         // meter hasn't rendered yet (pre-`context_usage`, Composer's own
         // `ctxPercent !== null` mount gate).
-        return { ok: true, open: false, headline: null, percentText: null, rows: [], sessionTokens: null };
+        return { ok: true, open: false, contextExpanded: false, headline: null, percentText: null, rows: [], sessionTokens: null };
       }
       const open = ctxPopoverDom.open();
       const sessionTokens = store.getState().sessionTokens;
@@ -8803,9 +8817,12 @@ export function createAutomationFacade(
         open,
         percentText: ctxPopoverDom.percentText(),
         // headline/rows/sessionTokens only ever render while the panel is
-        // open (Composer.tsx's own `{open && (...)}` guard) — mirror that
-        // here rather than reporting stale content from a since-closed panel.
+        // open (Composer.tsx's own `{level !== 0 && (...)}` guard) — mirror
+        // that here rather than reporting stale content from a since-closed
+        // panel. `rows` additionally needs the context section expanded: it
+        // starts collapsed, so a fresh panel legitimately reads `[]`.
         headline: open ? ctxPopoverDom.headline() : null,
+        contextExpanded: open && ctxPopoverDom.contextExpanded(),
         rows: open ? ctxPopoverDom.rows() : [],
         sessionTokens: open && ctxPopoverDom.sessionLineVisible() ? sessionTokens : null,
       };
@@ -8835,6 +8852,42 @@ export function createAutomationFacade(
       // the very next synchronous line.
       const committed = await waitUntil(() => ctxPopoverDom.open() === open, CTX_POPOVER_COMMIT_DEADLINE_MS);
       return committed ? { ok: true } : { ok: false, reason: open ? "did_not_open" : "did_not_close" };
+    },
+
+    /**
+     * Expands/collapses the panel's context section (the breakdown rows).
+     * The context starts COLLAPSED, so a probe that wants rows has to ask
+     * for them the way a user does: a real click on the header toggle.
+     * Opens the panel first when it is closed — the toggle only exists in
+     * the dialog, never in the hover hint.
+     */
+    async ctxPopoverContext(tabId: string, expanded: boolean): Promise<FacadeResult> {
+      // Same two structural refusals as ctxPopoverState (design F12 W4).
+      if (tabsStore.getState().activeTabId !== tabId) {
+        return { ok: false, reason: "tab_not_active" };
+      }
+      if (!registry.getStore(tabId)) {
+        return { ok: false, reason: "unknown_tab" };
+      }
+      if (!ctxPopoverDom.mounted()) {
+        return { ok: false, reason: "not_present" };
+      }
+      if (!ctxPopoverDom.open()) {
+        ctxPopoverDom.clickTrigger();
+        const opened = await waitUntil(() => ctxPopoverDom.open(), CTX_POPOVER_COMMIT_DEADLINE_MS);
+        if (!opened) {
+          return { ok: false, reason: "did_not_open" };
+        }
+      }
+      if (ctxPopoverDom.contextExpanded() === expanded) {
+        return { ok: true };
+      }
+      // A real click on the header toggle — not a synthetic store poke, since
+      // the collapsed context is local component useState (`CtxPopover`'s own
+      // `ctxExpanded`), same posture as agentCardExpand's `clickToggle`.
+      ctxPopoverDom.clickContextToggle();
+      const committed = await waitUntil(() => ctxPopoverDom.contextExpanded() === expanded, CTX_POPOVER_COMMIT_DEADLINE_MS);
+      return committed ? { ok: true } : { ok: false, reason: expanded ? "did_not_expand" : "did_not_collapse" };
     },
 
     agentCardState(tabId: string, toolCallId: string): AgentCardState | FacadeErr {

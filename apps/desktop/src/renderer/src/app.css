@@ -5448,13 +5448,17 @@ button.environment-menu-row:hover,
 }
 
 /* Only the body scrolls — the header (title + `<used>/<budget>` headline)
-   stays pinned while a long expanded turn is scrolled. */
+   stays pinned while a long expanded turn is scrolled. `scrollbar-gutter`
+   is always reserved: during the flight the body's height changes and the
+   scrollbar appearing halfway through moved every row (and the landing
+   header) by its width — a visible 6px jump at the ghost's hand-off. */
 .ctx-popover-body {
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
 }
 
@@ -5624,22 +5628,512 @@ button.environment-menu-row:hover,
   outline-offset: 1px;
 }
 
+/* This turn's steps as the mockup's table: `# · in / out · cost`, one line per
+   step. The old wrapped sentence broke a 200px column into two lines. */
 .ctx-popover-steps {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding-left: 6px;
-  border-left: 1px solid var(--border);
 }
 
-/* One step row wraps between its facts, but the money group stays whole:
-   "cost ≈ $0.0021" never splits into "cost ≈" + "$0.0021". */
-.ctx-popover-step-row {
+.ctx-popover-step {
+  display: grid;
+  grid-template-columns: 1.2em minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--sp-2);
+  font-size: var(--fs-2xs);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+/* Nowrap but never clipped: the popover has a hard rule that cost/usage text
+   is not ellipsised (a truncated `≈ $0.0…` reads as a different number). The
+   grid's `minmax(0, 1fr)` column is what keeps a long value from widening the
+   box — measured in the Chrome layout test, not hidden here. */
+.ctx-popover-step > span {
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.ctx-popover-step > span:last-child {
+  color: var(--text-2);
+  text-align: right;
+  overflow: visible;
+}
+
+.ctx-popover-step-head {
+  color: var(--text-3);
+}
+
+/* Level 3's short facts: label left, amount right — the form the mockup uses
+   for the 200px columns, where a full sentence wrapped two or three times. */
+.ctx-popover-kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ctx-popover-kv {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  font-size: var(--fs-2xs);
+  color: var(--text-3);
+  min-width: 0;
+}
+
+.ctx-popover-kv > span {
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.ctx-popover-step-cost {
+.ctx-popover-kv > b {
+  font-weight: var(--w-normal);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+/* Assumed window: the sentence and its "Set context window" button shared one
+   inline flow, so the button sat flush against the text. */
+.ctx-popover-assumed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1) var(--sp-2);
+  font-size: var(--fs-2xs);
+  color: var(--warning);
+}
+
+.ctx-popover-assumed .settings-button {
+  flex: none;
+  padding: 0 var(--sp-2);
+  border: 1px solid color-mix(in srgb, currentColor 40%, transparent);
+  border-radius: var(--r-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: var(--lh-tight);
+  cursor: pointer;
+}
+
+.ctx-popover-assumed .settings-button:hover {
+  background: var(--bg-hover);
+}
+
+/* ── ctx popover levels (hover hint → click dialog → Details) ─────────────
+   One surface, three widths. `CtxPopoverView` adds `.ctx-popover[data-level="1"]`
+   (level 1, 216px, never interactive) and `.ctx-popover[data-wide]` (level 3,
+   440px, two columns); level 2 is the 280px box above. ── */
+
+/* Level 1: a hint, not a dialog. `pointer-events: none` is what lets the
+   cursor leave the trigger — otherwise the hint itself would keep the root
+   hovered and the 250ms close timer would never start. */
+.ctx-popover[data-level="1"] {
+  width: 216px;
+  padding: var(--sp-2) var(--sp-3);
+  gap: var(--sp-1);
+  pointer-events: none;
+}
+
+/* Level 3: the same box, wider. The viewport clamp keeps it on screen in a
+   narrow window; the container query below stacks the columns there. */
+.ctx-popover[data-wide] {
+  width: 440px;
+  max-width: calc(100vw - 16px);
+  box-shadow: var(--shadow-popup);
+  container-type: inline-size;
+}
+
+/* The header row IS the context toggle, bled into the popover's padding so
+   the hit area matches the title's visual weight. */
+.ctx-popover-header-toggle {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: calc(var(--sp-1) * -1) calc(var(--sp-2) * -1);
+  padding: var(--sp-1) var(--sp-2);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ctx-popover-header-toggle:hover {
+  background: var(--bg-hover);
+}
+
+.ctx-popover-header-toggle:focus-visible,
+.ctx-popover-usage-toggle:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.ctx-popover-header-toggle .ctx-popover-headline {
+  margin-left: auto;
+}
+
+.ctx-popover-chevron {
+  align-self: center;
+  flex-shrink: 0;
+  width: 0;
+  height: 0;
+  border-left: 4px solid currentColor;
+  border-top: 3.5px solid transparent;
+  border-bottom: 3.5px solid transparent;
+  color: var(--text-2);
+  transition: transform var(--dur-1) var(--ease-out);
+}
+
+.ctx-popover-header-toggle[aria-expanded="true"] .ctx-popover-chevron,
+.ctx-popover-usage-toggle[aria-expanded="true"] .ctx-popover-chevron {
+  transform: rotate(90deg);
+}
+
+/* Context section (expanded): rows carry their tokens, the segmented bar
+   shows the composition, and the free share of the window closes the list. */
+.ctx-popover-context {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.ctx-popover-row-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.ctx-popover-row-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-xs);
+  background: var(--text-1);
+}
+
+.ctx-popover-row-tokens {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* With a tokens column the row's free space belongs before the percent, not
+   spread between all three children. */
+.ctx-popover-row-percent {
+  margin-left: auto;
+}
+
+.ctx-popover-row-free,
+.ctx-popover-row-free .ctx-popover-row-label,
+.ctx-popover-row-free .ctx-popover-row-tokens,
+.ctx-popover-row-free .ctx-popover-row-percent {
+  color: var(--text-3);
+}
+
+.ctx-popover-bar-segments {
+  display: flex;
+  gap: 1px;
+}
+
+.ctx-popover-bar-segment {
+  height: 100%;
+  min-width: 1px;
+  background: var(--text-1);
+}
+
+/* Columns: stacked by default (the wrappers dissolve), two columns at level 3. */
+.ctx-popover-cols {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.ctx-popover-col {
+  display: contents;
+}
+
+.ctx-popover[data-wide] .ctx-popover-cols {
+  display: grid;
+  position: relative;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: var(--sp-4);
+  align-items: start;
+}
+
+.ctx-popover[data-wide] .ctx-popover-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.ctx-popover[data-wide] .ctx-popover-cols::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(50% - 0.5px);
+  width: 1px;
+  background: var(--border);
+}
+
+/* Two columns replace the horizontal divider: the vertical line separates them. */
+.ctx-popover[data-wide] .ctx-popover-divider {
+  display: none;
+}
+
+/* A window narrower than the wide popover stacks the columns instead of
+   squeezing them to ~190px each. `align-items` must be reset too: the wide
+   rule aligns the grid's items to `start`, and carrying that into the flex
+   column left every row at its max-content width (a 182px category row and a
+   254px counter inside a 324px body). */
+@container (max-width: 400px) {
+  .ctx-popover[data-wide] .ctx-popover-cols {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    align-items: stretch;
+  }
+
+  .ctx-popover[data-wide] .ctx-popover-col {
+    display: contents;
+  }
+
+  .ctx-popover[data-wide] .ctx-popover-cols::before {
+    display: none;
+  }
+
+  .ctx-popover[data-wide] .ctx-popover-divider {
+    display: block;
+  }
+}
+
+/* During the "Перелёт" the box crosses the 400px line, so the container query
+   above would re-lay the content out mid-animation. While the flight runs the
+   columns keep the wide layout they are heading to (and coming from). */
+.ctx-popover[data-wide][data-flight-cols="two"] .ctx-popover-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: var(--sp-4);
+  align-items: start;
+}
+
+.ctx-popover[data-wide][data-flight-cols="two"] .ctx-popover-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.ctx-popover[data-wide][data-flight-cols="two"] .ctx-popover-cols::before {
+  display: block;
+}
+
+.ctx-popover[data-wide][data-flight-cols="two"] .ctx-popover-divider {
+  display: none;
+}
+
+/* Level-3 usage column: ledger cells, cache-hit meter, this turn's steps. */
+.ctx-popover-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.ctx-popover-label {
+  font-size: var(--fs-2xs);
+  letter-spacing: var(--track-label);
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.ctx-popover-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2) var(--sp-3);
+}
+
+.ctx-popover-stat {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ctx-popover-stat b {
+  font-size: var(--fs-xs);
+  font-weight: var(--w-medium);
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Stat labels wrap instead of ellipsising: the same guard that keeps cost
+   lines unclipped applies here — "With cache" must never become "With …". */
+.ctx-popover-stat span {
+  font-size: var(--fs-2xs);
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
+.ctx-popover-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ctx-popover-meter-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  font-size: var(--fs-2xs);
+  color: var(--text-3);
+}
+
+.ctx-popover-meter-head b {
+  font-weight: var(--w-normal);
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Level 3 shows the turn line as plain text — the steps live in their own column. */
+.ctx-popover-steps-summary {
+  font-size: var(--fs-2xs);
+  color: var(--text-2);
+}
+
+/* Footer: the collapsed "Session usage" row — level 2 only. */
+.ctx-popover-footer {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-shrink: 0;
+}
+
+/* The footer row reaches into the popover's padding for its hit area (its
+   parent is the padded box itself, so this stays inside the border). */
+.ctx-popover-footer .ctx-popover-usage-toggle {
+  width: calc(100% + 2 * var(--sp-2));
+  margin: 0 calc(var(--sp-2) * -1);
+}
+
+/* The "Session usage" toggle: the collapsed row at the bottom of the dialog
+   (level 2) and the header of the usage column (level 3). It always names
+   what it opens — there is no "Details"/"Less" pair. Only the footer bleeds
+   into the popover's padding; the column header sits INSIDE the scrolling
+   body, where the same bleed widened the box past its content and put a
+   horizontal scrollbar on the body. */
+.ctx-popover-usage-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  margin: 0;
+  padding: 2px var(--sp-2);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ctx-popover-usage-toggle:hover {
+  background: var(--bg-hover);
+}
+
+.ctx-popover-usage-toggle .ctx-popover-chevron {
+  margin-left: auto;
+}
+
+/* ── "Перелёт": how "Session usage" opens (level 2 → 3) ──────────────────
+   The row from the footer flies into the column's header as a ghost in
+   120 ms while the box itself travels from the dialog's box to the wide one
+   (the FLIP is run inline by `CtxPopover`), then the column's lines fade in
+   one after another. The ghost only gives way to the real header once the
+   box has settled (`CTX_POPOVER_FLIGHT_SWAP_MS` > the height travel) —
+   earlier, the header sits a few pixels away from where the ghost landed and
+   the hand-off reads as a click. */
+@keyframes ctx-popover-row-in {
+  from { opacity: 0; transform: translateY(3px); }
+}
+
+/* The box is narrower than its settled contents while it grows, so the body
+   overflows on purpose for ~0.3 s. Clip instead of scrolling there: a
+   scrollbar flashing on the travelling box is chrome the settled popover
+   never shows. `scrollbar-gutter: stable` stays inherited, so the rows keep
+   their width across the flight. */
+.ctx-popover[data-flight] .ctx-popover-body {
+  overflow: hidden;
+}
+
+.ctx-popover[data-flight="expand"] .ctx-popover-col-usage [data-row] {
+  animation: ctx-popover-row-in 170ms var(--ease-out) both;
+  animation-delay: calc(130ms + var(--i, 0) * 24ms);
+}
+
+/* The row in flight: a fixed-position copy of the "Session usage" row, kept
+   out of the popover's own class namespace on purpose — it is not a content
+   row of the box (no cost line may ever clip), it is a decoration whose size
+   IS the row it copies and which disappears the moment it lands. */
+.ctx-flight-ghost {
+  position: fixed;
+  z-index: 40;
+  display: none;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 2px var(--sp-2);
+  border-radius: var(--r-sm);
+  /* Opaque, and the token of the surface it flies over (the popover):
+     with the translucent hover tint the note under the collapsing row
+     ("Tokens in … · standard-rate estimates") read through the ghost. */
+  background: var(--bg-overlay);
+  color: var(--text-2);
+  pointer-events: none;
+  overflow: hidden;
+  white-space: nowrap;
+  transition: left 120ms var(--ease-out), top 120ms var(--ease-out), width 120ms var(--ease-out),
+              height 120ms var(--ease-out);
+}
+
+.ctx-flight-ghost[data-run="1"] {
+  display: flex;
+}
+
+.ctx-flight-ghost .ctx-popover-chevron {
+  margin-left: auto;
+  transition: transform 120ms var(--ease-out);
+}
+
+.ctx-flight-ghost[data-dir="down"] .ctx-popover-chevron {
+  transform: rotate(90deg);
+}
+
+/* The assumed-window line of the hover hint: the percent carries a leading
+   "≈", and this line says in words what the ≈ means. */
+.ctx-popover-hint-assumed {
+  color: var(--warning);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ctx-popover,
+  .ctx-flight-ghost {
+    animation: none;
+    transition: none;
+  }
+
+  .ctx-popover .ctx-popover-col-usage [data-row] {
+    animation: none;
+  }
 }
 
 /* R7 ctx ring (slice-R7-cut §4.1): track = hairline, fill = currentColor so

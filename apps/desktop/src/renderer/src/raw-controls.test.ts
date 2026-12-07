@@ -20,7 +20,10 @@ const BASELINE: Record<string, number> = {
   "components/CodexRolloutImportDialog.tsx": 6,
   "components/CommandPalette.tsx": 2,
   "components/CompactionCard.tsx": 2,
-  "components/Composer.tsx": 18,
+  // 3 more than at the kit landing: the ctx popover's "Session usage" footer
+  // and header toggles and its "This turn" steps toggle (row-style controls
+  // the kit has no matching primitive for).
+  "components/Composer.tsx": 21,
   "components/ConfirmDialog.tsx": 3,
   "components/ConnectionDrawer.tsx": 34,
   "components/ConnectionTile.tsx": 9,

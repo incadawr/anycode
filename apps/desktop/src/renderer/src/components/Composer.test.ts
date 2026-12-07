@@ -14,6 +14,20 @@ import {
   composerHintText,
   contextMeterPercent,
   ctxPopoverAnchorFromRect,
+  ctxCacheHitDetail,
+  ctxCacheHitPercent,
+  ctxFreeWindow,
+  ctxHintUsageLine,
+  ctxPopoverWidth,
+  CTX_POPOVER_HINT_WIDTH,
+  CTX_POPOVER_WIDE_WIDTH,
+  CTX_POPOVER_FLIGHT_RESIZE_MS,
+  CTX_POPOVER_FLIGHT_ROW_MS,
+  CTX_POPOVER_FLIGHT_SWAP_MS,
+  CTX_POPOVER_STAGGER_ROW_MS,
+  CTX_POPOVER_STAGGER_START_MS,
+  CTX_POPOVER_STAGGER_STEP_MS,
+  ctxPopoverFlightPlacement,
   ctxPopoverBodyState,
   ctxPopoverHeadline,
   ctxMeterLabel,
@@ -227,18 +241,83 @@ describe("ctxPopoverRows (slice P7.17 · F12 W3)", () => {
 
   it("computes each category's percent share of the total, in owner-reference order", () => {
     expect(ctxPopoverRows(breakdown())).toEqual([
-      { label: "Messages", percent: 90 },
-      { label: "System tools", percent: 6 },
-      { label: "MCP tools", percent: 0.8 },
-      { label: "Skills", percent: 0.6 },
-      { label: "System prompt", percent: 2 },
-      { label: "Meta context", percent: 0.6 },
+      { label: "Messages", tokens: 900, percent: 90 },
+      { label: "System tools", tokens: 60, percent: 6 },
+      { label: "MCP tools", tokens: 8, percent: 0.8 },
+      { label: "Skills", tokens: 6, percent: 0.6 },
+      { label: "System prompt", tokens: 20, percent: 2 },
+      { label: "Meta context", tokens: 6, percent: 0.6 },
     ]);
   });
 
   it("hides zero-token categories (e.g. a workspace with no skills/MCP tools)", () => {
     const rows = ctxPopoverRows(breakdown({ mcpToolsTokens: 0, skillsTokens: 0, totalEstimatedTokens: 986 }));
     expect(rows.map((r) => r.label)).toEqual(["Messages", "System tools", "System prompt", "Meta context"]);
+  });
+});
+
+describe("ctxPopoverWidth (level widths for the right-edge clamp)", () => {
+  it("maps each level to its own width, the closed level included", () => {
+    expect(ctxPopoverWidth(0)).toBe(280);
+    expect(ctxPopoverWidth(1)).toBe(CTX_POPOVER_HINT_WIDTH);
+    expect(ctxPopoverWidth(2)).toBe(280);
+    expect(ctxPopoverWidth(3)).toBe(CTX_POPOVER_WIDE_WIDTH);
+  });
+});
+
+describe("ctxPopoverFlight (level 2 → 3, «Перелёт»)", () => {
+  it("swaps the ghost for the real header only after the box has settled and after the row has landed", () => {
+    // Building it is the bug this guards: swapping earlier leaves the real
+    // header a few pixels away from where the ghost came down, and the end of
+    // the flight reads as a click.
+    expect(CTX_POPOVER_FLIGHT_SWAP_MS).toBeGreaterThan(CTX_POPOVER_FLIGHT_RESIZE_MS);
+    expect(CTX_POPOVER_FLIGHT_SWAP_MS).toBeGreaterThan(CTX_POPOVER_FLIGHT_ROW_MS);
+    expect(CTX_POPOVER_STAGGER_START_MS).toBeGreaterThan(CTX_POPOVER_FLIGHT_ROW_MS);
+  });
+
+  it("reveals the column's lines one after another, 24 ms apart and 170 ms each", () => {
+    expect(CTX_POPOVER_STAGGER_STEP_MS).toBe(24);
+    expect(CTX_POPOVER_STAGGER_ROW_MS).toBe(170);
+    expect(CTX_POPOVER_STAGGER_START_MS).toBe(130);
+  });
+
+  it("places the ghost on the measured rect, in fixed px (fractional rects kept)", () => {
+    expect(ctxPopoverFlightPlacement({ left: 10.5, top: 90, width: 240, height: 18 })).toEqual({ left: "10.5px", top: "90px", width: "240px", height: "18px" });
+  });
+});
+
+describe("ctxHintUsageLine / ctxCacheHitPercent / ctxCacheHitDetail (hover hint, level 1)", () => {
+  it("usage line is null before the first reading, otherwise '<used> / <budget> tokens'", () => {
+    expect(ctxHintUsageLine(null)).toBeNull();
+    expect(ctxHintUsageLine(usage(198_300, 1_000_000))).toBe("198.3K / 1M tokens");
+  });
+
+  it("cache hit rate is null whenever the provider reported no cache measurement — never a fabricated 0%", () => {
+    expect(ctxCacheHitPercent(null)).toBeNull();
+    expect(ctxCacheHitPercent({ input: 10, output: 2, total: 12 })).toBeNull();
+    expect(ctxCacheHitPercent({ input: 10, output: 2, total: 12, latestCacheRead: 0, latestCacheInput: 0 })).toBeNull();
+  });
+
+  it("rounds the latest finish's read/input ratio to a whole percent and words it in tokens", () => {
+    expect(ctxCacheHitPercent({ input: 100, output: 50, total: 150, latestCacheRead: 75, latestCacheInput: 100 })).toBe(75);
+    expect(ctxCacheHitPercent({ input: 100, output: 50, total: 150, latestCacheRead: 0, latestCacheInput: 100 })).toBe(0);
+    expect(ctxCacheHitDetail({ input: 100, output: 50, total: 150, latestCacheRead: 31_200, latestCacheInput: 44_000 })).toBe("31.2K of 44K input read from cache");
+    expect(ctxCacheHitDetail(null)).toBeNull();
+  });
+});
+
+describe("ctxFreeWindow (context section's closing row)", () => {
+  it("reports the free tokens and their share of the BUDGET", () => {
+    const free = ctxFreeWindow(usage(172_400, 1_900_000));
+    expect(free?.tokens).toBe(1_727_600);
+    expect(free?.percent).toBeCloseTo(90.93, 2);
+  });
+
+  it("is null without a reading, without a budget, or when the window is already full/over", () => {
+    expect(ctxFreeWindow(null)).toBeNull();
+    expect(ctxFreeWindow(usage(100, 0))).toBeNull();
+    expect(ctxFreeWindow(usage(1_000_000, 1_000_000))).toBeNull();
+    expect(ctxFreeWindow(usage(1_200_000, 1_000_000))).toBeNull();
   });
 });
 
@@ -312,6 +391,13 @@ describe("ctxPopoverAnchorFromRect (P7.17 W3-FIX P2-b — resize re-clamp fix)",
     const narrow = ctxPopoverAnchorFromRect(rect, 400, 800);
     expect(narrow.left).toBe(112);
     expect(narrow.left).toBeLessThan(wide.left);
+  });
+
+  it("clamps against the level's own width: the wide level needs more room on the left than the hint", () => {
+    const rect = { right: 800, top: 700 };
+    expect(ctxPopoverAnchorFromRect(rect, 1200, 800, CTX_POPOVER_WIDE_WIDTH).left).toBe(360);
+    expect(ctxPopoverAnchorFromRect(rect, 500, 800, CTX_POPOVER_WIDE_WIDTH).left).toBe(52);
+    expect(ctxPopoverAnchorFromRect(rect, 500, 800, CTX_POPOVER_HINT_WIDTH).left).toBe(276);
   });
 });
 
@@ -538,6 +624,11 @@ describe("formatUsageCostLedger (one session total, one footnote)", () => {
       qualifier: null,
       subagentSuffix: null,
       footnote: "Tokens in 142.8K · out 536 · cache saved ≈ $0.0378 · estimated rates",
+      // The same total, split for level 3's key–value row (label left, amount right).
+      totalLabel: "Spent in this session",
+      totalAmount: "≈ $0.0053",
+      subagentShare: null,
+      subagentNote: null,
     });
   });
 
@@ -559,14 +650,16 @@ describe("formatUsageCostLedger (one session total, one footnote)", () => {
   });
 
   it("shows an honest unknown instead of inventing a price", () => {
-    expect(formatUsageCostLedger(null, null)).toEqual({
+    expect(formatUsageCostLedger(null, null)).toMatchObject({
       total: "Spent in this session: price unknown",
+      totalAmount: "price unknown",
       qualifier: null,
       subagentSuffix: null,
+      subagentShare: null,
       footnote: null,
     });
     // Tokens known, nothing priced: the tokens still render, no estimate claim.
-    expect(formatUsageCostLedger(null, { input: 1_000, output: 20, total: 1_020 })).toEqual({
+    expect(formatUsageCostLedger(null, { input: 1_000, output: 20, total: 1_020 })).toMatchObject({
       total: "Spent in this session: price unknown",
       qualifier: null,
       subagentSuffix: null,
@@ -632,8 +725,12 @@ describe("formatUsageCostLedger (one session total, one footnote)", () => {
 
   it("keeps one fact per field so the render never joins them into a clipping line", () => {
     const ledger = formatUsageCostLedger({ ...base, costUsd: 0.2, subagentCostUsd: 0.1, subagentCount: 1 }, null);
-    // Exactly the fields the render maps onto separate rows.
-    expect(Object.keys(ledger).sort()).toEqual(["footnote", "qualifier", "subagentSuffix", "total"]);
+    // Exactly the fields the render maps onto separate rows; the split
+    // label/amount pair is level 3's key–value form of the same total, added
+    // with the two-column layout.
+    expect(Object.keys(ledger).sort()).toEqual([
+      "footnote", "qualifier", "subagentNote", "subagentShare", "subagentSuffix", "total", "totalAmount", "totalLabel",
+    ]);
   });
 });
 

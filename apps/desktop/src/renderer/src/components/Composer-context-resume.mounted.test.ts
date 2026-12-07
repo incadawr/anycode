@@ -28,6 +28,11 @@ describe("restored context popover", () => {
       expect(trigger?.textContent).toContain("25%");
       await act(async () => trigger!.click());
       expect(container.textContent?.toLowerCase()).toContain(expected.toLowerCase());
+      // The dialog opens with its context section collapsed; the categories (and
+      // with them the pending skeleton) only appear once the header is toggled.
+      const contextToggle = container.querySelector<HTMLButtonElement>(".ctx-popover-header-toggle");
+      expect(contextToggle).not.toBeNull();
+      await act(async () => contextToggle!.click());
       expect(container.querySelector('[aria-label="Loading context breakdown"]')).not.toBeNull();
       expect(send).toHaveBeenCalledWith("tab", { type: "context_breakdown_request" });
     } finally { await act(async () => root.unmount()); container.remove(); send.mockRestore(); }
@@ -98,6 +103,7 @@ it("shows restored latest-turn steps and speed after a new host checkpoint", asy
     expect(container.textContent).toContain("This turn: 1 step");
     expect(container.textContent).toContain("Generation speed: session 50 t/s · this turn 50 t/s");
     await act(async () => container.querySelector<HTMLButtonElement>('.ctx-popover-steps-toggle')!.click());
-    expect(container.querySelector('[aria-label="This turn\'s steps"]')?.textContent).toContain("out 100");
+    // The table's cells: a count the provider never reported reads "—".
+    expect(container.querySelector('[aria-label="This turn\'s steps"]')?.textContent).toContain("— / 100");
   } finally { await act(async () => root.unmount()); container.remove(); vi.restoreAllMocks(); }
 });

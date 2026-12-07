@@ -109,17 +109,20 @@ describe("the session spend line never clips", () => {
 });
 
 describe("a step row keeps its money group in one piece", () => {
-  it("wraps 'cost ≈ <amount>' in one nowrap span and the stylesheet keeps it nowrap", () => {
+  it("prints a step as one table row — # · in / out · cost — with the cost whole", () => {
     const steps = [step({ costUsd: 0.0021, inputTokens: 6_700, cachedInputTokens: 6_400, outputTokens: 120 })];
     const markup = renderToStaticMarkup(
       createElement(UsageCostBlock, { ledger: formatUsageCostLedger({ ...base, costUsd: 0.0021 }, null), turnSummary: formatTurnStepSummary(steps), turnSteps: steps, expanded: true, onToggle: () => {} }),
     );
-    expect(markup).toContain('<span class="ctx-popover-step-cost">cost ≈ $0.0021</span>');
-    // Readable as one row of text once the markup is stripped.
-    expect(textOf(markup)).toContain("step 1 · in 6.7K · cached 6.4K · out 120 · cost ≈ $0.0021");
-    const bodies = ruleBodies(popoverCss(), ".ctx-popover-step-cost");
-    expect(bodies).toHaveLength(1);
-    expect(bodies[0]).toMatch(/white-space:\s*nowrap/);
+    // The mockup's three cells, one line per step.
+    expect(markup).toContain("<span>1</span><span>6.7K / 120</span><span>≈ $0.0021</span>");
+    // The full sentence (with the cache count the table has no cell for) stays
+    // reachable as the row's title.
+    expect(markup).toContain('title="step 1 · in 6.7K · cached 6.4K · out 120 · cost ≈ $0.0021"');
+    // The cells never wrap — one line per step — and are not clipped either
+    // (the popover forbids ellipsised cost text; width is bounded by the grid).
+    expect(popoverCss()).toMatch(/\.ctx-popover-step > span \{\s+white-space: nowrap;/);
+    expect(popoverCss()).not.toMatch(/\.ctx-popover-step > span \{[^}]*text-overflow/);
   });
 });
 

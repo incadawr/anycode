@@ -25,7 +25,7 @@ import { resolveProfileRoles, rolesPatch } from "../../../shared/role-profiles.j
  * composer.
  */
 import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ClipboardEvent, DragEvent, FocusEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { ClipboardEvent, CSSProperties, DragEvent, FocusEvent, KeyboardEvent as ReactKeyboardEvent, Ref } from "react";
 import type { CodexRateLimitsWire, ImageAttachment, ImageMediaType, PermissionMode } from "@anycode/core";
 import { TabContext, useTabSend, useTabStore, useTabStoreApi } from "../tab-context.js";
 import { tabRegistry } from "../tab-registry.js";
@@ -467,6 +467,48 @@ export function ctxPopoverHeadline(usage: ContextUsage | null, percent: number |
   return `${formatCtxTokenCount(usage.estimatedTokens)}/${formatCtxTokenCount(usage.budgetTokens)} (${percent}%)`;
 }
 
+/**
+ * The hover hint's usage line ("172.4K / 1.9M tokens"). The hint is the
+ * no-request level: everything it shows is already in the store. `null`
+ * before the first `context_usage` reading.
+ */
+export function ctxHintUsageLine(usage: ContextUsage | null): string | null {
+  return usage === null ? null : `${formatCtxTokenCount(usage.estimatedTokens)} / ${formatCtxTokenCount(usage.budgetTokens)} tokens`;
+}
+
+/**
+ * Prompt-cache hit rate of the latest provider finish, as a whole percent.
+ * `null` whenever the provider reported no cache measurement — never a
+ * fabricated 0% (same rule as `formatTurnStepSummary`'s cache part).
+ */
+export function ctxCacheHitPercent(tokens: SessionTokens | null): number | null {
+  const read = tokens?.latestCacheRead;
+  const input = tokens?.latestCacheInput;
+  if (read === undefined || input === undefined || input <= 0) {
+    return null;
+  }
+  return Math.min(100, Math.max(0, Math.round((read / input) * 100)));
+}
+
+/** The same measurement in words ("31.2K of 44.0K input read from cache"), or null when not reported. */
+export function ctxCacheHitDetail(tokens: SessionTokens | null): string | null {
+  const read = tokens?.latestCacheRead;
+  const input = tokens?.latestCacheInput;
+  if (read === undefined || input === undefined || input <= 0) {
+    return null;
+  }
+  return `${formatCtxTokenCount(read)} of ${formatCtxTokenCount(input)} input read from cache`;
+}
+
+/** What is still free in the context window: tokens and share of the BUDGET; null without a reading or when the window is already over budget. */
+export function ctxFreeWindow(usage: ContextUsage | null): { tokens: number; percent: number } | null {
+  if (usage === null || usage.budgetTokens <= 0 || usage.estimatedTokens >= usage.budgetTokens) {
+    return null;
+  }
+  const tokens = usage.budgetTokens - usage.estimatedTokens;
+  return { tokens, percent: (tokens / usage.budgetTokens) * 100 };
+}
+
 /** shown when the active model's context window is the assumed 128K fallback. */
 export const CTX_WINDOW_ASSUMED_HINT = "Context window unknown \u2014 assumed 128K total.";
 
@@ -480,9 +522,10 @@ export function ctxMeterLabel(roundedPercent: number, assumed: boolean): string 
   return `${assumed ? "\u2248" : ""}${roundedPercent}% ctx`;
 }
 
-/** One rendered category row: label + its share of `totalEstimatedTokens`, as a raw (unrounded) percent. */
+/** One rendered category row: label, its own tokens and its share of `totalEstimatedTokens`, as a raw (unrounded) percent. */
 export interface CtxPopoverRow {
   label: string;
+  tokens: number;
   percent: number;
 }
 
@@ -513,6 +556,7 @@ export function ctxPopoverRows(breakdown: WireContextBreakdown | null): CtxPopov
   }
   return CTX_BREAKDOWN_CATEGORIES.filter(({ key }) => breakdown[key] > 0).map(({ key, label }) => ({
     label,
+    tokens: breakdown[key],
     percent: (breakdown[key] / breakdown.totalEstimatedTokens) * 100,
   }));
 }
@@ -609,6 +653,12 @@ export interface UsageCostLedger {
   subagentSuffix: string | null;
   /** Quiet tokens/savings/provider footnote; null when nothing was reported. */
   footnote: string | null;
+  /** The total split for level 3's key–value rows: label and amount. */
+  totalLabel: string;
+  totalAmount: string;
+  /** Level 3's subagent row: the share alone, and its caution (if any). */
+  subagentShare: string | null;
+  subagentNote: string | null;
 }
 
 export function formatUsageCostLedger(
@@ -626,14 +676,17 @@ export function formatUsageCostLedger(
   const subSubscription = (totals?.subagentSubscription ?? 0) > 0;
 
   let total: string;
+  let totalAmount: string;
   const qualifiers: string[] = [];
   if (!ownPriced && !subPriced) {
-    total = `Spent in this session: ${subscription || subSubscription ? "by subscription" : "price unknown"}`;
+    totalAmount = subscription || subSubscription ? "by subscription" : "price unknown";
+    total = `Spent in this session: ${totalAmount}`;
     if (partial && (subscription || subSubscription)) {
       qualifiers.push("some steps price unknown");
     }
   } else {
-    total = `Spent in this session: ${partial ? "≥" : "≈"} ${money(pricedTotal)}`;
+    totalAmount = `${partial ? "≥" : "≈"} ${money(pricedTotal)}`;
+    total = `Spent in this session: ${totalAmount}`;
     if (partial) {
       qualifiers.push("some steps price unknown");
     }
@@ -644,13 +697,15 @@ export function formatUsageCostLedger(
 
   const subagentCount = totals?.subagentCount ?? 0;
   let subagentSuffix: string | null = null;
+  let subagentShare: string | null = null;
+  let subagentNote: string | null = null;
   if (totals !== null && subagentCount > 0) {
     const share = subPriced
       ? `${(totals.subagentUnpriced ?? 0) > 0 ? "≥" : "≈"} ${money(totals.subagentCostUsd ?? 0)}`
       : subSubscription ? "by subscription" : "price unknown";
-    subagentSuffix =
-      `incl. subagents ${share}` +
-      (totals.subagentIncludedInReportedCost ? " · native Claude costs may already be included" : "");
+    subagentShare = share;
+    subagentNote = totals.subagentIncludedInReportedCost ? "native Claude costs may already be included" : null;
+    subagentSuffix = `incl. subagents ${share}` + (subagentNote !== null ? ` · ${subagentNote}` : "");
   }
 
   const inputTokens = tokens?.input ?? totals?.input;
@@ -689,7 +744,7 @@ export function formatUsageCostLedger(
   if (bases.some((id) => id !== "claude-cli-reported" && !id.startsWith("connection:") && !id.includes("-openai-") && !id.includes("-peak-") && !id.endsWith("+off-peak") && !id.startsWith("claude-haiku-5-5-anthropic-"))) parts.push("standard-rate estimates");
   if (showsEstimate && bases.length === 0) parts.push("estimated rates");
 
-  return { total, qualifier: qualifiers.length > 0 ? qualifiers.join(" · ") : null, subagentSuffix, footnote: parts.length > 0 ? parts.join(" · ") : null };
+  return { total, qualifier: qualifiers.length > 0 ? qualifiers.join(" · ") : null, subagentSuffix, footnote: parts.length > 0 ? parts.join(" · ") : null, totalLabel: "Spent in this session", totalAmount, subagentShare, subagentNote };
 }
 
 /**
@@ -750,6 +805,22 @@ function formatCompactMoney(value: number): string {
  * of vanishing.
  */
 export function formatTurnStepSummary(steps: readonly WireUsageAuditStep[]): string | null {
+  const parts = formatTurnStepParts(steps);
+  return parts === null
+    ? null
+    : [`This turn: ${parts.steps} step${parts.steps === 1 ? "" : "s"}`, parts.cost, parts.cache].filter((part) => part !== null).join(" · ");
+}
+
+/** The same facts as `formatTurnStepSummary`, kept apart for the level-3 key–value rows. */
+export interface TurnStepSummaryParts {
+  steps: number;
+  /** `"≈ $0.004"` / `"≥ $0.004 · plus subscription"` / `"price unknown"`. */
+  cost: string;
+  /** `"cache 99%"`, the provider-not-reported caveat, or null. */
+  cache: string | null;
+}
+
+export function formatTurnStepParts(steps: readonly WireUsageAuditStep[]): TurnStepSummaryParts | null {
   if (steps.length === 0) {
     return null;
   }
@@ -782,9 +853,7 @@ export function formatTurnStepSummary(steps: readonly WireUsageAuditStep[]): str
           withCache.reduce((total, step) => total + (step.inputTokens ?? 0), 0)) *
           100,
       )}%`;
-  return [`This turn: ${steps.length} step${steps.length === 1 ? "" : "s"}`, costPart, cachePart]
-    .filter((part) => part !== null)
-    .join(" · ");
+  return { steps: steps.length, cost: costPart, cache: cachePart };
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -896,6 +965,55 @@ export function buildQuotaPopoverView(quota: CodexRateLimitsWire | null, now: nu
 /** Nominal popover width (px) for the right-edge-anchored viewport clamp — mirrors ModelPill's `MODEL_PILL_POPOVER_WIDTH` (matches `.ctx-popover`'s CSS `width`). */
 const CTX_POPOVER_WIDTH = 280;
 
+/** Hover-hint width (level 1) — three lines, and it must stay a hint. */
+export const CTX_POPOVER_HINT_WIDTH = 216;
+
+/** Details width (level 3) — two columns; the CSS clamps it to the viewport. */
+export const CTX_POPOVER_WIDE_WIDTH = 440;
+
+/**
+ * The popover's levels: 0 closed, 1 the hover hint (non-interactive, no host
+ * requests), 2 the click dialog, 3 the same dialog widened by "Session usage".
+ */
+export type CtxPopoverLevel = 0 | 1 | 2 | 3;
+
+/** Width (px) of the popover at a level — the right-edge clamp needs it per level. */
+export function ctxPopoverWidth(level: CtxPopoverLevel): number {
+  return level === 1 ? CTX_POPOVER_HINT_WIDTH : level === 3 ? CTX_POPOVER_WIDE_WIDTH : CTX_POPOVER_WIDTH;
+}
+
+/**
+ * The "Перелёт" of level 2 → 3: the "Session usage" row leaves the footer and
+ * lands as the right column's header in 120 ms, while the box itself travels
+ * from the dialog's box to the wide one, and then the column's lines fade in
+ * one after another. The landing spot becomes the real header only once the
+ * box has settled — swapping it earlier reads as a click at the end.
+ */
+export const CTX_POPOVER_FLIGHT_ROW_MS = 120;
+/** The size travel: the box's width and height move from the old box to the new one. */
+export const CTX_POPOVER_FLIGHT_RESIZE_MS = 260;
+/** When the ghost gives way to the real header — after the box has settled (`> FLIGHT_RESIZE_MS`). */
+export const CTX_POPOVER_FLIGHT_SWAP_MS = 290;
+/** The column's lines: the first waits for the row to land, then 24 ms apart, 170 ms each. */
+export const CTX_POPOVER_STAGGER_START_MS = 130;
+export const CTX_POPOVER_STAGGER_STEP_MS = 24;
+export const CTX_POPOVER_STAGGER_ROW_MS = 170;
+/** How many lines the stagger budgets for (the delay curve must cover the column). */
+const CTX_POPOVER_STAGGER_LINES = 20;
+
+/** The ghost's fixed placement for a measured rect. Exported for unit testing. */
+export function ctxPopoverFlightPlacement(
+  rect: { left: number; top: number; width: number; height: number },
+): { left: string; top: string; width: string; height: string } {
+  return { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` };
+}
+
+/** `prefers-reduced-motion` — the flight and the stagger are decoration, so both are skipped when asked. */
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
 /** Gap (px) between the trigger's top edge and the bottom-anchored popover. */
 const CTX_POPOVER_GAP = 8;
 
@@ -931,10 +1049,11 @@ export function ctxPopoverAnchorFromRect(
   rect: { right: number; top: number },
   viewportWidth: number,
   viewportHeight: number,
+  width: number = CTX_POPOVER_WIDTH,
 ): { left: number; bottom: number; maxHeight: number } {
   const roomAbove = rect.top - CTX_POPOVER_GAP - CTX_POPOVER_VIEWPORT_MARGIN;
   return {
-    left: clampMenuLeft(rect.right - CTX_POPOVER_WIDTH, CTX_POPOVER_WIDTH, viewportWidth),
+    left: clampMenuLeft(rect.right - width, width, viewportWidth),
     bottom: viewportHeight - rect.top + CTX_POPOVER_GAP,
     maxHeight: Math.max(Math.floor(roomAbove), 0),
   };
@@ -947,35 +1066,82 @@ export function ctxPopoverAnchorFromRect(
  * the total row wraps, and the qualifiers are separate lines rather than a
  * " · "-joined tail that overflowed the 280 px popover.
  */
-export function UsageCostBlock({ ledger, turnSummary, turnSteps, generationTokensPerSecond, expanded, onToggle }: {
+/**
+ * This turn's per-step rows. At level 2 they hang under the turn toggle
+ * (which owns `expanded`); at level 3 they are their own column block.
+ */
+/**
+ * One step as the level-3 table's cells (`# · in / out · cost`, as in the
+ * mockup): a single line per step instead of a wrapped sentence. Only the
+ * counts the step actually reported appear — a missing side reads "—", never
+ * a fabricated 0.
+ */
+export function formatUsageAuditStepCells(step: WireUsageAuditStep): { index: string; tokens: string; cost: string } {
+  const token = (value: number | undefined) => (value === undefined ? "—" : formatCtxTokenCount(value));
+  return {
+    index: step.finishReason === "result" ? "Σ" : String(step.step),
+    tokens: `${token(step.inputTokens)} / ${token(step.outputTokens)}`,
+    cost: formatStepCost(step),
+  };
+}
+
+export function UsageStepsList({ steps, rowStart }: { steps: readonly WireUsageAuditStep[]; /** Index of the list's first line in the level-3 stagger; omitted where there is no stagger (level 2). */ rowStart?: number }) {
+  const rowProps = (index: number) => (rowStart === undefined ? {} : { "data-row": "", style: { "--i": rowStart + index } as CSSProperties });
+  return <div className="ctx-popover-steps" role="group" aria-label="This turn's steps">
+    {/* The table's header names the three columns; it is decoration for screen
+        readers of the rows (each row carries the full sentence as a title). */}
+    <div className="ctx-popover-step ctx-popover-step-head" aria-hidden="true">
+      <span>#</span><span>in / out</span><span>cost</span>
+    </div>
+    {steps.map((step, index) => {
+      const cells = formatUsageAuditStepCells(step);
+      return <div className="ctx-popover-step" key={`${step.turnId}:${step.step}`}
+        title={formatUsageAuditStepRow(step)} {...rowProps(index)}>
+        <span>{cells.index}</span><span>{cells.tokens}</span><span>{cells.cost}</span>
+      </div>;
+    })}
+  </div>;
+}
+
+export function UsageCostBlock({ ledger, turnSummary, turnSteps, generationTokensPerSecond, expanded, onToggle, stepsMode = "toggle" }: {
   generationTokensPerSecond?: number;
   ledger: UsageCostLedger;
   turnSummary: string | null;
   turnSteps: readonly WireUsageAuditStep[];
   expanded: boolean;
   onToggle: () => void;
+  /** "toggle": the turn line is the step-list toggle (level 2). "summary": plain line — level 3 shows the steps in its own column. */
+  stepsMode?: "toggle" | "summary";
 }) {
   const total = [ledger.total, ledger.qualifier, ledger.subagentSuffix].filter((part): part is string => part !== null).join(" · ");
   const timed = turnSteps.filter((step) => step.outputTokens !== undefined && Number.isFinite(step.outputTokens) && step.outputTokens >= 0 && step.generationDurationMs !== undefined && Number.isFinite(step.generationDurationMs) && step.generationDurationMs > 0);
   const turnRate = timed.length ? 1000 * timed.reduce((sum, step) => sum + step.outputTokens!, 0) / timed.reduce((sum, step) => sum + step.generationDurationMs!, 0) : undefined;
   const rate = (value: number | undefined) => value === undefined || !Number.isFinite(value) ? "—" : `${Number(value.toFixed(1))} t/s`;
+  const turnParts = stepsMode === "summary" ? formatTurnStepParts(turnSteps) : null;
+  // Level 3 is two columns of short facts (the mockup's key–value rows): the
+  // sentences that read fine in the 280px dialog break into two or three
+  // ragged lines in a 200px column. The same fields, label left / amount right.
+  const kv = (label: string, value: string, title?: string) =>
+    <div className="ctx-popover-kv" title={title}><span>{label}</span><b>{value}</b></div>;
   return <div className="ctx-popover-cost-block">
-    <div className="ctx-popover-total ctx-popover-cost-line" tabIndex={0} title={total}>{ledger.total}</div>
-    {ledger.qualifier !== null && <div className="ctx-popover-total-qualifier" title={ledger.qualifier}>{ledger.qualifier}</div>}
-    {ledger.subagentSuffix !== null && <div className="ctx-popover-total-sub" title={ledger.subagentSuffix}>{ledger.subagentSuffix}</div>}
-    {turnSummary !== null && <>
-      <button type="button" className="ctx-popover-steps-toggle ctx-popover-cost-line" aria-expanded={expanded} title={turnSummary} onClick={onToggle}>{turnSummary}</button>
-      {expanded && <div className="ctx-popover-steps" role="group" aria-label="This turn's steps">
-        {turnSteps.map((step) => {
-          const parts = formatUsageAuditStepParts(step);
-          const last = parts.length - 1;
-          return <div className="ctx-popover-session ctx-popover-step-row" key={`${step.turnId}:${step.step}`}>
-            {parts.slice(0, last).map((part, index) => <span key={index}>{part} · </span>)}
-            <span className="ctx-popover-step-cost">{parts[last]}</span>
-          </div>;
-        })}
-      </div>}
+    {stepsMode === "summary" ? <div className="ctx-popover-kv-list">
+      {kv(ledger.totalLabel, ledger.totalAmount, total)}
+      {ledger.subagentShare !== null && kv("Incl. subagents", ledger.subagentShare, ledger.subagentSuffix ?? undefined)}
+      {turnParts !== null && kv(`This turn · ${turnParts.steps} step${turnParts.steps === 1 ? "" : "s"}`, turnParts.cost)}
+    </div> : <>
+      <div className="ctx-popover-total ctx-popover-cost-line" tabIndex={0} title={total}>{ledger.total}</div>
+      {ledger.qualifier !== null && <div className="ctx-popover-total-qualifier" title={ledger.qualifier}>{ledger.qualifier}</div>}
+      {ledger.subagentSuffix !== null && <div className="ctx-popover-total-sub" title={ledger.subagentSuffix}>{ledger.subagentSuffix}</div>}
     </>}
+    {stepsMode === "summary" && (ledger.qualifier !== null || ledger.subagentNote !== null) && (
+      <div className="ctx-popover-session">{[ledger.qualifier, ledger.subagentNote].filter((part): part is string => part !== null).join(" · ")}</div>
+    )}
+    {turnSummary !== null && (stepsMode === "summary"
+      ? null
+      : <>
+        <button type="button" className="ctx-popover-steps-toggle ctx-popover-cost-line" aria-expanded={expanded} title={turnSummary} onClick={onToggle}>{turnSummary}</button>
+        {expanded && <UsageStepsList steps={turnSteps} />}
+      </>)}
     {(generationTokensPerSecond !== undefined || turnRate !== undefined) && <div className="ctx-popover-session" title="Measured from the first provider event through completion">Generation speed: session {rate(generationTokensPerSecond)} · this turn {rate(turnRate)}</div>}
     {ledger.footnote !== null && <div className="ctx-popover-session ctx-popover-footnote" tabIndex={0} title={ledger.footnote}>{ledger.footnote}</div>}
   </div>;
@@ -994,6 +1160,303 @@ export function showCustomPricingHint(target: { connection: ProviderConnection }
   return Boolean(target?.connection.providerId.startsWith("custom:") && ((totals?.unpricedSteps ?? 0) > 0 || (totals?.subagentUnpriced ?? 0) > 0));
 }
 
+/** The durable audit slice (see DesktopState.usageAudit). */
+export interface CtxUsageAuditSlice {
+  lastStep: WireUsageAuditStep | null;
+  totals: WireUsageAuditTotals | null;
+  totalSteps: number;
+  list: WireUsageAuditStep[] | null;
+}
+
+/** Monochrome rank shading for the composition bar and its row dots (rank 1 = full strength). */
+const CTX_SEGMENT_OPACITY: readonly number[] = [1, 0.78, 0.6, 0.46, 0.34, 0.22];
+
+export interface CtxPopoverProps {
+  level: CtxPopoverLevel;
+  /** The popover's own element — the level machine measures it for the FLIP. Not needed to render markup. */
+  popoverRef?: Ref<HTMLDivElement>;
+  /** Fixed-position anchor from `ctxPopoverAnchorFromRect`; null before the first measurement. */
+  anchor: { left: number; bottom: number; maxHeight: number } | null;
+  tint: string;
+  percent: number | null;
+  contextUsage: ContextUsage | null;
+  contextBreakdown: WireContextBreakdown | null;
+  sessionTokens: SessionTokens | null;
+  usageAudit: CtxUsageAuditSlice;
+  latestTurnId: string | null;
+  quota: CodexRateLimitsWire | null;
+  now: number;
+  goConnection: ProviderConnection | undefined;
+  supportsContextBreakdown: boolean;
+  timedOut: boolean;
+  contextWindowAssumed: boolean;
+  assumedHint: string;
+  canSetContextWindow: boolean;
+  onSetContextWindow: () => void;
+  codexAccountLine: string | null;
+  customPricingHint: boolean;
+  /** The context section starts collapsed; the header toggles it. */
+  ctxExpanded: boolean;
+  onToggleContext: () => void;
+  /**
+   * The "Session usage" toggle: it widens the same dialog to level 3, where
+   * session usage becomes the right column. The button always names what it
+   * opens — there is no "Details"/"Less" pair.
+   */
+  onToggleDetails: () => void;
+  stepsExpanded: boolean;
+  onToggleSteps: () => void;
+}
+
+/**
+ * The popover's markup, pure: data in, markup out, no hooks and no store — so
+ * the three levels can be rendered (and laid out) without the composer.
+ * `CtxPopoverRoot` below owns the level machine, the timers and the host requests.
+ */
+export function CtxPopover({
+  level,
+  popoverRef,
+  anchor,
+  tint,
+  percent,
+  contextUsage,
+  contextBreakdown,
+  sessionTokens,
+  usageAudit,
+  latestTurnId,
+  quota,
+  now,
+  goConnection,
+  supportsContextBreakdown,
+  timedOut,
+  contextWindowAssumed,
+  assumedHint,
+  canSetContextWindow,
+  onSetContextWindow,
+  codexAccountLine,
+  customPricingHint,
+  ctxExpanded,
+  onToggleContext,
+  onToggleDetails,
+  stepsExpanded,
+  onToggleSteps,
+}: CtxPopoverProps) {
+  const roundedPercent = percent === null ? null : Math.round(percent);
+  const headline = ctxPopoverHeadline(contextUsage, roundedPercent);
+  const hintUsage = ctxHintUsageLine(contextUsage);
+  const rows = ctxPopoverRows(contextBreakdown);
+  // Level 1 never asks the host, so it never "loads" — the skeleton belongs to the dialog.
+  const loading = ctxPopoverLoading(level >= 2, contextBreakdown);
+  const bodyState = ctxPopoverBodyState(supportsContextBreakdown, loading, timedOut);
+  // The usage/cost block: ONE session total (subagents included), the current
+  // turn, one quiet footnote. Three lines at most, so the number the owner
+  // came for is the number that stands out.
+  const ledger = formatUsageCostLedger(usageAudit.totals, sessionTokens);
+  // Current-turn steps only (never a mix of turns): the summary line and the
+  // expandable list are both built from this one array.
+  const turnSteps = currentTurnSteps(usageAudit.list, latestTurnId);
+  const turnStepSummary = formatTurnStepSummary(turnSteps);
+  const quotaView = buildQuotaPopoverView(quota, now);
+  const fillPercent = percent === null ? 0 : Math.min(100, Math.max(0, percent));
+  const cacheHit = ctxCacheHitPercent(sessionTokens);
+  const cacheHitDetail = ctxCacheHitDetail(sessionTokens);
+  const free = ctxFreeWindow(contextUsage);
+  const totals = usageAudit.totals;
+  // A second column only exists when there is something to put in it — an
+  // empty column next to a divider is worse than one column. The footer row
+  // that opens it follows the same rule: no data, no dead toggle.
+  const hasUsage = totals !== null || turnSteps.length > 0;
+  const usageColumn = level === 3 && hasUsage;
+  const wide = usageColumn;
+  const tokenStat = (value: number | undefined) => (value === undefined ? "—" : formatCtxTokenCount(value));
+
+  const composition = bodyState === "rows" && rows.length > 0 && contextBreakdown !== null ? (
+    <>
+      <div className="ctx-popover-session">Composition of {formatCtxTokenCount(contextBreakdown.totalEstimatedTokens)}</div>
+      <div className="ctx-popover-bar ctx-popover-bar-segments" aria-hidden="true">
+        {rows.map((row, index) => (
+          <span key={row.label} className="ctx-popover-bar-segment" style={{ width: `${row.percent}%`, opacity: CTX_SEGMENT_OPACITY[index] ?? 0.22 }} />
+        ))}
+      </div>
+      {free !== null && (
+        <div className="ctx-popover-row ctx-popover-row-free">
+          <span className="ctx-popover-row-label">Free in window</span>
+          <span className="ctx-popover-row-tokens">{formatCtxTokenCount(free.tokens)}</span>
+          <span className="ctx-popover-row-percent">{free.percent.toFixed(1)}%</span>
+        </div>
+      )}
+    </>
+  ) : null;
+
+  const contextBody = (
+    <div className="ctx-popover-context">
+      {bodyState === "skeleton" && (
+        <div className="ctx-popover-skeleton" aria-label="Loading context breakdown">
+          <div className="ctx-popover-skeleton-row" />
+          <div className="ctx-popover-skeleton-row" />
+          <div className="ctx-popover-skeleton-row" />
+        </div>
+      )}
+      {bodyState === "empty" && (
+        <div className="ctx-popover-empty">Breakdown unavailable</div>
+      )}
+      {bodyState === "unsupported" && (
+        <div className="ctx-popover-empty">Breakdown is not available for this engine</div>
+      )}
+      {bodyState === "rows" && (
+        <div className="ctx-popover-rows">
+          {rows.map((row, index) => (
+            <div className="ctx-popover-row" key={row.label} data-tokens={row.tokens}>
+              <span className="ctx-popover-row-label">
+                <i className="ctx-popover-row-dot" style={{ opacity: CTX_SEGMENT_OPACITY[index] ?? 0.22 }} aria-hidden="true" />
+                {row.label}
+              </span>
+              <span className="ctx-popover-row-tokens">{formatCtxTokenCount(row.tokens)}</span>
+              <span className="ctx-popover-row-percent">{row.percent.toFixed(1)}%</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {composition}
+    </div>
+  );
+
+  return (
+    <div
+      ref={popoverRef}
+      className={`ctx-popover${tint}`}
+      data-level={level}
+      data-wide={wide ? "" : undefined}
+      role={level === 1 ? "tooltip" : "dialog"}
+      onMouseDown={(event) => {
+        const target = event.target as Element;
+        if (!target.closest("button, a, input, select, textarea, [tabindex], [contenteditable=true]")) {
+          event.preventDefault();
+        }
+      }}
+      aria-label={level === 1 ? "Context window usage" : "Context window breakdown"}
+      style={anchor ? { left: anchor.left, bottom: anchor.bottom, maxHeight: anchor.maxHeight } : undefined}
+    >
+      {level === 1 ? (
+        <>
+          <div className="ctx-popover-header">
+            <span className="ctx-popover-title">Context window</span>
+            {roundedPercent !== null && <span className="ctx-popover-headline">{contextWindowAssumed ? "\u2248" : ""}{roundedPercent}%</span>}
+          </div>
+          {percent !== null && <div className="ctx-popover-bar">
+            <div className="ctx-popover-bar-fill" style={{ width: `${fillPercent}%` }} />
+          </div>}
+          {hintUsage !== null && <div className="ctx-popover-session">{hintUsage}</div>}
+          {/* The assumed window is a fact, not a decoration: the hint says so in
+              words instead of leaving a dotted underline under the percent. */}
+          {contextWindowAssumed && <div className="ctx-popover-session ctx-popover-hint-assumed">{"\u2248"} Budget assumed — set the window in the connection settings</div>}
+          {cacheHit !== null && <div className="ctx-popover-session">Cache hit rate {cacheHit}%</div>}
+        </>
+      ) : (
+        <>
+          {/* The context section is COLLAPSED by default: the header is its
+              toggle, and the categories only appear once the user asks. */}
+          <div className="ctx-popover-header">
+            <button type="button" className="ctx-popover-header-toggle" aria-expanded={ctxExpanded} onClick={onToggleContext}>
+              <span className="ctx-popover-title">Context window</span>
+              {headline !== null && <span className="ctx-popover-headline">{headline}</span>}
+              <span className="ctx-popover-chevron" aria-hidden="true" />
+            </button>
+          </div>
+          {/* The only scrolling part: the header (title + `<used>/<budget>`
+              headline) and the footer (Details) stay pinned while a long
+              expanded turn is scrolled. `maxHeight` on the popover (from the
+              anchor) bounds the whole box to the room above the trigger.
+              `tabIndex` gives the scroll region keyboard access on top of the
+              browser's scroll-into-view for the focusable rows inside. */}
+          <div className="ctx-popover-body" tabIndex={0}>
+            {contextWindowAssumed && <div className="ctx-popover-assumed">
+              {assumedHint}
+              {canSetContextWindow && <button type="button" className="settings-button" onClick={onSetContextWindow}>Set context window</button>}
+            </div>}
+            {percent !== null && <div className="ctx-popover-bar">
+              <div className="ctx-popover-bar-fill" style={{ width: `${fillPercent}%` }} />
+            </div>}
+            {/* One DOM for every level: stacked, the column wrappers dissolve
+                (`display: contents`); at level 3 they become two columns —
+                context/cost/quota on the left, usage ledger/steps on the right. */}
+            <div className="ctx-popover-cols">
+              <div className="ctx-popover-col">
+                {ctxExpanded && contextBody}
+                <div className="ctx-popover-divider" />
+                <UsageCostBlock ledger={ledger} turnSummary={turnStepSummary} turnSteps={turnSteps} generationTokensPerSecond={usageAudit.totals?.generationTokensPerSecond} expanded={stepsExpanded} onToggle={onToggleSteps} stepsMode={level === 3 ? "summary" : "toggle"} />
+                {customPricingHint && <div className="ctx-popover-footnote">Set prices in the connection settings</div>}
+                {usageAudit.list === null && usageAudit.totalSteps > 0 && (
+                  <div className="ctx-popover-session">Step history: {usageAudit.totalSteps} records — reopen to load</div>
+                )}
+                <OpenCodeGoQuota connection={goConnection} now={now} />
+                {quotaView !== null && (
+                  <>
+                    {quotaView.primaryLine !== null && <div className="ctx-popover-session">{quotaView.primaryLine}</div>}
+                    {quotaView.secondaryLine !== null && <div className="ctx-popover-session">{quotaView.secondaryLine}</div>}
+                    {quotaView.governingLine && <div className="ctx-popover-session">{quotaView.governingLine}</div>}
+                    {quotaView.creditsLine !== null && <div className="ctx-popover-session">{quotaView.creditsLine}</div>}
+                  </>
+                )}
+                {/* the quota above belongs to THIS account — name it,
+                    so a session's spend is never a mystery again. */}
+                {codexAccountLine !== null && (
+                  <div className="ctx-popover-session ctx-popover-codex-account">{codexAccountLine}</div>
+                )}
+              </div>
+              {usageColumn && (
+                <div className="ctx-popover-col ctx-popover-col-usage">
+                  {totals !== null && (
+                    <div className="ctx-popover-block">
+                      {/* The column's header is the collapse control: the toggle sits
+                          where its content is, not in a far-away footer. It is also
+                          where the footer row lands during the level-2 → 3 flight,
+                          so the level machine finds it by `data-ctx-usage`. */}
+                      <button type="button" className="ctx-popover-usage-toggle" data-ctx-usage="header" aria-expanded onClick={onToggleDetails}>
+                        <span className="ctx-popover-label">Session usage</span>
+                        <span className="ctx-popover-chevron" aria-hidden="true" />
+                      </button>
+                      <div className="ctx-popover-stats">
+                        <div className="ctx-popover-stat" data-row="" style={{ "--i": 0 } as CSSProperties}><b>{tokenStat(sessionTokens?.input ?? totals.input)}</b><span>Input</span></div>
+                        <div className="ctx-popover-stat" data-row="" style={{ "--i": 1 } as CSSProperties}><b>{tokenStat(sessionTokens?.output ?? totals.output)}</b><span>Output</span></div>
+                        <div className="ctx-popover-stat" data-row="" style={{ "--i": 2 } as CSSProperties}><b>{totals.stepsReported}</b><span>Steps</span></div>
+                        <div className="ctx-popover-stat" data-row="" style={{ "--i": 3 } as CSSProperties}><b>{totals.stepsWithCache}</b><span>With cache</span></div>
+                      </div>
+                      {cacheHit !== null && (
+                        <div className="ctx-popover-meter" data-row="" style={{ "--i": 4 } as CSSProperties}>
+                          <div className="ctx-popover-meter-head"><span>Cache hit rate</span><b>{cacheHit}%</b></div>
+                          <div className="ctx-popover-bar"><div className="ctx-popover-bar-fill" style={{ width: `${cacheHit}%` }} /></div>
+                          {cacheHitDetail !== null && <div className="ctx-popover-session" data-row="" style={{ "--i": 5 } as CSSProperties}>Latest step · {cacheHitDetail}</div>}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {turnSteps.length > 0 && (
+                    <div className="ctx-popover-block">
+                      <div className="ctx-popover-label" data-row="" style={{ "--i": 6 } as CSSProperties}>This turn · {turnSteps.length} step{turnSteps.length === 1 ? "" : "s"}</div>
+                      <UsageStepsList steps={turnSteps} rowStart={7} />
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+          {/* Level 2 only: the collapsed "Session usage" row. At level 3 the same
+              toggle is the usage column's header, so the footer is gone. */}
+          {level === 2 && hasUsage && (
+            <div className="ctx-popover-footer">
+              <button type="button" className="ctx-popover-usage-toggle" data-ctx-usage="footer" aria-expanded={false} onClick={onToggleDetails}>
+                <span className="ctx-popover-label">Session usage</span>
+                <span className="ctx-popover-chevron" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 /**
  * Hover/focus/click-triggered popover anchored to the ctx meter. Positioning
  * mirrors ModelPill.tsx's popover (position:fixed, anchor computed from
@@ -1002,8 +1465,13 @@ export function showCustomPricingHint(target: { connection: ProviderConnection }
  * like it clips ModelPill's, so a plain `bottom:100%` would be invisible
  * here too. Anchored to the trigger's RIGHT edge (not left, like ModelPill)
  * since the ctx meter sits at the far right of the footer.
+ *
+ * Three levels on ONE surface: 1 = the hover hint (percent, used/budget,
+ * cache hit rate — non-interactive, no host requests), 2 = the click dialog
+ * with the context collapsed behind its header, 3 = the same dialog widened
+ * by "Session usage" into two columns.
  */
-function CtxPopover({
+function CtxPopoverRoot({
   contextUsage,
   contextBreakdown,
   sessionTokens,
@@ -1020,12 +1488,7 @@ function CtxPopover({
   contextBreakdown: WireContextBreakdown | null;
   sessionTokens: SessionTokens | null;
   /** the durable audit slice (see DesktopState.usageAudit). */
-  usageAudit: {
-    lastStep: WireUsageAuditStep | null;
-    totals: WireUsageAuditTotals | null;
-    totalSteps: number;
-    list: WireUsageAuditStep[] | null;
-  };
+  usageAudit: CtxUsageAuditSlice;
   turnStatus: TurnState["status"];
   quota: CodexRateLimitsWire | null;
   percent: number | null;
@@ -1048,17 +1511,19 @@ function CtxPopover({
   useOverlayFlag(settingsTarget !== null);
   const shortcutTarget = contextWindowSettingsTarget(snapshot?.settings.provider.connections ?? [], model, modelSettingsConnectionId, pinnedConnection?.connectionId);
   const assumedHint = ctxWindowAssumedHint(contextUsage);
-  const [open, setOpen] = useState(false);
+  const [level, setLevel] = useState<CtxPopoverLevel>(0);
+  /** The context section starts collapsed and returns to collapsed on every close. */
+  const [ctxExpanded, setCtxExpanded] = useState(false);
   const [quotaNow, setQuotaNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!open) return;
+    if (level < 2) return;
     const update = () => setQuotaNow(Date.now());
     update();
     const timer = window.setInterval(update, 60_000);
     const visible = () => { if (document.visibilityState === "visible") update(); };
     document.addEventListener("visibilitychange", visible);
     return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", visible); };
-  }, [open]);
+  }, [level]);
   const runtimeEngine = useTabStore((state) => state.engine);
   const goConnection = (runtimeEngine === null || runtimeEngine.id === "core") ? snapshot?.settings.provider.connections.find(item => item.id === pinnedConnection?.connectionId) : undefined;
   const [anchor, setAnchor] = useState<{ left: number; bottom: number; maxHeight: number } | null>(null);
@@ -1067,16 +1532,26 @@ function CtxPopover({
   const [stepsExpanded, setStepsExpanded] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const ghostRef = useRef<HTMLDivElement>(null);
+  /** The flight in progress: its timers and the real header it keeps hidden. */
+  const flightRef = useRef<{ timers: number[]; target: HTMLElement | null } | null>(null);
+  /** Measured before the level changes, played out on the committed DOM. */
+  const pendingFlightRef = useRef<{ from: DOMRect; left: number; width: number; height: number; expanding: boolean } | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  /** A pointer press focuses the trigger too (Chromium) — the click handler owns that transition. */
+  const pointerDownRef = useRef(false);
   const previousTurnStatus = useRef(turnStatus);
+  /** Only the dialog (level 2+) talks to the host; the hover hint never does. */
+  const interactive = level >= 2;
 
   useEffect(() => {
-    if (shouldRefreshUsageAudit(open, previousTurnStatus.current, turnStatus)) {
+    if (shouldRefreshUsageAudit(interactive, previousTurnStatus.current, turnStatus)) {
       sendToHost({ type: "usage_audit_request" });
     }
     previousTurnStatus.current = turnStatus;
-  }, [open, turnStatus, sendToHost]);
+  }, [interactive, turnStatus, sendToHost]);
 
   function clearHoverTimer(): void {
     if (hoverTimerRef.current !== null) {
@@ -1092,15 +1567,56 @@ function CtxPopover({
     }
   }
 
+  /** Drops an in-flight level 2 ↔ 3 transition: no timer may outlive the box. */
+  function endFlight(): void {
+    const flight = flightRef.current;
+    pendingFlightRef.current = null;
+    if (flight === null) {
+      return;
+    }
+    for (const timer of flight.timers) {
+      window.clearTimeout(timer);
+    }
+    if (flight.target !== null) {
+      flight.target.style.visibility = "";
+    }
+    // The timers that would land the ghost are gone with the flight, so the
+    // ghost must be grounded here: otherwise a close mid-flight (Escape) left
+    // "SESSION USAGE" hanging over the dialog with nothing left to remove it.
+    const ghost = ghostRef.current;
+    if (ghost !== null) {
+      ghost.dataset.run = "0";
+      ghost.dataset.dir = "down";
+      ghost.removeAttribute("style");
+    }
+    const popover = popoverRef.current;
+    if (popover !== null) {
+      popover.style.transition = "";
+      popover.style.width = "";
+      popover.style.height = "";
+      // `left` is deliberately left alone: it is the anchor's own value, and a
+      // fixed box without it falls back to its static position.
+      delete popover.dataset.flight;
+      delete popover.dataset.flightCols;
+      const cols = popover.querySelector<HTMLElement>(".ctx-popover-cols");
+      if (cols !== null) {
+        cols.style.width = "";
+      }
+    }
+    flightRef.current = null;
+  }
+
   function close(): void {
     clearCloseTimer();
     clearHoverTimer();
-    setOpen(false);
+    endFlight();
+    setLevel(0);
     setStepsExpanded(false);
+    setCtxExpanded(false);
   }
 
   // Cleanup a pending hover-intent timer on unmount (e.g. a tab switch mid-hover).
-  useEffect(() => () => { clearHoverTimer(); clearCloseTimer(); }, []);
+  useEffect(() => () => { clearHoverTimer(); clearCloseTimer(); endFlight(); }, []);
 
   // Fixed-position anchor + on-open fetch (design §2.3): fires
   // `context_breakdown_request` exactly once per closed->open transition
@@ -1115,17 +1631,26 @@ function CtxPopover({
   // feature independent of supportsContextBreakdown; a foreign host that
   // never answers leaves the list null (lazy-load skeleton posture).
   useEffect(() => {
-    if (!open) {
-      setAnchor(null);
+    if (!interactive) {
       return;
     }
     if (supportsContextBreakdown) {
       sendToHost({ type: "context_breakdown_request" });
     }
     sendToHost({ type: "usage_audit_request" });
+  }, [interactive, sendToHost, supportsContextBreakdown]);
+
+  // Fixed-position anchor, re-measured per level: the width changes with the
+  // level (216 / 280 / 440), so a right-edge clamp computed for one level
+  // would leave the next one hanging off-screen.
+  useEffect(() => {
+    if (level === 0) {
+      setAnchor(null);
+      return;
+    }
     const rect = triggerRef.current?.getBoundingClientRect();
-    setAnchor(rect ? ctxPopoverAnchorFromRect(rect, window.innerWidth, window.innerHeight) : null);
-  }, [open, sendToHost, supportsContextBreakdown]);
+    setAnchor(rect ? ctxPopoverAnchorFromRect(rect, window.innerWidth, window.innerHeight, ctxPopoverWidth(level)) : null);
+  }, [level]);
 
   // Re-clamp on viewport resize while open (P2-b fix): the anchor above is a
   // one-time snapshot from open-time — narrowing the window afterwards (e.g.
@@ -1134,16 +1659,100 @@ function CtxPopover({
   // hanging off-screen. Re-clamps in place rather than closing, so the
   // popover stays usable.
   useEffect(() => {
-    if (!open) {
+    if (level === 0) {
       return;
     }
     function handleResize(): void {
       const rect = triggerRef.current?.getBoundingClientRect();
-      setAnchor(rect ? ctxPopoverAnchorFromRect(rect, window.innerWidth, window.innerHeight) : null);
+      setAnchor(rect ? ctxPopoverAnchorFromRect(rect, window.innerWidth, window.innerHeight, ctxPopoverWidth(level)) : null);
     }
     window.addEventListener("resize", handleResize);
     return () => window.removeEventListener("resize", handleResize);
-  }, [open]);
+  }, [level]);
+
+  // The "Перелёт" itself: the box travels from the dialog's box to the wide
+  // one (FLIP), the footer row flies into the column's header as a ghost, and
+  // the column's lines fade in behind it. Runs only when the handler below
+  // parked a measurement — a plain open/close never comes through here.
+  // `useLayoutEffect` so the old box is pinned before the first paint.
+  useLayoutEffect(() => {
+    const pending = pendingFlightRef.current;
+    const popover = popoverRef.current;
+    const ghost = ghostRef.current;
+    pendingFlightRef.current = null;
+    if (pending === null || popover === null || ghost === null) {
+      return;
+    }
+    const target = popover.querySelector<HTMLElement>(`[data-ctx-usage="${pending.expanding ? "header" : "footer"}"]`);
+    if (target === null) {
+      return;
+    }
+    // Measure the settled box FIRST, before the previous flight is torn down:
+    // `endFlight` drops the inline left/width/height, and a fixed box without
+    // `left` falls back to its static position (right under the trigger) — the
+    // collapse then animated to that bogus left and left the dialog off-screen.
+    const to = target.getBoundingClientRect();
+    const settledWidth = popover.offsetWidth;
+    const settledHeight = popover.offsetHeight;
+    const settledLeft = popover.getBoundingClientRect().left;
+    endFlight();
+    const cols = popover.querySelector<HTMLElement>(".ctx-popover-cols");
+    const settledColsWidth = cols?.getBoundingClientRect().width ?? 0;
+    popover.dataset.flight = pending.expanding ? "expand" : "collapse";
+    // The container query stacks the columns below 400px and the box crosses
+    // that line mid-flight. Keep the wide layout it is heading to, and give
+    // the columns their settled width so they never squeeze to ~120px (which
+    // turned "Messages" into "Mess ages"); the box itself clips them as it
+    // grows, so the content is revealed rather than re-laid out.
+    if (pending.expanding && settledWidth > 400) {
+      popover.dataset.flightCols = "two";
+      if (cols !== null && settledColsWidth > 0) {
+        cols.style.width = `${settledColsWidth}px`;
+      }
+    }
+    popover.style.transition = "none";
+    // The LEFT edge travels with the width. The box is right-clamped, so the
+    // new level's left is a different number of pixels away; applying it at
+    // once while pinning the old width made the box (and the ghost laid out
+    // from the old rect) jump sideways before it grew.
+    popover.style.left = `${pending.left}px`;
+    popover.style.width = `${pending.width}px`;
+    popover.style.height = `${pending.height}px`;
+    void popover.offsetWidth;
+    popover.style.transition = `left 220ms var(--ease-out), width 220ms var(--ease-out), height ${CTX_POPOVER_FLIGHT_RESIZE_MS}ms var(--ease-out)`;
+    popover.style.left = `${settledLeft}px`;
+    popover.style.width = `${settledWidth}px`;
+    popover.style.height = `${settledHeight}px`;
+    ghost.dataset.run = "1";
+    ghost.dataset.dir = pending.expanding ? "right" : "down";
+    ghost.style.transition = "none";
+    Object.assign(ghost.style, ctxPopoverFlightPlacement(pending.from));
+    target.style.visibility = "hidden";
+    void ghost.offsetWidth;
+    ghost.style.transition = "";
+    Object.assign(ghost.style, ctxPopoverFlightPlacement(to));
+    ghost.dataset.dir = pending.expanding ? "down" : "right";
+    const swap = window.setTimeout(() => {
+      ghost.dataset.run = "0";
+      target.style.visibility = "";
+      popover.style.transition = "";
+      // `left` keeps the settled value: it is the anchor's own left, and
+      // dropping it would leave the fixed box with `left: auto`.
+      popover.style.left = `${settledLeft}px`;
+      popover.style.width = "";
+      popover.style.height = "";
+      if (cols !== null) {
+        cols.style.width = "";
+      }
+    }, CTX_POPOVER_FLIGHT_SWAP_MS);
+    // The stagger attribute outlives the flight by one full delay curve, so a
+    // line that arrives mid-turn still fades in instead of popping.
+    const settle = window.setTimeout(() => {
+      delete popover.dataset.flight;
+      delete popover.dataset.flightCols;
+    }, CTX_POPOVER_STAGGER_START_MS + CTX_POPOVER_STAGGER_LINES * CTX_POPOVER_STAGGER_STEP_MS + CTX_POPOVER_STAGGER_ROW_MS);
+    flightRef.current = { timers: [swap, settle], target };
+  }, [level]);
 
   // Loading-timeout guard (P2-a fix): if `context_breakdown_request` is lost
   // (host/port died right at open), `contextBreakdown` stays null forever
@@ -1154,39 +1763,89 @@ function CtxPopover({
   // "unsupported" bodyState wins immediately, so a timer here would only
   // ever fire uselessly.
   useEffect(() => {
-    if (!open || !supportsContextBreakdown || contextBreakdown !== null) {
+    if (!interactive || !supportsContextBreakdown || contextBreakdown !== null) {
       setTimedOut(false);
       return;
     }
     const timer = window.setTimeout(() => setTimedOut(true), CTX_POPOVER_LOAD_TIMEOUT_MS);
     return () => window.clearTimeout(timer);
-  }, [open, contextBreakdown, supportsContextBreakdown]);
+  }, [interactive, contextBreakdown, supportsContextBreakdown]);
 
   function handleMouseEnter(): void {
     clearCloseTimer();
-    if (open) {
+    if (level !== 0) {
       return;
     }
     clearHoverTimer();
     hoverTimerRef.current = window.setTimeout(() => {
       hoverTimerRef.current = null;
-      setOpen(true);
+      setLevel(1);
     }, CTX_POPOVER_HOVER_DELAY_MS);
   }
 
-  function handleClick(): void {
-    if (open) {
-      close();
-    } else {
-      clearHoverTimer();
-      setOpen(true);
+  /**
+   * Pointer leave closes only the hover hint (level 1), exactly as in the
+   * mockup. Levels 2/3 are dialogs and a destination in themselves: closing
+   * them when the cursor slides off would cancel what the user just opened —
+   * and 3 → 2 shrinks the box out from under the cursor, so a leave handler
+   * there closed the whole popover mid-collapse. Those levels close on a click
+   * outside, Escape, or a second click on the indicator.
+   */
+  function handleMouseLeave(): void {
+    clearHoverTimer();
+    if (level !== 1) {
+      return;
     }
+    clearCloseTimer();
+    closeTimerRef.current = window.setTimeout(close, 250);
+  }
+
+  function handleClick(): void {
+    clearHoverTimer();
+    // A click promotes the hint to the dialog; a click on the open dialog closes it.
+    setLevel((current) => (current >= 2 ? 0 : 2));
+  }
+
+  /**
+   * Level 2 ↔ 3 — the one transition that follows the mockup's "Перелёт". The
+   * source row is measured BEFORE the level changes (after the commit it no
+   * longer exists), the anchor for the new width is committed together with
+   * the level (otherwise the box would jump twice), and the layout effect
+   * above plays the flight out on the committed DOM.
+   */
+  function toggleUsageLevel(): void {
+    if (level < 2) {
+      return;
+    }
+    const expanding = level === 2;
+    const popover = popoverRef.current;
+    const source = popover?.querySelector<HTMLElement>(`[data-ctx-usage="${expanding ? "footer" : "header"}"]`) ?? null;
+    // The anchor for the NEW width is committed together with the level,
+    // otherwise the box would jump once more when the anchor effect catches up.
+    const triggerRect = triggerRef.current?.getBoundingClientRect();
+    if (triggerRect !== undefined) {
+      setAnchor(ctxPopoverAnchorFromRect(triggerRect, window.innerWidth, window.innerHeight, ctxPopoverWidth(expanding ? 3 : 2)));
+    }
+    // The OS motion preference wins: no ghost, no FLIP, no stagger.
+    if (popover === null || source === null || prefersReducedMotion()) {
+      setLevel(expanding ? 3 : 2);
+      return;
+    }
+    pendingFlightRef.current = { from: source.getBoundingClientRect(), left: popover.getBoundingClientRect().left, width: popover.offsetWidth, height: popover.offsetHeight, expanding };
+    setLevel(expanding ? 3 : 2);
   }
 
   function handleFocus(): void {
     clearCloseTimer();
     clearHoverTimer();
-    setOpen(true);
+    // A pointer press focuses the trigger as well: leave that transition to
+    // `handleClick`, or the popover would open on focus and close again on
+    // the click that follows. Keyboard focus opens the dialog directly — a
+    // hint is not reachable from the keyboard.
+    if (pointerDownRef.current) {
+      return;
+    }
+    setLevel((current) => (current >= 2 ? current : 2));
   }
 
   function handleBlur(event: FocusEvent<HTMLDivElement>): void {
@@ -1196,39 +1855,59 @@ function CtxPopover({
   }
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
-    if (event.key === "Escape" && open) {
+    if (event.key === "Escape" && level !== 0) {
       event.preventDefault();
       close();
+      // Returning focus to the trigger would reopen the popover through
+      // `handleFocus`; the guard spans exactly this synchronous `focus()`.
+      pointerDownRef.current = true;
       triggerRef.current?.focus();
+      pointerDownRef.current = false;
     }
   }
 
+  // The dialog levels (2/3) close on a pointer press outside the root and on
+  // Escape — the same pair the keyboard path above gives a focused popover,
+  // plus the second click on the indicator (`handleClick`). Pointer leave is
+  // deliberately not one of them (see `handleMouseLeave`).
+  useEffect(() => {
+    if (level < 2) {
+      return;
+    }
+    function handlePointerDown(event: MouseEvent): void {
+      if (!rootRef.current?.contains(event.target as Node | null)) {
+        close();
+      }
+    }
+    function handleDocumentKeyDown(event: KeyboardEvent): void {
+      if (event.key !== "Escape") {
+        return;
+      }
+      close();
+      // The dialog is usually unfocused here (clicking "Session usage"
+      // unmounts the pressed row and leaves the focus on `<body>`), so the
+      // trigger's `focus()` is the transition that matters — and it would
+      // reopen the popover through `handleFocus` if it were not guarded.
+      pointerDownRef.current = true;
+      triggerRef.current?.focus();
+      pointerDownRef.current = false;
+    }
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleDocumentKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleDocumentKeyDown);
+    };
+  }, [level]);
+
   const roundedPercent = percent === null ? null : Math.round(percent);
-  const headline = ctxPopoverHeadline(contextUsage, roundedPercent);
-  const rows = ctxPopoverRows(contextBreakdown);
-  const loading = ctxPopoverLoading(open, contextBreakdown);
-  const bodyState = ctxPopoverBodyState(supportsContextBreakdown, loading, timedOut);
-  // The usage/cost block: ONE session total (subagents included), the current
-  // turn, one quiet footnote. Three lines at most, so the number the owner
-  // came for is the number that stands out.
-  const ledger = formatUsageCostLedger(usageAudit.totals, sessionTokens);
-  // Current-turn steps only (never a mix of turns): the summary line and the
-  // expandable list below are both built from this one array.
-  const turnSteps = currentTurnSteps(usageAudit.list, latestTurnId);
-  const turnStepSummary = formatTurnStepSummary(turnSteps);
-  const quotaView = buildQuotaPopoverView(quota, Date.now());
-  const fillPercent = percent === null ? 0 : Math.min(100, Math.max(0, percent));
 
   return (
     <div
       className="ctx-popover-root"
       ref={rootRef}
       onMouseEnter={handleMouseEnter}
-      onMouseLeave={() => {
-        clearHoverTimer();
-        clearCloseTimer();
-        closeTimerRef.current = window.setTimeout(close, 250);
-      }}
+      onMouseLeave={handleMouseLeave}
       onFocus={clearCloseTimer}
       onBlur={handleBlur}
       onKeyDown={handleKeyDown}
@@ -1239,90 +1918,60 @@ function CtxPopover({
         className={`composer-ctx-meter${tint}${contextWindowAssumed ? " composer-ctx-meter-assumed" : ""}`}
         title={contextWindowAssumed ? assumedHint : undefined}
         aria-haspopup="dialog"
-        aria-expanded={open}
+        aria-expanded={interactive}
         aria-label="Context window usage"
         onClick={handleClick}
         onFocus={handleFocus}
+        onPointerDown={() => { pointerDownRef.current = true; }}
+        onPointerUp={() => { pointerDownRef.current = false; }}
+        onPointerCancel={() => { pointerDownRef.current = false; }}
+        onPointerLeave={() => { pointerDownRef.current = false; }}
       >
         {percent !== null && roundedPercent !== null ? <><CtxRing percent={percent} />{ctxMeterLabel(roundedPercent, contextWindowAssumed)}</> : "Usage"}
       </button>
 
-      {open && (
-        <div
-          className={`ctx-popover${tint}`}
-          role="dialog"
-          onMouseDown={(event) => {
-            const target = event.target as Element;
-            if (!target.closest("button, a, input, select, textarea, [tabindex], [contenteditable=true]")) {
-              event.preventDefault();
+      {level !== 0 && (
+        <CtxPopover
+          level={level}
+          popoverRef={popoverRef}
+          anchor={anchor}
+          tint={tint}
+          percent={percent}
+          contextUsage={contextUsage}
+          contextBreakdown={contextBreakdown}
+          sessionTokens={sessionTokens}
+          usageAudit={usageAudit}
+          latestTurnId={latestTurnId}
+          quota={quota}
+          now={quotaNow}
+          goConnection={goConnection}
+          supportsContextBreakdown={supportsContextBreakdown}
+          timedOut={timedOut}
+          contextWindowAssumed={contextWindowAssumed}
+          assumedHint={assumedHint}
+          canSetContextWindow={shortcutTarget !== null}
+          onSetContextWindow={() => {
+            close();
+            if (shortcutTarget !== null) {
+              contextTabStore.setState({ contextWindowDraft: { ...shortcutTarget, id: crypto.randomUUID() } });
             }
           }}
-          aria-label="Context window breakdown"
-          style={anchor ? { left: anchor.left, bottom: anchor.bottom, maxHeight: anchor.maxHeight } : undefined}
-        >
-          <div className="ctx-popover-header">
-            <span className="ctx-popover-title">Context window</span>
-            {headline !== null && <span className="ctx-popover-headline">{headline}</span>}
-          </div>
-          {/* The only scrolling part: the header stays pinned so the title and
-              the token headline remain readable while a long expanded turn is
-              scrolled. `maxHeight` on the popover (from the anchor) bounds the
-              whole box to the room above the trigger. `tabIndex` gives the
-              scroll region keyboard access (arrow/PageDown) on top of the
-              browser's scroll-into-view for the focusable rows inside. */}
-          <div className="ctx-popover-body" tabIndex={0}>
-            {contextWindowAssumed && <div className="ctx-popover-assumed">
-              {assumedHint}
-              {shortcutTarget !== null && <button type="button" className="settings-button"
-                onClick={() => { close(); contextTabStore.setState({ contextWindowDraft: { ...shortcutTarget, id: crypto.randomUUID() } }); }}>Set context window</button>}
-            </div>}
-            {percent !== null && <div className="ctx-popover-bar">
-              <div className="ctx-popover-bar-fill" style={{ width: `${fillPercent}%` }} />
-            </div>}
-            {bodyState === "skeleton" && (
-              <div className="ctx-popover-skeleton" aria-label="Loading context breakdown">
-                <div className="ctx-popover-skeleton-row" />
-                <div className="ctx-popover-skeleton-row" />
-                <div className="ctx-popover-skeleton-row" />
-              </div>
-            )}
-            {bodyState === "empty" && (
-              <div className="ctx-popover-empty">Breakdown unavailable</div>
-            )}
-            {bodyState === "unsupported" && (
-              <div className="ctx-popover-empty">Breakdown is not available for this engine</div>
-            )}
-            {bodyState === "rows" && (
-              <div className="ctx-popover-rows">
-                {rows.map((row) => (
-                  <div className="ctx-popover-row" key={row.label}>
-                    <span className="ctx-popover-row-label">{row.label}</span>
-                    <span className="ctx-popover-row-percent">{row.percent.toFixed(1)}%</span>
-                  </div>
-                ))}
-              </div>
-            )}
-            <div className="ctx-popover-divider" />
-            <UsageCostBlock ledger={ledger} turnSummary={turnStepSummary} turnSteps={turnSteps} generationTokensPerSecond={usageAudit.totals?.generationTokensPerSecond} expanded={stepsExpanded} onToggle={() => setStepsExpanded((value) => !value)} />
-            {showCustomPricingHint(shortcutTarget, usageAudit.totals) && <div className="ctx-popover-footnote">Set prices in the connection settings</div>}
-            {usageAudit.list === null && usageAudit.totalSteps > 0 && (
-              <div className="ctx-popover-session">Step history: {usageAudit.totalSteps} records — reopen to load</div>
-            )}
-            <OpenCodeGoQuota connection={goConnection} now={quotaNow} />
-            {quotaView !== null && (
-              <>
-                {quotaView.primaryLine !== null && <div className="ctx-popover-session">{quotaView.primaryLine}</div>}
-                {quotaView.secondaryLine !== null && <div className="ctx-popover-session">{quotaView.secondaryLine}</div>}
-                {quotaView.governingLine && <div className="ctx-popover-session">{quotaView.governingLine}</div>}
-                {quotaView.creditsLine !== null && <div className="ctx-popover-session">{quotaView.creditsLine}</div>}
-              </>
-            )}
-            {/* the quota above belongs to THIS account — name it,
-                so a session's spend is never a mystery again. */}
-            {codexAccountLine !== null && (
-              <div className="ctx-popover-session ctx-popover-codex-account">{codexAccountLine}</div>
-            )}
-          </div>
+          codexAccountLine={codexAccountLine}
+          customPricingHint={showCustomPricingHint(shortcutTarget, usageAudit.totals)}
+          ctxExpanded={ctxExpanded}
+          onToggleContext={() => setCtxExpanded((value) => !value)}
+          onToggleDetails={toggleUsageLevel}
+          stepsExpanded={stepsExpanded}
+          onToggleSteps={() => setStepsExpanded((value) => !value)}
+        />
+      )}
+      {/* The "Перелёт" ghost: the "Session usage" row in flight between the
+          footer and the column's header. Mounted with the popover so a level
+          change never waits for it, hidden until a flight gives it a size. */}
+      {level !== 0 && (
+        <div ref={ghostRef} className="ctx-flight-ghost" data-run="0" data-dir="down" aria-hidden="true">
+          <span className="ctx-popover-label">Session usage</span>
+          <span className="ctx-popover-chevron" aria-hidden="true" />
         </div>
       )}
       {settingsTarget !== null && snapshot !== null && (
@@ -2723,7 +3372,7 @@ export function Composer() {
         <div className="composer-footer-right">
           {(hasContextWindowDraft || (supportsContextUsage &&
             (ctxPercent !== null || usageAudit.totals !== null || sessionTokens !== null || codexAccountLine !== null))) && (
-              <CtxPopover
+              <CtxPopoverRoot
                 contextUsage={contextUsage}
                 contextBreakdown={contextBreakdown}
                 sessionTokens={sessionTokens}

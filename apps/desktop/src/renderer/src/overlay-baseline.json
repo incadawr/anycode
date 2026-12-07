@@ -73,6 +73,7 @@
  ],
  "exceptions": {
   "app.css | .claude-bg-tasks | position: absolute + z-index": "Corner indicator button pinned inside the composer box; an inline control placement, the popover itself is an AnchoredPanel.",
+  "app.css | .ctx-flight-ghost | position: fixed": "The \"Session usage\" row in flight between the footer and the usage column's header (level 2 -> 3 of the ctx popover): a transient copy pinned between two measured rects, aria-hidden and pointer-events: none; decoration for 290 ms, never a target.",
   "app.css | .window-controls | position: fixed": "Window chrome pinned to the viewport corner; not an overlay.",
   "app.css | .welcome-titlebar | position: fixed": "Draggable titlebar strip of the welcome screen; window chrome, not an overlay.",
   "app.css | .dock-split-pane | position: absolute + z-index": "Pane stacking inside the dock split layout; layout, not an overlay.",
