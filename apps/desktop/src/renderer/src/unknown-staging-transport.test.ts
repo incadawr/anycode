@@ -651,7 +651,7 @@ describe("unknown delivery over real MessageChannel", () => {
       channel.port2.postMessage({ type: "turn_rejected", requestId: last, reason: "busy" });
       await vi.waitFor(() => expect(store.getState().orchestrationDeliveries.find(item => item.requestId === last)).toMatchObject({ status: "conflict", payloadOmitted: true, text: "", images: [] }));
     } finally { registry.disposeTab("tab"); channel.port1.close(); channel.port2.close(); }
-  });
+  }, 20_000); // ~1.5 s on a fast machine; a slower CI runner hit the 5 s default
   it.each(["direct", "child-steer"] as const)("retains immutable %s payload after close and does not resend on reconnect", async (kind) => {
     const registry = createTabRegistry(createTabsStore());
     const first = new MessageChannel();

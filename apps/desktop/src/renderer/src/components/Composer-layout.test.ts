@@ -651,6 +651,7 @@ describe("ctx popover levels layout", () => {
           const body = pop.querySelector('.ctx-popover-body');
           document.querySelector('#result').textContent = JSON.stringify({
             gap: Math.round((btnRect.left - textRect.right) * 10) / 10,
+            vgap: Math.round((btnRect.top - textRect.bottom) * 10) / 10,
             sameLine: Math.abs(btnRect.top + btnRect.height / 2 - (textRect.top + textRect.height / 2)) < 6,
             btnHeight: Math.round(btnRect.height),
             rowWrap: getComputedStyle(row).flexWrap,
@@ -658,10 +659,15 @@ describe("ctx popover levels layout", () => {
             bodyClient: body.clientWidth, bodyScroll: body.scrollWidth,
           });
         </script>`);
-      const result = measurePage(file, directory) as { gap: number; sameLine: boolean; btnHeight: number; rowWrap: string; btnInside: boolean; bodyClient: number; bodyScroll: number };
-      expect(result.gap).toBeGreaterThanOrEqual(4);
-      expect(result.sameLine).toBe(true);
+      const result = measurePage(file, directory) as { gap: number; vgap: number; sameLine: boolean; btnHeight: number; rowWrap: string; btnInside: boolean; bodyClient: number; bodyScroll: number };
       expect(result.rowWrap).toBe("wrap");
+      // The row wraps by design, so whether the button fits beside the text
+      // depends on the platform's font metrics (it does with the macOS UI
+      // font, and drops to its own line with the wider Linux fallback). Either
+      // way it must not touch the text: a horizontal gap on one line, a
+      // vertical one once wrapped.
+      if (result.sameLine) expect(result.gap).toBeGreaterThanOrEqual(4);
+      else expect(result.vgap).toBeGreaterThanOrEqual(2);
       expect(result.btnInside).toBe(true);
       expect(result.bodyScroll).toBeLessThanOrEqual(result.bodyClient);
       // Compact under the popover's density, not a 32px form control.
