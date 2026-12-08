@@ -5556,6 +5556,20 @@ describe("desktop store — session_history hydration (task 2.1.5, design §3.3)
     expect(projectHistoryToBlocks([{ id: "e1", createdAt: 20, kind: "turn_error", error, message: { role: "assistant", content: [] } }])).toEqual([{ kind: "error", id: "e1:0", error }]);
   });
 
+  it("does not restore a condensed user marker as a user message", () => {
+    expect(projectHistoryToBlocks([{ id: "redacted", createdAt: 1, kind: "compaction_redacted", message: { role: "user", content: "[User message condensed; see summary.]" } }])).toEqual([]);
+  });
+
+  it("hides condensed assistant text and redacted tool output while preserving the tool card", () => {
+    const blocks = projectHistoryToBlocks([
+      { id: "a", createdAt: 1, kind: "compaction_redacted", message: { role: "assistant", content: [{ type: "text", text: "[assistant reply condensed; see summary]" }, { type: "tool_call", toolCallId: "c", toolName: "Read", input: {} }] } },
+      { id: "t", createdAt: 2, kind: "compaction_redacted", message: { role: "tool", content: [{ type: "tool_result", toolCallId: "c", toolName: "Read", text: "[stub]", status: "success" }] } },
+    ]);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]).toMatchObject({ kind: "tool_call", status: "success", modelText: null });
+    expect(JSON.stringify(blocks)).not.toContain("[stub]");
+  });
+
   it("projectHistoryToBlocks maps user/compact_summary/assistant-text/tool_call+result, pairing status+modelText and skipping the tool-role item", () => {
     const blocks = projectHistoryToBlocks(fixtureItems);
 

@@ -2216,6 +2216,7 @@ export function projectHistoryToBlocks(items: readonly WireHistoryItem[]): Trans
 
   const awaiting = new Map<string, AssistantPart>();
   const results = new Map<AssistantPart, ToolResultPart>();
+  const redactedResults = new Set<ToolResultPart>();
   let previousTurn: string | undefined;
   for (const item of items) {
     if (item.kind === "turn_error") { awaiting.clear(); continue; }
@@ -2226,6 +2227,7 @@ export function projectHistoryToBlocks(items: readonly WireHistoryItem[]): Trans
       for (const part of message.content) if (part.type === "tool_call") awaiting.set(part.toolCallId, part);
     } else if (message.role === "tool") {
       for (const result of message.content) {
+        if (item.kind === "compaction_redacted") redactedResults.add(result);
         const call = awaiting.get(result.toolCallId);
         if (call) results.set(call, result);
         awaiting.delete(result.toolCallId);
@@ -2265,6 +2267,7 @@ export function projectHistoryToBlocks(items: readonly WireHistoryItem[]): Trans
       continue;
     }
 
+    if (message.role === "user" && item.kind === "compaction_redacted") continue;
     if (message.role === "user") {
       const text = stripReminderBlocks(message.content);
       if (text !== message.content && text.trim() === "") {
@@ -2294,6 +2297,7 @@ export function projectHistoryToBlocks(items: readonly WireHistoryItem[]): Trans
     message.content.forEach((part: AssistantPart, partIdx: number) => {
       const id = `${item.id}:${partIdx}`;
       if (part.type === "text") {
+        if (item.kind === "compaction_redacted") return;
         if (part.text.trim()) blocks.push({ kind: "assistant_text", id, text: part.text });
         return;
       }
@@ -2333,7 +2337,7 @@ export function projectHistoryToBlocks(items: readonly WireHistoryItem[]): Trans
         toolName: part.toolName,
         input: part.input,
         status: result ? result.status : "proposed",
-        modelText: result ? stripReminderBlocks(result.text) : null,
+        modelText: result && !redactedResults.has(result) ? stripReminderBlocks(result.text) : null,
         snapshots: { before: null, after: null },
         subagent: snap !== null ? projectSubagentCard(snap) : null,
         ...(snap === null && (result?.presentation?.subagentOutcomePending === true ||

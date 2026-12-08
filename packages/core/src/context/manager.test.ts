@@ -11,7 +11,7 @@
 import { describe, expect, it } from "vitest";
 import { COMPACTION_INSTRUCTION } from "../prompts/compaction.js";
 import { ContextManager, MICROCOMPACT_CLEARED_TEXT } from "./manager.js";
-import { ConversationHistory } from "./history.js";
+import { ConversationHistory, estimateMessageTokens } from "./history.js";
 import { HeuristicTokenizer } from "./tokenizer.js";
 import {
   DEFAULT_CONTEXT_BUDGET,
@@ -180,6 +180,141 @@ function noOrphanToolResults(history: ConversationHistory): boolean {
 }
 
 // ---------------------------------------------------------------------------
+
+describe("compaction bounded tail regressions", () => {
+  const config = { contextWindowTokens: 100_000, outputReserveTokens: 0, compactBufferTokens: 0, compactThresholdPercent: 80, keepRecentMessages: 10 };
+
+  it("compacts a long chain after a summary and keeps valid pairs", async () => {
+    const messages: ChatMessage[] = [userMsg("old summary"), userMsg("the request")];
+    for (let i = 0; i < 40; i++) messages.push(assistantToolCall(`c${i}`), toolResult(`c${i}`, "x".repeat(20_000)));
+    const history = buildHistory(messages);
+    history.replaceAll(history.items.map((item, i) => i === 0 ? { ...item, kind: "compact_summary" } : item));
+    const port = new ScriptedModelPort(summaryScript("chain substance"));
+    const manager = makeManager(history, port, config);
+    const result = await manager.runCompaction({});
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.postTokens).toBeLessThan(20_000);
+    expect(history.items.some((item) => item.message.role === "user" && item.message.content === "the request")).toBe(true);
+    expect(noOrphanToolResults(history)).toBe(true);
+    expect(history.unansweredToolCallIds()).toEqual([]);
+    expect(manager.breakerTripped()).toBe(false);
+  });
+
+  it("sends large recent results to the summarizer and replaces them in the tail", async () => {
+    const messages: ChatMessage[] = [userMsg("request"), userMsg("continue")];
+    for (let i = 0; i < 5; i++) messages.push(assistantToolCall(`c${i}`), toolResult(`c${i}`, `unique-${i}` + "x".repeat(100_000)));
+    const history = buildHistory(messages);
+    const port = new ScriptedModelPort(summaryScript("findings"));
+    const result = await makeManager(history, port, config).runCompaction({});
+    expect(result.ok).toBe(true);
+    expect(JSON.stringify(port.requests[0]!.messages)).toContain("unique-4");
+    expect(JSON.stringify(history.items)).not.toContain("x".repeat(10_000));
+    expect(noOrphanToolResults(history)).toBe(true);
+    expect(history.unansweredToolCallIds()).toEqual([]);
+  });
+
+  it("condenses user material over one quarter of the window", async () => {
+    const paste = "large-paste-" + "x".repeat(120_000);
+    const history = buildHistory([userMsg("old"), userMsg(paste), assistantToolCall("c"), toolResult("c", "ok")]);
+    const port = new ScriptedModelPort(summaryScript("paste substance"));
+    const result = await makeManager(history, port, { ...config, keepRecentMessages: 3 }).runCompaction({});
+    expect(result.ok).toBe(true);
+    expect(JSON.stringify(port.requests[0]!.messages)).toContain("large-paste-");
+    expect(JSON.stringify(history.items)).not.toContain("x".repeat(10_000));
+    expect(history.items.some((item) => item.kind === "compaction_redacted" && item.message.role === "user")).toBe(true);
+  });
+
+  it("preserves signed current-turn thinking and the latest tool call", async () => {
+    const messages: ChatMessage[] = [userMsg("work")];
+    for (let i = 0; i < 12; i++) messages.push(assistantToolCall(`old${i}`), toolResult(`old${i}`, "small"));
+    const last: ChatMessage = { role: "assistant", content: [
+      { type: "reasoning", text: "thinking ".repeat(1500), providerMetadata: { anthropic: { signature: "signed" } } },
+      { type: "text", text: "answer ".repeat(12_000) },
+      { type: "tool_call", toolCallId: "last", toolName: "Read", input: {} },
+    ] };
+    messages.push(last, toolResult("last", "fresh result"));
+    const history = buildHistory(messages);
+    expect((await makeManager(history, new ScriptedModelPort(summaryScript("summary")), config).runCompaction({})).ok).toBe(true);
+    const restored = history.items.find((item) => item.message.role === "assistant" && item.message.content.some((part) => part.type === "tool_call" && part.toolCallId === "last"))!;
+    expect(restored.message).toEqual(last);
+    if (restored.message.role === "assistant") expect(restored.message.content[0]).toMatchObject({ type: "reasoning", providerMetadata: { anthropic: { signature: "signed" } } });
+    expect(history.unansweredToolCallIds()).toEqual([]);
+  });
+
+  it("bounds the summarizer request near a full context window", async () => {
+    const messages: ChatMessage[] = [userMsg("request")];
+    for (let i = 0; i < 8; i++) messages.push(assistantToolCall(`c${i}`), toolResult(`c${i}`, "x".repeat(30_000)));
+    const history = buildHistory(messages);
+    const port = new ScriptedModelPort(summaryScript("summary"));
+    const cfg = { ...config, contextWindowTokens: 70_000, outputReserveTokens: 10_000 };
+    const manager = makeManager(history, port, cfg);
+    expect(manager.estimate().tokens).toBeGreaterThan(60_000);
+    expect((await manager.runCompaction({})).ok).toBe(true);
+    const tokenizer = new HeuristicTokenizer();
+    const size = port.requests[0]!.messages.reduce((sum, msg) => sum + estimateMessageTokens(tokenizer, msg), 0);
+    expect(size).toBeLessThanOrEqual(50_000);
+  });
+
+  it("trims a token-heavy tail even when results are small", async () => {
+    const messages: ChatMessage[] = [userMsg("request")];
+    for (let i = 0; i < 12; i++) messages.push({ role: "assistant", content: [{ type: "tool_call", toolCallId: `c${i}`, toolName: "Write", input: { content: "z".repeat(20_000) } }] }, toolResult(`c${i}`, "ok"));
+    const history = buildHistory(messages);
+    const manager = makeManager(history, new ScriptedModelPort(summaryScript("summary")), config);
+    const result = await manager.runCompaction({});
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.postTokens).toBeLessThan(16_200);
+    expect(history.unansweredToolCallIds()).toEqual([]);
+    expect(noOrphanToolResults(history)).toBe(true);
+  });
+
+  it("keeps moderate fresh results intact when the tail fits", async () => {
+    const text = "data".repeat(3000);
+    const history = buildHistory([userMsg("old"), userMsg("new"), assistantToolCall("c"), toolResult("c", text)]);
+    const result = await makeManager(history, new ScriptedModelPort(summaryScript("summary")), { ...config, keepRecentMessages: 3 }).runCompaction({});
+    expect(result.ok).toBe(true);
+    expect(JSON.stringify(history.items)).toContain(text);
+  });
+
+  it("shortens an older result before a larger fresh result", async () => {
+    const old = "o".repeat(9_000), fresh = "f".repeat(13_000);
+    const history = buildHistory([userMsg("old"), userMsg("current"), assistantToolCall("old"), toolResult("old", old), assistantToolCall("fresh"), toolResult("fresh", fresh)]);
+    expect((await makeManager(history, new ScriptedModelPort(summaryScript("summary")), { ...config, contextWindowTokens: 35_000, keepRecentMessages: 4 }).runCompaction({})).ok).toBe(true);
+    const text = JSON.stringify(history.items);
+    expect(text).not.toContain(old);
+    expect(text).toContain(fresh);
+  });
+
+  it("keeps a head and tail excerpt when the fresh result does not fit", async () => {
+    const fresh = "FRESH_HEAD" + "x".repeat(100_000) + "FRESH_END";
+    const history = buildHistory([userMsg("old"), userMsg("current"), assistantToolCall("fresh", "Bash"), toolResult("fresh", fresh, "Bash")]);
+    expect((await makeManager(history, new ScriptedModelPort(summaryScript("summary")), { ...config, contextWindowTokens: 20_000, keepRecentMessages: 3 }).runCompaction({})).ok).toBe(true);
+    const text = JSON.stringify(history.items);
+    expect(text).toContain("FRESH_HEAD");
+    expect(text).toContain("FRESH_END");
+    expect(text).toContain("do not re-run unless needed");
+    expect(text).not.toContain(fresh);
+  });
+
+  it("searches forward past a summary on a short pressured history", async () => {
+    const history = buildHistory([userMsg("summary"), userMsg("request"), assistantToolCall("c"), toolResult("c", "x".repeat(20_000))]);
+    history.replaceAll(history.items.map((item, i) => i === 0 ? { ...item, kind: "compact_summary" } : item));
+    const manager = makeManager(history, new ScriptedModelPort(summaryScript("summary")), { ...config, contextWindowTokens: 5_000 });
+    expect(manager.shouldAutoCompact()).toBe(true);
+    expect((await manager.runCompaction({})).ok).toBe(true);
+  });
+
+  it("trips the breaker on the next check if a successful auto swap left pressure", async () => {
+    const history = buildHistory([userMsg("old"), userMsg("x".repeat(20_000)), assistantToolCall("c"), toolResult("c", "ok")]);
+    const manager = makeManager(history, new ScriptedModelPort(summaryScript("s".repeat(15_000))), { ...config, contextWindowTokens: 5_000, keepRecentMessages: 2 });
+    expect(manager.shouldAutoCompact()).toBe(true);
+    const result = await manager.runCompaction({});
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.postTokens).toBeGreaterThanOrEqual(4_000);
+    expect(manager.shouldAutoCompact()).toBe(false);
+    expect(manager.breakerTripped()).toBe(true);
+    expect(manager.compactionStalled()).toBe(true);
+  });
+});
 
 describe("ContextManager.estimate / noteUsage", () => {
   it("uses the pure local estimate before any provider usage is recorded", () => {
@@ -490,6 +625,10 @@ describe("ContextManager.maybeMicrocompact", () => {
     expect(manager.estimate().source).toBe("estimate");
     expect(manager.maybeMicrocompact()).toBeNull();
 
+    for (let i = 0; i < 6; i += 1) {
+      history.append(assistantToolCall(`new-${i}`));
+      history.append(toolResult(`new-${i}`, LONG_TEXT));
+    }
     history.append(userMsg("x".repeat(100_000)));
     expect(manager.maybeMicrocompact()).not.toBeNull();
   });
@@ -612,10 +751,10 @@ describe("ContextManager.runCompaction — success", () => {
     expect((first.message as { content: string }).content).toContain("CONDENSED");
 
     // The tail after the summary is an exact suffix of the original history and
-    // starts at a user message (the boundary shifted back from len-keepRecent).
+    // starts at a user or assistant block (never at a tool result).
     const tailIds = history.items.slice(1).map((i) => i.id);
     expect(tailIds).toEqual(originalIds.slice(originalIds.length - tailIds.length));
-    expect(history.items[1]!.message.role).toBe("user");
+    expect(["user", "assistant"]).toContain(history.items[1]!.message.role);
     expect(history.unansweredToolCallIds()).toEqual([]);
 
     if (result.ok) {
@@ -743,8 +882,8 @@ describe("ContextManager.runCompaction — success", () => {
     // The verbatim tail is an exact suffix of the old history and starts at an
     // assistant item, so its tool results stay with it.
     const tail = history.items.slice(1);
-    expect(tail).toEqual(before.slice(13));
-    expect(tail[0]!.message.role).toBe("assistant");
+    expect(tail).toEqual([before[0], ...before.slice(13)]);
+    expect(tail[1]!.message.role).toBe("assistant");
     expect(history.unansweredToolCallIds()).toEqual([]);
   });
 
@@ -823,11 +962,7 @@ describe("ContextManager.runCompaction — success", () => {
     expect(manager.shouldAutoCompact()).toBe(true);
   });
 
-  it("a skip on a genuinely short history stays benign even under pressure", async () => {
-    // Degraded small-window boot: the request overhead alone sits above the
-    // compaction threshold while the history is still shorter than the
-    // keep-recent window. Compaction is not the remedy there (nothing to
-    // summarize), so the skip must stay a no-op and never feed the breaker.
+  it("compacts a short history when token pressure exceeds the threshold", async () => {
     const history = buildHistory([
       userMsg("one brief"),
       assistantToolCall("c0"),
@@ -840,17 +975,10 @@ describe("ContextManager.runCompaction — success", () => {
       compactBufferTokens: 100,
     });
 
-    for (let i = 0; i < 3; i += 1) {
-      const result = await manager.runCompaction({});
-      expect(result.ok).toBe(false);
-      if (!result.ok) {
-        expect(result.skipped).toBe(true);
-        expect(result.error).toBe("Nothing to compact yet — the conversation is too short");
-      }
-    }
-    expect(port.requests).toHaveLength(0);
+    expect(manager.shouldAutoCompact()).toBe(true);
+    expect((await manager.runCompaction({})).ok).toBe(true);
+    expect(port.requests).toHaveLength(1);
     expect(manager.breakerTripped()).toBe(false);
-    expect(manager.shouldAutoCompact()).toBe(false);
   });
 
   it("repeated compaction of a summary-only prefix skips the model call entirely", async () => {
@@ -1411,9 +1539,9 @@ describe("request overhead and model anchors", () => {
     const manager = new ContextManager({ history, tokenizer: new HeuristicTokenizer(), modelPort: new ScriptedModelPort(summaryScript("summary")), config, requestOverheadTokens: () => overhead });
     expect(manager.shouldAutoCompact()).toBe(false);
     overhead = 600;
-    expect(manager.shouldAutoCompact()).toBe(true);
+    expect(manager.shouldAutoCompact()).toBe(false);
     manager.noteUsage({ inputTokens: 900 });
-    const result = await manager.runCompaction({});
+    const result = await manager.runCompaction({ trigger: "manual" });
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.postTokens).toBe(history.totalTokenEstimate() + 600);
     expect(manager.estimate()).toEqual({ tokens: history.totalTokenEstimate() + 600, source: "estimate" });

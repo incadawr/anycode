@@ -32,15 +32,21 @@ export interface EngineSwitchPlan {
 }
 
 /**
- * Caps the conversation to import. `compact_summary`/`microcompact_cleared`
- * items are core-engine artifacts (internal context-management markers, not
- * something a foreign engine can consume) and are dropped BEFORE capping so
- * the budget is spent only on real conversation items. `truncated` compares
- * the FILTERED length against the kept tail (a conversation that fits after
- * filtering is not "truncated" even if markers were dropped).
+ * Caps the conversation to import. Internal context markers are dropped before
+ * capping. A redacted user request is represented by the preceding summary,
+ * explicitly labelled as a summary rather than as the user's original words.
+ * `truncated` compares the filtered length against the kept tail.
  */
 export function planEngineSwitchImport(history: readonly HistoryItem[], maxItems = 100): EngineSwitchPlan {
-  const conversation = history.filter((item) => item.kind === undefined || item.kind === "normal");
+  let summary = "";
+  const conversation: HistoryItem[] = [];
+  for (const item of history) {
+    if (item.kind === "compact_summary" && item.message.role === "user") summary = item.message.content;
+    if (item.kind === undefined || item.kind === "normal") conversation.push(item);
+    else if (item.kind === "compaction_redacted" && item.message.role === "user" && summary) {
+      conversation.push({ ...item, message: { role: "user", content: `[Earlier user request was condensed. Relevant conversation summary:]\n${summary.slice(0, 4000)}` } });
+    }
+  }
   const items = conversation.length > maxItems ? conversation.slice(conversation.length - maxItems) : [...conversation];
   return { items, truncated: conversation.length > items.length };
 }

@@ -29,7 +29,7 @@ export interface ContextBudgetConfig {
   compactThresholdPercent: number;
   compactBufferTokens: number;
   microcompactThresholdPercent: number;
-  /** Tail messages kept verbatim by compaction. */
+  /** Initial recent-message window; compaction may shorten it to fit its token budget. */
   keepRecentMessages: number;
   microcompactKeepRecentToolResults: number;
   microcompactMinSavingsTokens: number;

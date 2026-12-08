@@ -3428,6 +3428,22 @@ describe("AgentLoop.runTurn — auto compaction under pressure (single-steer ses
   const compactionEnds = (events: AgentEvent[]): Extract<AgentEvent, { type: "compaction_end" }>[] =>
     events.filter((e): e is Extract<AgentEvent, { type: "compaction_end" }> => e.type === "compaction_end");
 
+  it("does not repeatedly compact small histories pressured by request overhead", async () => {
+    const modelPort = new MockModelPort([heavyToolStep(1), heavyToolStep(2), heavyToolStep(3), heavyToolStep(4), heavyToolStep(5), completionStep]);
+    const loop = makeLoop({ modelPort, systemPrompt: "s".repeat(110_000), context: { contextWindowTokens: 32_000, outputReserveTokens: 0, compactBufferTokens: 0 } });
+    const events = await collect(loop.runTurn("hi"));
+    expect(summarizerCallsOf(modelPort).length).toBeLessThanOrEqual(1);
+    expect(compactionEnds(events)).toHaveLength(0);
+    expect(events.at(-1)).toMatchObject({ type: "loop_end", reason: "completed" });
+  });
+
+  it("does not emit a skipped compaction for one prompt under overhead pressure", async () => {
+    const modelPort = new MockModelPort([completionStep]);
+    const loop = makeLoop({ modelPort, systemPrompt: "s".repeat(110_000), context: { contextWindowTokens: 32_000, outputReserveTokens: 0, compactBufferTokens: 0 } });
+    const events = await collect(loop.runTurn("hi"));
+    expect(events.filter((e) => e.type === "compaction_start" || e.type === "compaction_end")).toHaveLength(0);
+  });
+
   it("compacts a single-steer history once and then reaches the model instead of skipping every turn", async () => {
     const modelPort = new MockModelPort([
       heavyToolStep(1),
@@ -3459,7 +3475,8 @@ describe("AgentLoop.runTurn — auto compaction under pressure (single-steer ses
     const summarizerCalls = summarizerCallsOf(modelPort);
     expect(summarizerCalls).toHaveLength(1);
     expect(summarizerCalls[0]!.messages[0]).toMatchObject({ role: "user", content: "please act" });
-    expect(loop.history.items[1]!.message.role).toBe("assistant");
+    expect(loop.history.items[1]!.message.role).toBe("user");
+    expect(loop.history.items[2]!.message.role).toBe("assistant");
     expect(loop.history.unansweredToolCallIds()).toEqual([]);
     // The turn itself still reached the model and completed normally.
     expect(events.find((e) => e.type === "error")).toBeUndefined();

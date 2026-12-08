@@ -2214,7 +2214,9 @@ export class AgentLoop {
     // breaker tripped (a structural skip fails identically by hand), and the
     // message cannot tell the two apart.
     const message =
-      `Auto-compaction failed ${max} times in a row with the context still above the compaction threshold; ` +
+      (this.context.compactionStalled()
+        ? "Auto-compaction completed but the context is still above the compaction threshold; "
+        : `Auto-compaction failed ${max} times in a row with the context still above the compaction threshold; `) +
       "this turn is stopped before the context window overflows. Start a new session or reduce the context.";
     yield { type: "error", error: new Error(message), safe: { code: "unknown", message } };
     // The consumer may abort while paused on the yielded error event

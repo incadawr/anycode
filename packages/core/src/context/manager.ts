@@ -12,10 +12,11 @@ import type { TokenUsage } from "../types/events.js";
 import type { ChatMessage, HistoryItem } from "../types/history.js";
 import {
   compactThresholdTokens,
+  effectiveWindowTokens,
   microcompactThresholdTokens,
   type ContextBudgetConfig,
 } from "./budget.js";
-import { estimateMessageTokens, type ConversationHistory } from "./history.js";
+import { estimateMessageTokens, messageTokenText, type ConversationHistory } from "./history.js";
 import type { Tokenizer } from "./tokenizer.js";
 
 /** Replacement text for tool results cleared by microcompact (own text, design §2.6). */
@@ -28,6 +29,11 @@ const COMPACT_SUMMARY_PREFIX = "Session continued. Summary of the earlier conver
 /** Failure reason when a structural skip happens while the context is under compaction pressure. */
 const COMPACTION_SKIP_UNDER_PRESSURE =
   "compaction skipped but the context is still above the compaction threshold";
+
+// Leave room for the summary, request overhead and subsequent work.
+const COMPACT_TAIL_THRESHOLD_FRACTION = 0.2;
+const COMPACT_USER_WINDOW_FRACTION = 0.25;
+const COMPACT_EXCERPT_CHARS = 4096;
 
 export interface ContextManagerDeps {
   history: ConversationHistory;
@@ -94,6 +100,8 @@ export class ContextManager {
   private baselineEstimate = 0;
   /** Consecutive compaction failures; trips the circuit breaker at the configured max. */
   private consecutiveFailures = 0;
+  /** A successful auto swap that still left pressure cannot be retried as a remedy. */
+  private autoCompactionStillPressured = false;
 
   constructor(private readonly deps: ContextManagerDeps) {}
 
@@ -151,6 +159,10 @@ export class ContextManager {
   /** True once consecutive failures tripped the auto-compact breaker (manual /compact still works). */
   breakerTripped(): boolean {
     return this.consecutiveFailures >= this.deps.config.maxConsecutiveCompactionFailures;
+  }
+
+  compactionStalled(): boolean {
+    return this.autoCompactionStillPressured && this.breakerTripped();
   }
 
   /**
@@ -239,19 +251,26 @@ export class ContextManager {
     if (this.consecutiveFailures >= this.deps.config.maxConsecutiveCompactionFailures) {
       return false;
     }
-    if (this.deps.history.items.length <= this.deps.config.keepRecentMessages) {
+    const threshold = compactThresholdTokens(this.deps.config);
+    if (this.estimate().tokens < threshold) {
+      this.autoCompactionStillPressured = false;
       return false;
     }
-    return this.estimate().tokens >= compactThresholdTokens(this.deps.config);
+    if (this.autoCompactionStillPressured) {
+      this.consecutiveFailures = this.deps.config.maxConsecutiveCompactionFailures;
+      return false;
+    }
+    const historyTokens = this.deps.history.totalTokenEstimateForRoute(this.deps.modelPort.reasoningReplaySource?.(this.deps.reasoningEffort?.()));
+    const tailBudget = Math.max(1, Math.floor(threshold * COMPACT_TAIL_THRESHOLD_FRACTION));
+    return this.deps.history.items.length > 1 && historyTokens > tailBudget;
   }
 
   /**
    * LLM compaction, transactional. The prefix is everything before a boundary
-   * placed at `len - keepRecentMessages` and shifted BACK to the nearest user
-   * item — or, when the only user item sits before the whole window (a
-   * single-steer session), to the nearest assistant item, which starts a block
-   * so its tool results stay with it. Either way the verbatim tail never
-   * splits a tool_call from its result. The prefix is summarized via
+   * placed at `len - keepRecentMessages` and shifted back to the latest valid
+   * user or assistant block. The tail is then planned against a token budget,
+   * retaining the latest user request and intact tool call/result blocks.
+   * The prefix and any shortened tail content are summarized via
    * modelPort (text only; tool calls ignored) and the whole history is swapped
    * for [compact_summary user item, ...tail] in one replaceAll. On an empty
    * prefix — or one consisting only of existing compact_summary items (
@@ -284,7 +303,8 @@ export class ContextManager {
     // or a transport that exposes none) simply leaves the field off.
     const modelId = this.deps.modelPort.modelId;
 
-    const boundary = this.compactionBoundary(items);
+    const pressured = trigger === "auto" && preTokens >= compactThresholdTokens(this.deps.config);
+    const boundary = this.compactionBoundary(items, pressured);
     // Under pressure a structural skip would repeat on every turn while the
     // context keeps growing — invisible to the breaker, so the retry loop
     // would never end. Only when the history is long enough for compaction to
@@ -327,11 +347,11 @@ export class ContextManager {
       };
     }
 
-    const prefixMessages: ChatMessage[] = [];
-    for (let i = 0; i < boundary; i += 1) {
-      prefixMessages.push(withoutReasoning(items[i]!.message));
-    }
-    const tail = items.slice(boundary);
+    const planned = this.planTail(items, boundary);
+    // Include original tail content whenever it was shortened or omitted, so
+    // the summarizer can retain its substance before the atomic replacement.
+    const prefixMessages = this.summaryInput(items, boundary, planned.items);
+    const tail = planned.items;
 
     let summary = "";
     let streamError: string | null = null;
@@ -392,6 +412,7 @@ export class ContextManager {
     // The provider baseline counted the pre-compaction context; it is now stale.
     this.invalidateProviderAnchor();
     const postTokens = this.estimate().tokens;
+    this.autoCompactionStillPressured = trigger === "auto" && postTokens >= compactThresholdTokens(this.deps.config);
     // GitHub #36: the row that reports this swap must be able to show what
     // replaced the prefix — the text itself, the durable item that holds it,
     // and which model/instruction produced it.
@@ -407,29 +428,140 @@ export class ContextManager {
   }
 
   /**
-   * Boundary index: the largest index <= (len - keepRecentMessages) whose item
-   * is a user message. The prefix is items[0..boundary); the tail items[boundary..].
-   * A single-steer session has no user item in that range (its only one sits
-   * before the whole window), so the boundary falls back to the largest
-   * assistant item there — an assistant item starts a block, so its tool
-   * results stay with it in the tail and no tool_call is ever separated from
-   * its result. Returns 0 when no clean boundary exists before the keep-recent
-   * window (caller treats <= 0 as an empty prefix / skip).
+   * Latest user or assistant block at or before the initial recent window,
+   * preferring one with new material in its prefix. A block boundary keeps
+   * tool calls with their results. Returns 0 if none exists.
    */
-  private compactionBoundary(items: readonly HistoryItem[]): number {
-    const raw = items.length - this.deps.config.keepRecentMessages;
+  private compactionBoundary(items: readonly HistoryItem[], pressured: boolean): number {
+    const raw = pressured ? Math.max(1, items.length - this.deps.config.keepRecentMessages) : items.length - this.deps.config.keepRecentMessages;
     const upper = Math.min(raw, items.length - 1);
     for (let i = upper; i >= 1; i -= 1) {
-      if (items[i]!.message.role === "user") {
+      if ((items[i]!.message.role === "user" || items[i]!.message.role === "assistant") &&
+          items.slice(0, i).some((item) => item.kind !== "compact_summary")) {
         return i;
       }
     }
-    for (let i = upper; i >= 1; i -= 1) {
-      if (items[i]!.message.role === "assistant") {
-        return i;
+    if (pressured) {
+      for (let i = upper + 1; i < items.length; i += 1) {
+        if ((items[i]!.message.role === "user" || items[i]!.message.role === "assistant") &&
+            items.slice(0, i).some((item) => item.kind !== "compact_summary")) return i;
       }
+    }
+    // Preserve the existing structural-skip reporting for summary-only prefixes.
+    for (let i = upper; i >= 1; i -= 1) {
+      if (items[i]!.message.role === "user" || items[i]!.message.role === "assistant") return i;
     }
     return 0;
+  }
+
+  private planTail(items: readonly HistoryItem[], boundary: number): { items: HistoryItem[]; changed: boolean } {
+    const tokenizer = this.deps.tokenizer;
+    const budget = Math.max(1, Math.floor(compactThresholdTokens(this.deps.config) * COMPACT_TAIL_THRESHOLD_FRACTION));
+    const userBudget = Math.floor(this.deps.config.contextWindowTokens * COMPACT_USER_WINDOW_FRACTION);
+    const lastUser = items.findLastIndex((item) => item.message.role === "user" && item.kind !== "compact_summary" && item.origin !== "system");
+    const callPaths = new Map<string, string>();
+    for (const item of items) {
+      if (item.message.role !== "assistant") continue;
+      for (const part of item.message.content) {
+        if (part.type !== "tool_call" || !part.input || typeof part.input !== "object") continue;
+        const input = part.input as Record<string, unknown>;
+        const path = input.file_path ?? input.path;
+        if (typeof path === "string") callPaths.set(part.toolCallId, path.slice(0, 256));
+      }
+    }
+    let start = boundary;
+    let changed = false;
+    const tail = items.slice(start);
+    let total = tail.reduce((sum, item) => sum + (item.tokenEstimate ?? estimateMessageTokens(tokenizer, item.message)), 0);
+    const lastAssistant = tail.findLastIndex((item) => item.message.role === "assistant");
+    // Prefer preserving the newest results. Shorten largest older results first,
+    // and shorten assistant text only before the current user turn.
+    const candidates = tail.map((item, index) => ({ item, index, size: estimateMessageTokens(tokenizer, withoutReasoning(item.message)) }))
+      .filter(({ item, index }) => item.message.role === "tool" || (item.message.role === "assistant" && start + index < lastUser))
+      .sort((a, b) => Number(a.index > lastAssistant) - Number(b.index > lastAssistant) || b.size - a.size);
+    for (const { index } of candidates) {
+      if (total <= budget) break;
+      const item = tail[index]!;
+      const msg = item.message;
+      let message: ChatMessage;
+      if (msg.role === "tool") {
+        message = { role: "tool", content: msg.content.map((part) => {
+          const { images: _images, ...rest } = part;
+          const path = callPaths.get(part.toolCallId);
+          const instruction = path && /^(read|read_file)$/i.test(part.toolName)
+            ? `re-read ${path} if needed`
+            : `output summarized${path ? ` (${path})` : ""}; do not re-run unless needed`;
+          const excerpt = index > lastAssistant ? ` ${excerptText(part.text, COMPACT_EXCERPT_CHARS)}` : "";
+          return { ...rest, text: `[${part.toolName}: ${part.text.length} characters; ${instruction}]${excerpt}` };
+        }) };
+      } else if (msg.role === "assistant") {
+        message = { role: "assistant", content: msg.content.map((part) => part.type === "text" ? { ...part, text: "[assistant reply condensed; see summary]" } : part) };
+      } else continue;
+      const old = item.tokenEstimate ?? estimateMessageTokens(tokenizer, msg);
+      const tokenEstimate = estimateMessageTokens(tokenizer, message);
+      if (tokenEstimate >= old) continue;
+      tail[index] = { ...item, message, tokenEstimate, kind: "compaction_redacted" };
+      total -= old - tokenEstimate;
+      changed = true;
+    }
+    while (total > budget && tail.length > 1) {
+      const next = tail.findIndex((item, index) => index > 0 && (item.message.role === "user" || item.message.role === "assistant"));
+      if (next < 0) break;
+      for (const item of tail.splice(0, next)) total -= item.tokenEstimate ?? estimateMessageTokens(tokenizer, item.message);
+      start += next;
+      changed = true;
+    }
+    // Retain the latest human request even when the chain itself fills the tail.
+    if (lastUser >= 0 && lastUser < start) {
+      tail.unshift(items[lastUser]!);
+      changed = true;
+    }
+    let userTokens = tail.reduce((sum, item) => sum + (item.message.role === "user" ? estimateMessageTokens(tokenizer, item.message) : 0), 0);
+    if (userTokens > userBudget) {
+      for (let i = 0; i < tail.length && userTokens > userBudget; i += 1) {
+        const item = tail[i]!;
+        if (item.message.role !== "user") continue;
+        const old = estimateMessageTokens(tokenizer, item.message);
+        const message: ChatMessage = { role: "user", content: "[User message condensed; see summary.]" };
+        const tokenEstimate = estimateMessageTokens(tokenizer, message);
+        if (old <= tokenEstimate) continue;
+        tail[i] = { ...item, message, tokenEstimate, kind: "compaction_redacted" };
+        userTokens -= old - tokenEstimate;
+        changed = true;
+      }
+    }
+    return { items: tail, changed };
+  }
+
+  private summaryInput(items: readonly HistoryItem[], boundary: number, tail: readonly HistoryItem[]): ChatMessage[] {
+    const tokenizer = this.deps.tokenizer;
+    const reserve = Math.min(this.deps.config.outputReserveTokens, Math.floor(this.deps.config.contextWindowTokens * 0.25));
+    const budget = Math.max(1, effectiveWindowTokens(this.deps.config) - reserve - tokenizer.count(COMPACTION_INSTRUCTION) - (this.deps.requestOverheadTokens?.() ?? 0));
+    const originals = new Map(items.map((item) => [item.id, item]));
+    const retained = new Map(tail.map((item) => [item.id, item]));
+    const changed = items.slice(boundary).filter((item) => retained.get(item.id) !== item);
+    const prefix = items.slice(0, boundary).map((item) => withoutReasoning(item.message));
+    const excerpts = changed.map((item) => {
+      const original = originals.get(item.id)!;
+      const text = messageTokenText(withoutReasoning(original.message));
+      return `[${original.message.role}, ${text.length} characters] ${excerptText(text, COMPACT_EXCERPT_CHARS)}`;
+    });
+    const extra = excerpts.length ? `Additional condensed tail material:\n${excerpts.join("\n")}` : "";
+    const prefixSize = prefix.reduce((sum, message) => sum + estimateMessageTokens(tokenizer, message), 0);
+    if (prefixSize + tokenizer.count(extra) <= budget) {
+      return extra ? [...prefix, { role: "user", content: extra }] : prefix;
+    }
+    // Flatten only when necessary: this avoids splitting tool pairs when a
+    // very large prefix must itself be reduced for the summarizer request.
+    const text = [...prefix.map((message) => `[${message.role}] ${excerptText(messageTokenText(message), COMPACT_EXCERPT_CHARS)}`), extra].join("\n");
+    let low = 0;
+    let high = text.length;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if (tokenizer.count(excerptText(text, middle)) <= budget) low = middle;
+      else high = middle - 1;
+    }
+    return [{ role: "user", content: excerptText(text, low) }];
   }
 
   /**
@@ -457,6 +589,13 @@ export class ContextManager {
 }
 
 /** The summarizer needs what was said and done, not the old reasoning (GitHub #41). */
+function excerptText(text: string, maxChars: number): string {
+  if (maxChars <= 0) return "";
+  if (text.length <= maxChars) return text;
+  const half = Math.floor(maxChars / 2);
+  return `${text.slice(0, half)}\n…[${text.length - maxChars} characters omitted]…\n${text.slice(text.length - (maxChars - half))}`;
+}
+
 function withoutReasoning(message: ChatMessage): ChatMessage {
   if (message.role !== "assistant" || !message.content.some((part) => part.type === "reasoning")) return message;
   return { role: "assistant", content: message.content.filter((part) => part.type !== "reasoning") };

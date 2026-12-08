@@ -22,10 +22,13 @@ describe("planEngineSwitchImport", () => {
     const history: HistoryItem[] = [
       item("m1", { message: { role: "user", content: "old" }, kind: "compact_summary" }),
       item("m2", { message: { role: "assistant", content: [] }, kind: "microcompact_cleared" }),
+      item("m3", { message: { role: "user", content: "[User message condensed; see summary.]" }, kind: "compaction_redacted" }),
       item("n1", { message: { role: "user", content: "keep me" } }),
     ];
     const plan = planEngineSwitchImport(history);
-    expect(plan.items.map((i) => i.id)).toEqual(["n1"]);
+    expect(plan.items.map((i) => i.id)).toEqual(["m3", "n1"]);
+    expect(plan.items[0]!.message).toMatchObject({ role: "user", content: expect.stringContaining("old") });
+    expect(plan.items[0]!.message).toMatchObject({ content: expect.stringContaining("request was condensed") });
     // markers dropped by FILTERING do not count as truncation
     expect(plan.truncated).toBe(false);
   });

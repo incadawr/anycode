@@ -114,7 +114,7 @@ export interface HistoryItem {
   message: ChatMessage;
   /** Cached token estimate (items are immutable after append; replacement recomputes). */
   tokenEstimate?: number;
-  kind?: "normal" | "compact_summary" | "microcompact_cleared";
+  kind?: "normal" | "compact_summary" | "microcompact_cleared" | "compaction_redacted";
   /**
    * causal identity (presentation-only, sqlite JSON keeps the whole
    * item as-is — no migration): `turnId` is the HOST-OWNED outer turn UUID
