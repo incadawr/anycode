@@ -7,6 +7,22 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.122] - 2026-12-08
+
+### Added
+
+- Native sessions can load the project's direnv environment for each Bash command. Turn it on in Settings → Tools → **Use direnv for Native Bash** (off by default, or `"tools": { "direnv": true }` in the shared settings file), then run `direnv allow` in the working folder. If direnv is missing or the `.envrc` is blocked, Bash reports the error instead of running the command. Subagents working in their own worktree need `direnv allow` in that worktree as well.
+- The permission mode can be changed while a turn is running for Claude and Codex too: the new choice is shown as pending and applies from the next turn. Native sessions still apply a mode change immediately.
+- Sessions API: `create_session` accepts a permission `mode`, the new `set_session_options` tool changes mode and effort of a running session, and `get_session_status` reports the current and pending mode for every engine. Agents may only keep the mode or switch to `plan` / `read-only` unless the project turns on **Allow agents to raise permission mode** (project menu, off by default, available only together with "Allow agents to open tasks here"). Going back to an older version turns off "Allow agents to open tasks here" for projects with this switch on.
+
+### Fixed
+
+- Reports from background subagents that finish while the parent turn is running are delivered together in one follow-up turn instead of piling up in the prompt queue.
+- Compaction on long tool-heavy turns now summarizes old tool output instead of carrying it verbatim, keeps the current turn's reasoning, and no longer dead-ends in "nothing to compact" while the context keeps growing.
+- A long session that stayed between the cleanup and compaction thresholds no longer loses almost every tool result while compaction never runs. When clearing old tool results stops freeing space, compaction now starts early, and the newest results are not cleared on that step.
+
+Thanks to @gaou-piou for the direnv request (#122) and to @ecadawr for the subagent report, compaction and Sessions API issues (#124, #125, #126, #127).
+
 ## [0.0.121] - 2026-12-07
 
 ### Changed
