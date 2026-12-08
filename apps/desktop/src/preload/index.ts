@@ -39,6 +39,7 @@ import {
 // as mcpConfig above; main owns zod validation + path custody in
 // main/lsp-config-ipc.ts).
 import {
+  COMMUNICATION_AGENT_PROJECTS_ESCALATION_CHANNEL,
   COMMUNICATION_AGENT_PROJECTS_GET_CHANNEL,
   COMMUNICATION_AGENT_PROJECTS_LIST_CHANNEL,
   COMMUNICATION_AGENT_PROJECTS_OFF_CHANNEL,
@@ -1247,6 +1248,8 @@ contextBridge.exposeInMainWorld("anycode", {
     // per-project "Allow agents to open tasks here". The sidebar sends its workspace identity (main canonicalises); Settings sends only main-listed exact keys.
     agentProjectsGet: (workspace: string): Promise<AgentProjectsGetResult> =>
       ipcRenderer.invoke(COMMUNICATION_AGENT_PROJECTS_GET_CHANNEL, { workspace }) as Promise<AgentProjectsGetResult>,
+    agentProjectsSetEscalation: (workspace: string, enabled: boolean): Promise<CommunicationMutationResult> =>
+      ipcRenderer.invoke(COMMUNICATION_AGENT_PROJECTS_ESCALATION_CHANNEL, { workspace, enabled }) as Promise<CommunicationMutationResult>,
     agentProjectsSet: (workspace: string, enabled: boolean): Promise<CommunicationMutationResult> =>
       ipcRenderer.invoke(COMMUNICATION_AGENT_PROJECTS_SET_CHANNEL, { workspace, enabled }) as Promise<CommunicationMutationResult>,
     agentProjectsList: (): Promise<AgentProjectsListResult> =>

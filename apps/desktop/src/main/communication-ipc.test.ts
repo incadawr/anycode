@@ -12,6 +12,7 @@ import { createAgentProjectsStore } from "./communication-agent-projects.js";
 import { mkdtempSync, realpathSync, symlinkSync } from "node:fs";
 import {
   buildCopyConfig,
+  handleAgentProjectsEscalation,
   handleAgentProjectsGet,
   handleAgentProjectsList,
   handleAgentProjectsOff,
@@ -422,18 +423,21 @@ describe("Sessions API IPC — per-project agent-open switch", () => {
     const { deps, agentProjects } = rig();
     const link = join(dir, "link-a");
     symlinkSync(workspaceA, link);
-    expect(await handleAgentProjectsGet(deps, { workspace: workspaceA })).toEqual({ ok: true, enabled: false });
+    expect(await handleAgentProjectsGet(deps, { workspace: workspaceA })).toEqual({ ok: true, enabled: false, allowEscalation: false });
 
+    expect(await handleAgentProjectsEscalation(deps, { workspace: workspaceA, enabled: true })).toMatchObject({ ok: false });
     const set = await handleAgentProjectsSet(deps, { workspace: link, enabled: true });
     expect(set).toMatchObject({ ok: true, view: { agentProjects: [{ key: realpathSync(workspaceA), name: "ws-a" }] } });
     expect(agentProjects.allowedKeys()).toEqual([realpathSync(workspaceA)]);
-    expect(await handleAgentProjectsGet(deps, { workspace: workspaceA })).toEqual({ ok: true, enabled: true });
-    expect(await handleAgentProjectsGet(deps, { workspace: link })).toEqual({ ok: true, enabled: true });
-    expect(await handleAgentProjectsGet(deps, { workspace: workspaceB })).toEqual({ ok: true, enabled: false });
+    expect(await handleAgentProjectsGet(deps, { workspace: workspaceA })).toEqual({ ok: true, enabled: true, allowEscalation: false });
+    expect(await handleAgentProjectsGet(deps, { workspace: link })).toEqual({ ok: true, enabled: true, allowEscalation: false });
+    expect(await handleAgentProjectsGet(deps, { workspace: workspaceB })).toEqual({ ok: true, enabled: false, allowEscalation: false });
 
     expect(await handleAgentProjectsSet(deps, { workspace: "relative/path", enabled: true })).toEqual({ ok: false, reason: "invalid" });
     expect(await handleAgentProjectsSet(deps, { workspace: workspaceA, enabled: true, extra: 1 })).toEqual({ ok: false, reason: "invalid" });
 
+    expect(await handleAgentProjectsEscalation(deps, { workspace: link, enabled: true })).toMatchObject({ ok: true });
+    expect(agentProjects.isEscalationAllowed(workspaceA)).toBe(true);
     const listed = await handleAgentProjectsList(deps, {});
     expect(listed).toMatchObject({ ok: true, projects: [{ key: realpathSync(workspaceA), name: "ws-a" }] });
     if (listed.ok) expect(listed.projects[0]!.displayPath.startsWith("~")).toBe(true);
@@ -442,6 +446,7 @@ describe("Sessions API IPC — per-project agent-open switch", () => {
     expect(agentProjects.isAllowed(workspaceA)).toBe(true);
     expect(await handleAgentProjectsOff(deps, { key: realpathSync(workspaceA) })).toMatchObject({ ok: true, view: { agentProjects: [] } });
     expect(agentProjects.isAllowed(workspaceA)).toBe(false);
+    expect(agentProjects.isEscalationAllowed(workspaceA)).toBe(false);
 
     const env = rig({ env: "/abs/config.json" });
     expect(await handleAgentProjectsSet(env.deps, { workspace: workspaceA, enabled: true })).toEqual({ ok: false, reason: "env_controlled" });

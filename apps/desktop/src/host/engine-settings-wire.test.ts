@@ -488,7 +488,7 @@ describe("— set_engine_preset / set_model routing", () => {
     expect(ui.touches).toContainEqual({ codexFast: true });
   });
 
-  it("refuses a preset change during a turn (between-turns discipline)", async () => {
+  it("defers a preset change during a turn while keeping model changes blocked", async () => {
     const ui = fixture();
     ui.send({ type: "ui_ready" });
     ui.send({ type: "user_message", requestId: "r1", text: "go" });
@@ -498,15 +498,13 @@ describe("— set_engine_preset / set_model routing", () => {
     ui.send({ type: "set_model", model: "gpt-5.4-mini" });
     await ui.settle();
 
-    expect(ui.received.filter((message) => message.type === "mode_change_rejected")).toEqual([
-      { type: "mode_change_rejected", reason: "cannot change permissions during an active turn" },
-    ]);
-    // set_model is silently dropped while busy (its pre-existing discipline).
-    expect(settings(ui.received)).toEqual([]);
+    expect(ui.session.communicationStatus()).toMatchObject({ mode: "ask", pendingMode: "read-only" });
+    expect(settings(ui.received)).toContainEqual(expect.objectContaining({ state: "pending", activePresetId: "read-only" }));
     expect(ui.engine.snapshot()).toEqual({ model: "gpt-5.6-sol", activePresetId: "ask" });
 
     ui.engine.finishTurn();
     await ui.settle();
+    expect(ui.session.communicationStatus()).toMatchObject({ mode: "ask", pendingMode: "read-only" });
   });
 
   // cross-review finding 2 (reproduction first): a codex CHILD
@@ -521,6 +519,7 @@ describe("— set_engine_preset / set_model routing", () => {
     ui.send({ type: "ui_ready" });
     await ui.settle();
 
+    expect(await ui.session.communicationSetOptions({ mode: "workspace", allowEscalation: true })).toMatchObject({ ok: false, reason: "not_allowed" });
     // Narrowing first: even the strictly-narrower direction is refused —
     // freeze means freeze, not a one-way ratchet.
     ui.send({ type: "set_engine_preset", presetId: "read-only" });

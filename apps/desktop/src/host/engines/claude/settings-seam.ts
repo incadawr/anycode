@@ -180,6 +180,12 @@ export class ClaudeSettingsSeam implements EngineSettingsSeam {
     return { ok: true, ...next };
   }
 
+  async selectPresetAndWait(id: string): Promise<EngineSettingsChange> {
+    if (!this.engine.presets().some((preset) => preset.id === id)) return { ok: false, reason: `Unknown Claude permission preset "${id}".` };
+    const current = this.engine.snapshot();
+    return this.beginPending({ ...current, activePresetId: id }, () => this.engine.selectPreset(id));
+  }
+
   selectEffort(effort: string): EngineSettingsChange {
     const rejected = this.validateEffort(effort);
     if (rejected !== null) return rejected;

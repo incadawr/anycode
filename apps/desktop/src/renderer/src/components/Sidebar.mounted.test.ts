@@ -213,3 +213,31 @@ it("draws the commands group with the frameless prompt icon", async () => {
     expect(icon.querySelector("rect")).toBeNull();
   } finally { await cleanup(); }
 });
+
+it("enables the project escalation switch only after opening tasks is allowed and sends IPC", async () => {
+  const setOpen = vi.fn(async () => ({ ok: true }));
+  const setEscalation = vi.fn(async () => ({ ok: true }));
+  (window as unknown as { anycode: unknown }).anycode = {
+    listSessions: async () => [session("history")],
+    communication: { agentProjectsGet: async () => ({ ok: true, enabled: false, allowEscalation: false }), agentProjectsSet: setOpen, agentProjectsSetEscalation: setEscalation },
+  };
+  const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
+  const noop = () => {};
+  try {
+    await act(async () => root.render(createElement(Sidebar, { tabs: [], activeTabId: null, onRenameRequest: noop, onSelectTab: noop, onCloseTab: noop, onTabCreated: noop, onFocusTab: noop, onOpenSettings: noop, collapsed: false, onToggleCollapsed: noop })));
+    const menu = container.querySelector<HTMLButtonElement>('[aria-label^="Project actions:"]')!;
+    await act(async () => menu.click());
+    const item = (label: string) => Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menuitemcheckbox"]')).find(button => button.textContent?.includes(label))!;
+    const escalation = item("Allow agents to raise permission mode");
+    expect(escalation.disabled).toBe(true);
+    await act(async () => item("Allow agents to open tasks here").click());
+    expect(setOpen).toHaveBeenCalledWith("/w", true);
+    expect(escalation.disabled).toBe(false);
+    await act(async () => escalation.click());
+    expect(setEscalation).toHaveBeenCalledWith("/w", true);
+    expect(escalation.getAttribute("aria-checked")).toBe("true");
+    await act(async () => item("Allow agents to open tasks here").click());
+    expect(escalation.disabled).toBe(true);
+    expect(escalation.getAttribute("aria-checked")).toBe("false");
+  } finally { await act(async () => root.unmount()); container.remove(); }
+});

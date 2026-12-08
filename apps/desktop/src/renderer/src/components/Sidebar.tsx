@@ -24,9 +24,9 @@ import { handleCreateTabResult, resolveConnectionMissingAction } from "./Session
 import { pendingResumeRowSets, resumeWithMarker, usePendingResumes } from "../pending-resumes.js";
 import { ConfirmDialog } from "./ConfirmDialog.js";
 import { highlight } from "./highlight.js";
-import { CountPill } from "../ui/index.js";
+import { Button, CountPill } from "../ui/index.js";
 import { ArrowUp, Chevron, Collapse, CommandPrompt, Cube, Dot, Ellipsis, Folder, Gear, Plus, Robot, Search, Spinner, Trash, X } from "./icons.js";
-import { AGENT_PROJECT_SWITCH_LABEL } from "./project-agent-switch.js";
+import { AGENT_PROJECT_ESCALATION_LABEL, AGENT_PROJECT_SWITCH_LABEL } from "./project-agent-switch.js";
 import { AccountBudgetCard } from "./AccountBudgetCard.js";
 
 /** Label fallback when a tab/session has no title (design §2.3). */
@@ -691,7 +691,7 @@ export function deleteOlderNotice(deleted: number, skippedActive: number): strin
 }
 
 /** The project menu's four items (New task / Remove / Delete old tasks / Allow agents) — the roving-focus modulus. */
-export const PROJECT_MENU_ITEM_COUNT = 4;
+export const PROJECT_MENU_ITEM_COUNT = 5;
 
 /** the fourth project-menu item, a checkable switch ("Allow agents to open tasks here"). Pure so the contract is testable without a DOM. */
 export function agentProjectMenuItem(enabled: boolean): { role: "menuitemcheckbox"; checked: boolean; label: string; next: boolean } {
@@ -840,6 +840,7 @@ export function Sidebar({
   const [menuFocusIndex, setMenuFocusIndex] = useState(0);
   // the menu's project is allowed for agents (null = not read yet). Main canonicalises; we only send the workspace identity.
   const [agentAllowed, setAgentAllowed] = useState<boolean | null>(null);
+  const [agentEscalation, setAgentEscalation] = useState(false);
   // pending destructive-confirm request for the shared ConfirmDialog
   // (replaces the two blocking window.confirm calls below).
   const [confirm, setConfirm] = useState<SidebarConfirm | null>(null);
@@ -929,8 +930,9 @@ export function Sidebar({
     menuTriggerRef.current = trigger;
     setMenuFocusIndex(0);
     setAgentAllowed(null);
+    setAgentEscalation(false);
     void window.anycode.communication.agentProjectsGet(workspace).then(
-      (result) => setAgentAllowed(result.ok ? result.enabled : null),
+      (result) => { setAgentAllowed(result.ok ? result.enabled : null); setAgentEscalation(result.ok && result.allowEscalation); },
       () => setAgentAllowed(null),
     );
     setMenuFor({
@@ -1232,11 +1234,11 @@ export function Sidebar({
     switch (event.key) {
       case "ArrowDown":
         event.preventDefault();
-        setMenuFocusIndex((i) => nextRovingIndex(i, 1, PROJECT_MENU_ITEM_COUNT));
+        setMenuFocusIndex((i) => nextRovingIndex(i, 1, agentAllowed ? PROJECT_MENU_ITEM_COUNT : PROJECT_MENU_ITEM_COUNT - 1));
         break;
       case "ArrowUp":
         event.preventDefault();
-        setMenuFocusIndex((i) => nextRovingIndex(i, -1, PROJECT_MENU_ITEM_COUNT));
+        setMenuFocusIndex((i) => nextRovingIndex(i, -1, agentAllowed ? PROJECT_MENU_ITEM_COUNT : PROJECT_MENU_ITEM_COUNT - 1));
         break;
       case "Escape":
         // preventDefault: App's window-level Esc interrupts a running turn unless
@@ -1667,6 +1669,7 @@ export function Sidebar({
                     (result) => {
                       if (result.ok) {
                         setAgentAllowed(item.next);
+                        if (!item.next) setAgentEscalation(false);
                       } else {
                         setNotice(result.reason === "folder_changed"
                           ? "The folder changed while you were confirming trust. Try again."
@@ -1685,6 +1688,18 @@ export function Sidebar({
               </button>
             );
           })()}
+          <Button variant="ghost" type="button" role="menuitemcheckbox" aria-checked={agentEscalation}
+            ref={(el) => { menuItemRefs.current[4] = el; }} tabIndex={menuFocusIndex === 4 ? 0 : -1}
+            className="sidebar-project-menu-item" disabled={agentAllowed !== true}
+            onClick={() => {
+              const workspace = menuFor.workspace;
+              const next = !agentEscalation;
+              void window.anycode.communication.agentProjectsSetEscalation(workspace, next).then((result) => {
+                if (result.ok) setAgentEscalation(next);
+                else { setNotice("Couldn't change the agent permission setting for this project."); setNoticeAction(null); }
+              }, () => { setNotice("Couldn't change the agent permission setting for this project."); setNoticeAction(null); });
+            }}
+          >{agentEscalation ? "✓ " : ""}{AGENT_PROJECT_ESCALATION_LABEL}</Button>
         </div>
       )}
 

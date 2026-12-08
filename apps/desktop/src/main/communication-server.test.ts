@@ -18,7 +18,7 @@ import { createSessionAccessStore } from "./communication-sessions.js";
 import { primeNewSessionPin } from "./session-pin.js";
 import type { AgentDelivery, AgentEnvelope } from "../shared/communication.js";
 import type { AnycodeSettings } from "../shared/settings.js";
-import { createHarness, finishStep, ScriptedModelPort } from "../host/test-harness.js";
+import { createHarness, finishStep, toolStep, ScriptedModelPort } from "../host/test-harness.js";
 import type { Session } from "../host/session.js";
 import { startHostWithActivity } from "../host/activity-forwarding.js";
 import { CORE_ENGINE_CAPABILITIES, type SessionEngine } from "../host/engines/session-engine.js";
@@ -64,7 +64,7 @@ describe("production communication MCP over real SDK HTTP", () => {
     const client = new Client({ name: "portable-supervisor", version: "1" });
     await client.connect(new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL("../../../../examples/agent-communication/stdio.mjs", import.meta.url)), f.discoveryFile] }));
     cleanups.push(() => client.close());
-    expect((await client.listTools()).tools).toHaveLength(12);
+    expect((await client.listTools()).tools).toHaveLength(13);
     expect(value(await client.callTool({ name: "get_session_status", arguments: { sessionId: "allowed" } })).engine).toBe("codex");
   });
   it("reports the main-owned activity through both endpoints", async () => {
@@ -157,7 +157,7 @@ describe("production communication MCP over real SDK HTTP", () => {
     const dir = await mkdtemp(join(tmpdir(), "anycode-status-"));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
     let respond = true;
-    const details = { engine: "core", model: "host-model", effort: "high", steering: { supported: true, ready: true } };
+    let details: { engine: string; model: string; effort: string; mode?: string; pendingMode?: string; steering: { supported: boolean; ready: boolean } } = { engine: "core", model: "host-model", effort: "high", mode: "ask", pendingMode: "read-only", steering: { supported: true, ready: true } };
     const proc = Object.assign(new EventEmitter(), { pid: 123, kill: () => true, postMessage: (message: any) => {
       if (respond && message.operation === "get_session_status") {
         setTimeout(() => proc.emit("message", { type: "communication_response", requestId: message.requestId, result: details }), 350);
@@ -178,7 +178,11 @@ describe("production communication MCP over real SDK HTTP", () => {
     expect(await status()).toMatchObject({ engine: "core", model: "draft", state: "idle" });
     tab.tab.proc = proc as unknown as UtilityProcess;
     expect(await status()).toMatchObject(details);
+    details = { ...details, mode: "read-only" };
+    delete details.pendingMode;
+    expect(await status()).not.toHaveProperty("pendingMode");
     respond = false;
+    expect(await status()).not.toHaveProperty("pendingMode");
     const messageListeners = proc.listenerCount("message");
     const exitListeners = proc.listenerCount("exit");
     expect(await status()).toMatchObject(details);
@@ -300,7 +304,7 @@ describe("production communication MCP over real SDK HTTP", () => {
   });
   it("initializes, lists/calls tools and enforces auth, origin and workspace scope", async () => {
     const f = await fixture();
-    expect((await f.client.listTools()).tools.map((t) => t.name)).toEqual(["list_sessions", "get_session_status", "get_session_result", "send_message", "get_message_status", "wait_for_result", "list_pending_approvals", "answer_approval", "cancel_turn", "list_agent_projects", "create_session", "close_session"]);
+    expect((await f.client.listTools()).tools.map((t) => t.name)).toEqual(["list_sessions", "get_session_status", "set_session_options", "get_session_result", "send_message", "get_message_status", "wait_for_result", "list_pending_approvals", "answer_approval", "cancel_turn", "list_agent_projects", "create_session", "close_session"]);
     expect(value(await f.client.callTool({ name: "list_sessions", arguments: {} })).sessions.map((s: { sessionId: string }) => s.sessionId)).toEqual(["allowed"]);
     expect(value(await f.client.callTool({ name: "get_session_status", arguments: { sessionId: "allowed" } })).state).toBe("idle");
     expect((await f.client.callTool({ name: "send_message", arguments: { sessionId: "forbidden", payload: "no", mode: "next_turn" } })).isError).toBe(true);
@@ -863,7 +867,7 @@ describe("session handles and wait_for_result", () => {
 
   it("tools list has 12 tools in order (close_session last)", async () => {
     const f = await waitFixture();
-    expect((await f.client.listTools()).tools.map((t) => t.name)).toEqual(["list_sessions", "get_session_status", "get_session_result", "send_message", "get_message_status", "wait_for_result", "list_pending_approvals", "answer_approval", "cancel_turn", "list_agent_projects", "create_session", "close_session"]);
+    expect((await f.client.listTools()).tools.map((t) => t.name)).toEqual(["list_sessions", "get_session_status", "set_session_options", "get_session_result", "send_message", "get_message_status", "wait_for_result", "list_pending_approvals", "answer_approval", "cancel_turn", "list_agent_projects", "create_session", "close_session"]);
   });
 
   it("wait_for_result resolves done for messageId", async () => {
@@ -1224,8 +1228,8 @@ describe("External approvals on the Sessions API", () => {
 
 
 describe("Sessions API create_session", () => {
-  type FixtureTab = { sessionId: string; workspace: string; state: string; pid: number };
-  async function createFixture(options: { opened?: Set<string>; exposed?: (id: string) => boolean; closer?: (id: string, tabs: FixtureTab[]) => Promise<CloseSessionOutcome>; creator?: (request: CreateSessionRequest, tabs: FixtureTab[]) => Promise<CreateSessionOutcome>; projects?: string[]; workspaces?: string[]; ready?: boolean; clock?: { now: number }; dispatchTimeoutMs?: number; writeLedger?: (path: string, text: string) => Promise<void> } = {}) {
+  type FixtureTab = { sessionId: string; workspace: string; projectRoot?: string; state: string; pid: number };
+  async function createFixture(options: { opened?: Set<string>; exposed?: (id: string) => boolean; closer?: (id: string, tabs: FixtureTab[]) => Promise<CloseSessionOutcome>; creator?: (request: CreateSessionRequest, tabs: FixtureTab[]) => Promise<CreateSessionOutcome>; projects?: string[]; escalation?: (workspace: string) => boolean; workspaces?: string[]; ready?: boolean; clock?: { now: number }; dispatchTimeoutMs?: number; writeLedger?: (path: string, text: string) => Promise<void> } = {}) {
     const dir = await mkdtemp(join(tmpdir(), "anycode-create-")); cleanups.push(() => rm(dir, { recursive: true, force: true }));
     const discoveryFile = join(dir, "communication.json");
     const tabs: FixtureTab[] = [];
@@ -1246,6 +1250,7 @@ describe("Sessions API create_session", () => {
       manager, userData: dir, config: { workspaces: options.workspaces ?? [], discoveryFile },
       creatorOwnsAdmission: false,
       createSessionByAgent: (input) => creator(input, tabs),
+      ...(options.escalation ? { isProjectEnabled: () => true, isProjectEscalationAllowed: options.escalation } : {}),
       ...(options.projects ? { listAgentProjects: () => options.projects! } : {}),
       ...(options.opened ? { agentOpenedSessions: options.opened } : {}),
       ...(options.exposed ? { isSessionExposed: options.exposed } : {}),
@@ -1261,6 +1266,65 @@ describe("Sessions API create_session", () => {
     return { dir, client, request, tabs, manager };
   }
   const errorText = (result: unknown) => (result as { isError?: boolean; content: Array<{ text: string }> }).content[0]!.text;
+
+  it("enforces core mode restrictions through the public tool while idle and busy", async () => {
+    const f = await createFixture();
+    const h = createHarness({ steps: [toolStep("c1", "Write", { file_path: "/workspace/file", content: "x" }), finishStep()] });
+    cleanups.push(async () => h.close());
+    f.tabs.push({ sessionId: "visible", workspace: f.dir, state: "running", pid: 1 });
+    f.request.mockImplementation(async (_id, op, payload) => (op === "set_session_options" ? await h.session.communicationSetOptions(payload as { mode?: unknown; effort?: unknown }) : h.session.communicationStatus()) as never);
+    const set = (mode: string) => f.client.callTool({ name: "set_session_options", arguments: { sessionId: "visible", mode } });
+    expect(errorText(await set("yolo"))).toContain("not_allowed");
+    h.send({ type: "user_message", requestId: "r1", text: "write" });
+    const request = await h.waitFor((m): m is Extract<import("../shared/protocol.js").HostToUiMessage, { type: "permission_request" }> => m.type === "permission_request");
+    expect(errorText(await set("yolo"))).toContain("not_allowed");
+    expect(value(await set("plan"))).toMatchObject({ result: "applied", status: { mode: "plan" } });
+    h.send({ type: "permission_response", requestId: request.requestId, behavior: "deny" });
+  });
+
+  it("gives distinct guidance for project admission and permission mode refusals", async () => {
+    let modeRefusal = false;
+    const detail = "enable Allow agents to raise permission mode in the project menu or select the mode in the UI";
+    const f = await createFixture({ creator: async () => modeRefusal ? { ok: false, reason: "not_allowed", detail } : { ok: false, reason: "not_allowed" } });
+    const create = () => f.client.callTool({ name: "create_session", arguments: { workspace: f.dir, mode: "yolo" } });
+    const admission = errorText(await create());
+    expect(admission).toContain("Allow agents to open tasks here");
+    expect(admission).not.toContain("raise permission mode");
+    modeRefusal = true;
+    const mode = errorText(await create());
+    expect(mode).toContain(detail);
+    expect(mode).not.toContain("the project does not allow agents to open tasks");
+  });
+
+  it("reads the project escalation switch for each public options call", async () => {
+    let enabled = false;
+    const checked: string[] = [];
+    const f = await createFixture({ escalation: (workspace) => { checked.push(workspace); return enabled; } });
+    const h = createHarness({ steps: [] });
+    cleanups.push(async () => h.close());
+    f.tabs.push({ sessionId: "visible", workspace: f.dir, projectRoot: "/project-root", state: "running", pid: 1 });
+    f.request.mockImplementation(async (_id, op, payload) => (op === "set_session_options" ? await h.session.communicationSetOptions(payload as { mode?: unknown; allowEscalation?: boolean }) : h.session.communicationStatus()) as never);
+    const set = () => f.client.callTool({ name: "set_session_options", arguments: { sessionId: "visible", mode: "yolo" } });
+    expect(errorText(await set())).toContain("not_allowed");
+    expect(checked).toEqual(["/project-root"]);
+    enabled = true;
+    expect(value(await set())).toMatchObject({ result: "applied", status: { mode: "yolo" } });
+    expect(f.request).toHaveBeenLastCalledWith("visible", "set_session_options", { mode: "yolo", allowEscalation: true }, f.dir);
+    enabled = false;
+    expect(value(await f.client.callTool({ name: "set_session_options", arguments: { sessionId: "visible", mode: "plan" } }))).toMatchObject({ result: "applied" });
+    expect(errorText(await set())).toContain("not_allowed");
+    expect((await f.client.callTool({ name: "set_session_options", arguments: { sessionId: "visible", mode: "yolo", allowEscalation: true } })).isError).toBe(true);
+  });
+
+  it("sets options only for an exposed session", async () => {
+    const f = await createFixture({ exposed: id => id !== "hidden" });
+    f.tabs.push({ sessionId: "visible", workspace: f.dir, state: "running", pid: 1 }, { sessionId: "hidden", workspace: f.dir, state: "running", pid: 2 });
+    f.request.mockResolvedValue({ ok: true, result: "pending", status: { mode: "build", pendingMode: "plan" } } as never);
+    expect(value(await f.client.callTool({ name: "set_session_options", arguments: { sessionId: "visible", mode: "plan" } }))).toMatchObject({ result: "pending", status: { pendingMode: "plan" } });
+    expect(f.request).toHaveBeenCalledWith("visible", "set_session_options", { mode: "plan", allowEscalation: false }, f.dir);
+    expect((await f.client.callTool({ name: "set_session_options", arguments: { sessionId: "hidden", mode: "plan" } })).isError).toBe(true);
+    expect((await f.client.callTool({ name: "set_session_options", arguments: { sessionId: "unknown", effort: "high" } })).isError).toBe(true);
+  });
 
   it("list_agent_projects lists the wired projects as rows and keeps an empty schema", async () => {
     const f = await createFixture({ projects: ["/tmp/one", "/tmp/two"] });
@@ -2061,16 +2125,16 @@ describe("Sessions API create_session", () => {
     // Advertised as a plain string: the allowed values are MODEL-dependent, so
     // a static enum here would be a lie for every native engine.
     expect(tool.inputSchema).toMatchObject({
-      properties: { effort: { type: "string" }, fast: { type: "boolean" } },
+      properties: { effort: { type: "string" }, mode: { type: "string" }, fast: { type: "boolean" } },
       additionalProperties: false,
     });
     expect((tool.inputSchema as unknown as { properties: Record<string, unknown> }).properties.effort).not.toHaveProperty("enum");
 
-    const created = value(await f.client.callTool({ name: "create_session", arguments: { workspace: f.dir, engine: "codex", model: "gpt-6.1-terra", effort: "xhigh", fast: false } }));
+    const created = value(await f.client.callTool({ name: "create_session", arguments: { workspace: f.dir, engine: "codex", model: "gpt-6.1-terra", effort: "xhigh", mode: "ask", fast: false } }));
     expect(created.sessionId).toBe("effort-1");
     // Forwarded UNCHANGED — no trimming, no case folding, no enum check in main.
     expect(seen).toHaveLength(1);
-    expect(seen[0]).toMatchObject({ engine: "codex", model: "gpt-6.1-terra", effort: "xhigh", fast: false });
+    expect(seen[0]).toMatchObject({ engine: "codex", model: "gpt-6.1-terra", effort: "xhigh", mode: "ask", fast: false });
 
     // Omitting it stays an omission (the engine's own default applies).
     value(await f.client.callTool({ name: "create_session", arguments: { workspace: f.dir } }));

@@ -86,6 +86,10 @@ export interface SessionStatus extends SessionActivitySnapshot {
   state: SessionActivityState;
   steering: { supported: boolean; ready: boolean; nativeTurnId?: string };
   model: string;
+  /** Applied permission mode (native engines expose their preset id). */
+  mode: string;
+  /** Selected permission mode when it differs from the applied mode. */
+  pendingMode?: string;
   effort: string | null;
   supportedEfforts: string[];
   appliedEffort: string | null;

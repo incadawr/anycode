@@ -1437,6 +1437,7 @@ export interface DesktopState {
    * feature enabled" (`shell?.x ?? true`), never as "everything disabled".
    */
   shell: ShellCapabilitiesProjection | null;
+  pendingReasoningEffort: ReasoningEffort | null;
   reasoningEffort: ReasoningEffort;
   /** Effort levels the current model supports; undefined ⇒ hide the selector. */
   availableEffortLevels: ReasoningEffort[] | undefined;
@@ -5458,6 +5459,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
       workspace: null,
       model: null,
       mode: null,
+      pendingReasoningEffort: null,
       reasoningEffort: "off",
       availableEffortLevels: undefined,
       imageInput: undefined,
@@ -5558,10 +5560,11 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
               sessionId: message.sessionId,
               workspace: message.workspace,
               mode: message.mode,
-              engine: message.engine ?? null,
+                      engine: message.engine ?? null,
               quota: message.engine?.quota ?? null,
               shell: message.shell ?? null,
               model: message.model,
+              pendingReasoningEffort: null,
               reasoningEffort: message.reasoningEffort ?? "off",
               ...(message.effortAdjustment !== undefined ? { notice: { kind: "engine_notice" as const, text: `${message.model} reasoning effort adjusted to ${message.effortAdjustment.to}.` } } : {}),
               availableEffortLevels: message.availableEffortLevels,
@@ -5630,6 +5633,9 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
           case "user_message_invalid":
             // A malformed duplicate can reuse an active requestId; it is not
             // evidence that any earlier turn with that ID was rejected.
+            return;
+          case "reasoning_effort_pending":
+            set({ pendingReasoningEffort: message.effort });
             return;
           case "reasoning_effort_changed":
             set({
@@ -6885,6 +6891,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             const state = get();
             const pending = state.pendingEngineSwitch;
             if (state.engineSwitch && (!pending || pending.requestId !== message.requestId || pending.generation !== message.generation)) return;
+            set({ pendingReasoningEffort: null });
             if (message.projection) {
               const { orchestration, ...projection } = message.projection;
               causalFoldEngaged = message.engine === "core";

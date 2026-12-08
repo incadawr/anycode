@@ -29,6 +29,12 @@ export interface ClaudeSessionRowPatch {
   externalSessionRef?: string;
 }
 
+/** Map the shared settings seam's preset field to the Claude sessions row. */
+export function claudeSessionRowPatch(patch: { title?: string; model?: string; mode?: string; enginePreset?: string; codexFast?: boolean | null }): ClaudeSessionRowPatch {
+  const { enginePreset, codexFast: _codexFast, ...rest } = patch;
+  return { ...rest, ...(enginePreset !== undefined ? { mode: enginePreset } : {}) };
+}
+
 export interface ClaudeSessionRowPort {
   create(id: string, row: Record<string, unknown>): Promise<unknown>;
   touch(id: string, patch: ClaudeSessionRowPatch): Promise<unknown>;

@@ -966,7 +966,7 @@ describe("renderer native-dialog guard (review 15.08)", () => {
 
 describe("agent-open project switch", () => {
   it("project menu renders the fourth checkable item reflecting the bridge state and flipping it", () => {
-    expect(PROJECT_MENU_ITEM_COUNT).toBe(4);
+    expect(PROJECT_MENU_ITEM_COUNT).toBe(5);
     expect(agentProjectMenuItem(false)).toEqual({ role: "menuitemcheckbox", checked: false, label: AGENT_PROJECT_SWITCH_LABEL, next: true });
     expect(agentProjectMenuItem(true)).toEqual({ role: "menuitemcheckbox", checked: true, label: AGENT_PROJECT_SWITCH_LABEL, next: false });
     // The Settings pane quotes this label back to the user, so it is the one source of the wording.
@@ -974,6 +974,8 @@ describe("agent-open project switch", () => {
     const source = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8");
     expect(source).toMatch(/agentProjectsGet\(menuFor\.workspace\)|agentProjectsGet\(workspace\)/);
     expect(source).toMatch(/agentProjectsSet\(/);
+    expect(source).toMatch(/agentProjectsSetEscalation\(workspace, next\)/);
+    expect(source).toMatch(/disabled=\{agentAllowed !== true\}/);
     expect(source).toMatch(/menuItemRefs\.current\[3\]/);
   });
 

@@ -673,6 +673,7 @@ declare global {
         setSessionHandle(tabId: string, handle: string | null): Promise<CommunicationHandleResult>;
         setSessionApprovals(tabId: string, enabled: boolean): Promise<CommunicationMutationResult>;
         agentProjectsGet(workspace: string): Promise<AgentProjectsGetResult>;
+        agentProjectsSetEscalation(workspace: string, enabled: boolean): Promise<CommunicationMutationResult>;
         agentProjectsSet(workspace: string, enabled: boolean): Promise<CommunicationMutationResult>;
         agentProjectsList(): Promise<AgentProjectsListResult>;
         agentProjectsOff(key: string): Promise<CommunicationMutationResult>;

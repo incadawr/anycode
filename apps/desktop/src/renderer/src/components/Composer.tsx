@@ -2915,7 +2915,7 @@ export function Composer() {
   }
 
   function handleEnginePresetPick(presetId: string): void {
-    if (engineControlDisabled(turn.status, queueInFlight, ready)) {
+    if (!ready) {
       return;
     }
     sendToHost({ type: "set_engine_preset", presetId });
@@ -3304,7 +3304,7 @@ export function Composer() {
             <EnginePresetMenu
               permissions={engine.permissions}
               pendingPresetId={pendingEngineChange?.activePresetId}
-              disabled={engineControlDisabled(turn.status, queueInFlight, ready)}
+              disabled={!ready}
               onPick={handleEnginePresetPick}
             />
           )}

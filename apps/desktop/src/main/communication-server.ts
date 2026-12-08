@@ -36,6 +36,7 @@ const configSchema = z.object({
 /** Live (settings-driven) communication config, validated by the same schema. */
 export type LiveCommunicationConfig = z.input<typeof configSchema>;
 const sessionSchema = z.object({ sessionId: z.string().min(1) }).strict();
+const sessionOptionsSchema = z.object({ sessionId: z.string().min(1), effort: z.unknown().optional(), mode: z.unknown().optional() }).strict();
 const messageSchema = z.object({
   sessionId: z.string().min(1), payload: z.string().min(1).max(32000),
   mode: z.enum(["next_turn", "steer"]), kind: z.enum(["agent_message", "task_result"]).default("agent_message"),
@@ -64,6 +65,7 @@ const createSessionSchema = z.object({
    * unclassified schema error instead.
    */
   effort: z.unknown().optional(),
+  mode: z.unknown().optional(),
   fast: z.boolean().optional(),
   handle: z.string().max(200).optional(),
   firstMessage: z.string().min(1).max(32000).optional(),
@@ -90,7 +92,7 @@ const CLOSE_REFUSAL_TEXT: { [K in CloseSessionRefusal]: string } = {
 };
 const closeRefusal = (code: CloseSessionRefusal) => new Error(`close_session ${code}: ${CLOSE_REFUSAL_TEXT[code]}`);
 /** fixed create_session refusal codes, prefixed in error text. */
-export type CreateSessionRefusal = "not_allowed" | "project_not_enabled" | "not_trusted" | "folder_not_found" | "rate_limited" | "too_many" | "not_ready" | "invalid_model" | "invalid_effort" | "invalid_account" | "invalid_argument";
+export type CreateSessionRefusal = "not_allowed" | "project_not_enabled" | "not_trusted" | "folder_not_found" | "rate_limited" | "too_many" | "not_ready" | "invalid_model" | "invalid_effort" | "invalid_mode" | "invalid_account" | "invalid_argument";
 export type CreateSessionRequest = {
   workspace: string;
   engine?: "core" | "codex" | "claude";
@@ -99,6 +101,7 @@ export type CreateSessionRequest = {
   account?: string;
   /** Kept raw until the shared validator classifies it (see `createSessionSchema`). */
   effort?: unknown;
+  mode?: unknown;
   fast?: boolean;
   handle?: string;
   firstMessage?: string;
@@ -111,7 +114,7 @@ export type CreateSessionRequest = {
 export type CreateSessionOutcome = { ok: true; sessionId: string; tabId: string; handle?: string; delivery?: { state: string; messageId?: string } } | { ok: false; reason: CreateSessionRefusal; detail?: string; sessionId?: string; tabId?: string };
 const CREATE_REFUSAL_TEXT: { [K in CreateSessionRefusal]: string } = {
   project_not_enabled: "the project does not allow agents to open tasks here; turn on 'Allow agents to open tasks here' in the sidebar project menu",
-  not_allowed: "the project does not allow agents to open tasks (sidebar project menu, off by default)",
+  not_allowed: "the project does not allow agents to open tasks; enable 'Allow agents to open tasks here' in the sidebar project menu",
   not_trusted: "the folder is not trusted in AnyCode; use the project sidebar menu to turn on 'Allow agents to open tasks here' and trust the folder, or open the folder and approve its project settings",
   folder_not_found: "the workspace folder does not exist",
   rate_limited: `at most ${CREATE_SESSION_RATE_LIMIT} sessions per minute`,
@@ -119,11 +122,17 @@ const CREATE_REFUSAL_TEXT: { [K in CreateSessionRefusal]: string } = {
   not_ready: "AnyCode could not open the tab right now (engine not signed in or tab limit reached)",
   invalid_model: "the requested model is not one this session can run (for the core engine, model picks exactly one provider connection — by connection id, its label, providerId/model, or a model id the connection offers; for codex/claude it must be a model the engine's account offers, by alias or full id)",
   invalid_effort: "reasoning effort is not supported",
+  invalid_mode: "permission mode is not supported",
   invalid_argument: "the requested argument is not supported",
   invalid_account: "the requested Codex account does not name exactly one configured account (pass a profile id or its label from Settings → Codex; omitting it uses the default account)",
 };
-const createRefusal = (code: CreateSessionRefusal, detail?: string) =>
-  new Error(`create_session ${code}: ${CREATE_REFUSAL_TEXT[code]}${detail === undefined || detail === "" ? "" : ` — ${detail}`}`);
+const createRefusal = (code: CreateSessionRefusal, detail?: string) => {
+  // A posture refusal carries actionable mode guidance; the admission default
+  // instead tells the caller how to enable opening tasks in the project.
+  const message = code === "not_allowed" && detail ? detail
+    : `${CREATE_REFUSAL_TEXT[code]}${detail === undefined || detail === "" ? "" : ` — ${detail}`}`;
+  return new Error(`create_session ${code}: ${message}`);
+};
 /** the one message the approval tools use when the per-session switch is off. Clients match on it. */
 export const EXTERNAL_APPROVAL_OFF = "External approval is off for this session";
 /** most approvals one `list_pending_approvals` call returns. */
@@ -137,6 +146,7 @@ const answerApprovalSchema = z.object({
 const tools = [
   { name: "list_sessions", description: "List allowed live GUI sessions; no transcript or credentials.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
   { name: "get_session_status", description: "Get engine and running/idle status for an allowed session.", inputSchema: { type: "object", properties: { sessionId: { type: "string" } }, required: ["sessionId"], additionalProperties: false } },
+  { name: "set_session_options", description: "Set effort and/or permission mode on a shared session. During a busy turn Core mode changes apply immediately; native preset and effort changes wait for the next turn. The result is applied or pending. Permission widening requires a UI selection or the project setting Allow agents to raise permission mode; otherwise not_allowed. Invalid values report the allowed list.", inputSchema: { type: "object", properties: { sessionId: { type: "string" }, effort: { type: "string" }, mode: { type: "string" } }, required: ["sessionId"], additionalProperties: false } },
   { name: "get_session_result", description: "Read only latest completed public assistant text and terminal/turn identity. No reasoning or transcript. History recovery is unverified; delivery correlation does not prove application.", inputSchema: { type: "object", properties: { sessionId: { type: "string" } }, required: ["sessionId"], additionalProperties: false } },
   { name: "send_message", description: "Send an authenticated agent envelope. next_turn queues for the following turn; Core steer is queued first and injected at the next loop boundary, and Stop can reject it before insertion. Replies may carry deliveryKind (core_seam, next_turn or native_input: where the message went) and, on a refused steer, reasonCode (core_seam_inactive). Acknowledged does not prove the model read or obeyed it.", inputSchema: { type: "object", properties: { sessionId: { type: "string" }, payload: { type: "string", minLength: 1, maxLength: 32000 }, mode: { enum: ["next_turn", "steer"] }, kind: { enum: ["agent_message", "task_result"] }, correlationId: { type: "string" }, replyTo: { type: "string" }, idempotencyKey: { type: "string" } }, required: ["sessionId", "payload", "mode"], additionalProperties: false } },
   { name: "get_message_status", description: "Read delivery state (including deliveryKind and reasonCode when the recipient reported them). Unknown means do not blindly retry; the model may have received it.", inputSchema: { type: "object", properties: { messageId: { type: "string" } }, required: ["messageId"], additionalProperties: false } },
@@ -145,7 +155,7 @@ const tools = [
   { name: "answer_approval", description: "Allow or deny one pending tool request of a session whose External approvals switch is on. First answer wins (UI or this tool); a later answer reports already_answered. No 'always allow' from outside AnyCode.", inputSchema: { type: "object", properties: { sessionId: { type: "string" }, approvalId: { type: "string", minLength: 1, maxLength: 100 }, decision: { enum: ["allow", "deny"] } }, required: ["sessionId", "approvalId", "decision"], additionalProperties: false } },
   { name: "cancel_turn", description: "Stop the running turn of an allowed session, like the Stop button: queued agent messages are rejected and parked approvals are denied. Idle is not an error (cancelled:false, reason:idle). Needs only the Sessions API switch.", inputSchema: { type: "object", properties: { sessionId: { type: "string" } }, required: ["sessionId"], additionalProperties: false } },
   { name: "list_agent_projects", description: "Read-only discovery for create_session: lists the folders whose canonical path has 'Allow agents to open tasks here' switched on (sidebar project menu, off by default). Answers an empty list when the store is not wired (env-file mode).", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
-  { name: "create_session", description: "Open a new tab in a project where the user switched on 'Allow agents to open tasks here' (sidebar project menu, off by default; trusted folders only; at most 5 per minute and a configurable limit on active agent-opened tabs (default 8); only successful creations count towards the per-minute limit). The new session is shared immediately. model picks what the new session runs: for engine \"core\" (the default) it selects the configured provider connection — by connection id, its label, providerId/model, or a model id that connection offers — and an unknown or ambiguous value is refused with invalid_model, whose text lists the candidates; omit model to use the active connection. For \"codex\"/\"claude\" model is applied and confirmed on that engine before the session is shared: either id its catalog carries is accepted (the short alias or the full model id), and a value the account does not offer is refused with invalid_model, whose text lists the ids it does offer — never a silent switch to the engine default. Optional account (engine \"codex\" only) picks the Codex account the session runs on: a profile id or its label from Settings → Codex; an unknown or ambiguous value is refused with invalid_account, whose text lists the candidates; omit it to start on the account marked as default. Optional effort sets the session's reasoning effort for the whole session (a string; the allowed values are model-dependent, so there is no fixed list here) — it is validated exactly against the selected model's advertised levels and an unsupported or malformed value is refused with invalid_effort, whose text names the engine, model, requested value and the complete allowed list; a model that advertises no levels refuses every explicit effort. Omitting effort keeps the engine's own default and the connection's settings. Optional fast (Codex only) enables or disables Fast mode for this session; Fast is quicker but consumes the usage limit faster. Optional firstMessage is delivered like send_message next_turn and returns messageId (explicit error, naming the session and tab ids, if the host was not ready within 10 s or the delivery failed; the tab exists then). Errors start with a code: not_allowed, project_not_enabled (the project's \"Allow agents to open tasks here\" is off), not_trusted, folder_not_found, rate_limited, too_many, not_ready, invalid_model, invalid_effort, invalid_account, invalid_argument.", inputSchema: { type: "object", properties: { workspace: { type: "string", minLength: 1, maxLength: 4096 }, engine: { enum: ["core", "codex", "claude"] }, model: { type: "string", minLength: 1, maxLength: 128 }, effort: { type: "string", minLength: 1, maxLength: 64 }, fast: { type: "boolean" }, account: { type: "string", minLength: 1, maxLength: 128 }, handle: { type: "string", maxLength: 200 }, firstMessage: { type: "string", minLength: 1, maxLength: 32000 } }, required: ["workspace"], additionalProperties: false } },
+  { name: "create_session", description: "Open a new tab in a project where the user switched on 'Allow agents to open tasks here' (sidebar project menu, off by default; trusted folders only; at most 5 per minute and a configurable limit on active agent-opened tabs (default 8); only successful creations count towards the per-minute limit). The new session is shared immediately. model picks what the new session runs: for engine \"core\" (the default) it selects the configured provider connection — by connection id, its label, providerId/model, or a model id that connection offers — and an unknown or ambiguous value is refused with invalid_model, whose text lists the candidates; omit model to use the active connection. For \"codex\"/\"claude\" model is applied and confirmed on that engine before the session is shared: either id its catalog carries is accepted (the short alias or the full model id), and a value the account does not offer is refused with invalid_model, whose text lists the ids it does offer — never a silent switch to the engine default. Optional account (engine \"codex\" only) picks the Codex account the session runs on: a profile id or its label from Settings → Codex; an unknown or ambiguous value is refused with invalid_account, whose text lists the candidates; omit it to start on the account marked as default. Optional effort sets the session's reasoning effort for the whole session (a string; the allowed values are model-dependent, so there is no fixed list here) — it is validated exactly against the selected model's advertised levels and an unsupported or malformed value is refused with invalid_effort, whose text names the engine, model, requested value and the complete allowed list; a model that advertises no levels refuses every explicit effort. Omitting effort keeps the engine's own default and the connection's settings. Optional mode selects an engine permission mode; unsupported values return invalid_mode with allowed ids, and widening permissions requires a UI selection or the project setting Allow agents to raise permission mode. Optional fast (Codex only) enables or disables Fast mode for this session; Fast is quicker but consumes the usage limit faster. Optional firstMessage is delivered like send_message next_turn and returns messageId (explicit error, naming the session and tab ids, if the host was not ready within 10 s or the delivery failed; the tab exists then). Errors start with a code: not_allowed, project_not_enabled (the project's \"Allow agents to open tasks here\" is off), not_trusted, folder_not_found, rate_limited, too_many, not_ready, invalid_model, invalid_effort, invalid_mode, invalid_account, invalid_argument.", inputSchema: { type: "object", properties: { workspace: { type: "string", minLength: 1, maxLength: 4096 }, engine: { enum: ["core", "codex", "claude"] }, model: { type: "string", minLength: 1, maxLength: 128 }, effort: { type: "string", minLength: 1, maxLength: 64 }, mode: { type: "string", minLength: 1, maxLength: 64 }, fast: { type: "boolean" }, account: { type: "string", minLength: 1, maxLength: 128 }, handle: { type: "string", maxLength: 200 }, firstMessage: { type: "string", minLength: 1, maxLength: 32000 } }, required: ["workspace"], additionalProperties: false } },
   { name: "close_session", description: "Close a shared tab opened by create_session, through the same path as closing it in the UI. A running turn must be stopped with cancel_turn first. Errors start with a code: not_allowed (including env-file mode), not_found (unknown, closing or not shared), not_agent_opened (user tab), busy (running turn or host not ready), last_tab (open another tab first).", inputSchema: { type: "object", properties: { sessionId: { type: "string", minLength: 1 } }, required: ["sessionId"], additionalProperties: false } },
 ];
 
@@ -162,6 +172,7 @@ export interface CommunicationServerOptions {
    * Absent (legacy env-file mode, standalone embedders) = no project gate.
    */
   isProjectEnabled?: (workspace: string) => boolean;
+  isProjectEscalationAllowed?: (workspace: string) => boolean;
   /** Session handle of a session (main-owned). Absent = `list_sessions` carries no `handle` key at all. */
   handleOf?: (sessionId: string) => string | undefined;
   /** Delay between host polls inside wait_for_result (tests shorten it). */
@@ -618,6 +629,13 @@ export async function startCommunicationServer(options: CommunicationServerOptio
         const input = sessionSchema.parse(raw); const tab = await requireSession(input.sessionId);
         return resolveStatus(tab);
       }
+      case "set_session_options": {
+        const input = sessionOptionsSchema.parse(raw);
+        const tab = await requireSession(input.sessionId);
+        const outcome = await options.manager.communicationRequest(input.sessionId, name, { ...(input.effort !== undefined ? { effort: input.effort } : {}), ...(input.mode !== undefined ? { mode: input.mode } : {}), allowEscalation: options.isProjectEnabled?.(tab.projectRoot ?? tab.workspace) === true && options.isProjectEscalationAllowed?.(tab.projectRoot ?? tab.workspace) === true }, tab.workspace) as { ok: boolean; result?: string; status?: unknown; reason?: string; detail?: string };
+        if (!outcome?.ok) throw new Error(`set_session_options ${outcome?.reason ?? "not_ready"}: ${outcome?.detail ?? "session unavailable"}`);
+        return { sessionId: input.sessionId, result: outcome.result, status: outcome.status };
+      }
       case "get_session_result": {
         const input = sessionSchema.parse(raw); const tab = await requireSession(input.sessionId);
         const result = await options.manager.communicationRequest(input.sessionId, name, undefined, tab.workspace);
@@ -666,7 +684,7 @@ export async function startCommunicationServer(options: CommunicationServerOptio
         const create = async () => {
           let created: CreateSessionOutcome;
           try {
-            created = await createByAgent({ workspace: resolved, ...(input.engine ? { engine: input.engine } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort !== undefined ? { effort: input.effort } : {}), ...(input.fast !== undefined ? { fast: input.fast } : {}), ...(input.account !== undefined ? { account: input.account } : {}), ...(input.handle !== undefined ? { handle: input.handle } : {}) });
+            created = await createByAgent({ workspace: resolved, ...(input.engine ? { engine: input.engine } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort !== undefined ? { effort: input.effort } : {}), ...(input.mode !== undefined ? { mode: input.mode } : {}), ...(input.fast !== undefined ? { fast: input.fast } : {}), ...(input.account !== undefined ? { account: input.account } : {}), ...(input.handle !== undefined ? { handle: input.handle } : {}) });
           } catch { throw createRefusal("not_ready"); }
           return created;
         };

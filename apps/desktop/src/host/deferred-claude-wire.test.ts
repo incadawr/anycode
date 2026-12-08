@@ -1,3 +1,8 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Client, StreamableHTTPClientTransport } from "@anycode/core/communication-mcp";
+import { startCommunicationServer } from "../main/communication-server.js";
 import { expect, it } from "vitest";
 import { MessageChannel, type MessagePort as NodeMessagePort } from "node:worker_threads";
 import { SessionPermissionRules } from "@anycode/core";
@@ -140,6 +145,148 @@ async function wireFixture() {
   send({ type: "ui_ready" });
   return { transport, received, send, settle, close, session };
 }
+
+it("holds the next Claude input until a deferred preset is acknowledged", async () => {
+  const { transport, send, settle, close, session } = await wireFixture();
+  try {
+    send({ type: "user_message", requestId: "a", text: "first" });
+    await settle();
+    send({ type: "set_engine_preset", presetId: "workspace" });
+    await settle();
+    expect(session.communicationStatus()).toMatchObject({ mode: "ask", pendingMode: "workspace" });
+    expect(transport.controls).toHaveLength(0);
+    transport.finish();
+    await settle();
+    expect(transport.controls.at(-1)).toEqual({ subtype: "set_permission_mode", request: { mode: "acceptEdits" } });
+    send({ type: "user_message", requestId: "b", text: "second" });
+    await settle();
+    expect(transport.inputs).toHaveLength(1);
+    transport.acceptControl();
+    await settle();
+    expect(transport.inputs).toHaveLength(2);
+    expect(session.communicationStatus().mode).toBe("workspace");
+    transport.finish();
+    await settle();
+  } finally { await close(); }
+});
+
+it("rejects UI preset changes while the workspace is relocating", async () => {
+  const { transport, send, settle, close, session, received } = await wireFixture();
+  try {
+    (session as unknown as { relocating: boolean }).relocating = true;
+    send({ type: "set_engine_preset", presetId: "read-only" });
+    await settle();
+    expect(received).toContainEqual(expect.objectContaining({ type: "mode_change_rejected", reason: expect.stringContaining("relocation") }));
+    expect(session.communicationStatus()).not.toHaveProperty("pendingMode");
+    expect(transport.controls).toHaveLength(0);
+  } finally { await close(); }
+});
+
+it("defers an MCP narrowing until the next Claude input", async () => {
+  const { transport, send, settle, close, session } = await wireFixture();
+  const dir = await mkdtemp(join(tmpdir(), "anycode-mcp-claude-"));
+  const manager = { listTabs: () => [{ sessionId: "session", workspace: dir, state: "running", pid: 1 }], communicationRequest: async (_id: string, op: string, payload?: unknown) => op === "set_session_options" ? session.communicationSetOptions(payload as { mode?: unknown }) : session.communicationStatus() };
+  const service = await startCommunicationServer({ manager, userData: dir, config: { workspaces: [dir], discoveryFile: join(dir, "endpoint.json") } });
+  const discovery = JSON.parse(await readFile(service.discoveryFile, "utf8")) as { url: string; token: string };
+  const client = new Client({ name: "native-options-test", version: "1" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(discovery.url), { requestInit: { headers: { Authorization: `Bearer ${discovery.token}` } } }));
+  const set = (mode: string) => client.callTool({ name: "set_session_options", arguments: { sessionId: "session", mode } });
+  const content = (result: unknown) => (result as { content: Array<{ text: string }> }).content[0]!.text;
+  try {
+    expect(content(await set("workspace"))).toContain("not_allowed");
+    send({ type: "user_message", requestId: "a", text: "first" });
+    await settle();
+    expect(content(await set("workspace"))).toContain("not_allowed");
+    expect(JSON.parse(content(await set("read-only")))).toMatchObject({ result: "pending", status: { mode: "ask", pendingMode: "read-only" } });
+    expect(transport.controls).toHaveLength(0);
+    transport.finish();
+    await settle();
+    expect(transport.controls.at(-1)).toEqual({ subtype: "set_permission_mode", request: { mode: "plan" } });
+    send({ type: "user_message", requestId: "b", text: "second" });
+    await settle();
+    expect(transport.inputs).toHaveLength(1);
+    transport.acceptControl();
+    await settle();
+    expect(transport.inputs).toHaveLength(2);
+    expect(session.communicationStatus().mode).toBe("read-only");
+    transport.finish();
+    await settle();
+  } finally { await client.close(); await service.close(); await rm(dir, { recursive: true, force: true }); await close(); }
+});
+
+it("only configures a broader first-turn Claude preset with project authorization", async () => {
+  const { transport, settle, close, session } = await wireFixture();
+  try {
+    expect(await session.communicationSetMode("workspace")).toMatchObject({ ok: false, reason: "not_allowed" });
+    const pending = session.communicationSetMode("workspace", true);
+    await settle();
+    expect(transport.controls.at(-1)).toEqual({ subtype: "set_permission_mode", request: { mode: "acceptEdits" } });
+    transport.acceptControl();
+    expect(await pending).toMatchObject({ ok: true, status: { mode: "workspace" } });
+  } finally { await close(); }
+});
+
+it("permits authorized Claude widening idle and at the next turn boundary", async () => {
+  const { transport, send, settle, close, session } = await wireFixture();
+  try {
+    expect(await session.communicationSetOptions({ mode: "workspace" })).toMatchObject({ ok: false, reason: "not_allowed" });
+    const idle = session.communicationSetOptions({ mode: "workspace", allowEscalation: true });
+    await settle();
+    expect(transport.controls.at(-1)).toEqual({ subtype: "set_permission_mode", request: { mode: "acceptEdits" } });
+    expect(await session.communicationSetOptions({ mode: "workspace", allowEscalation: true })).toMatchObject({ ok: false, reason: "not_ready" });
+    transport.acceptControl();
+    expect(await idle).toMatchObject({ ok: true, result: "applied", status: { mode: "workspace" } });
+    const narrow = session.communicationSetOptions({ mode: "read-only" });
+    await settle();
+    transport.acceptControl();
+    expect(await narrow).toMatchObject({ ok: true });
+    send({ type: "user_message", requestId: "a", text: "first" });
+    await settle();
+    expect(await session.communicationSetOptions({ mode: "workspace", allowEscalation: true })).toMatchObject({ ok: true, result: "pending", status: { mode: "read-only", pendingMode: "workspace" } });
+    transport.finish();
+    await settle();
+    expect(transport.controls.at(-1)).toEqual({ subtype: "set_permission_mode", request: { mode: "acceptEdits" } });
+    send({ type: "user_message", requestId: "b", text: "second" });
+    await settle();
+    expect(transport.inputs).toHaveLength(1);
+    transport.acceptControl();
+    await settle();
+    expect(transport.inputs).toHaveLength(2);
+    expect(session.communicationStatus().mode).toBe("workspace");
+    transport.finish();
+    await settle();
+  } finally { await close(); }
+});
+
+it("does not let MCP undo a queued UI narrowing during a turn", async () => {
+  const { transport, send, settle, close, session } = await wireFixture();
+  try {
+    send({ type: "user_message", requestId: "a", text: "first" });
+    await settle();
+    send({ type: "set_engine_preset", presetId: "read-only" });
+    await settle();
+    expect(await session.communicationSetOptions({ mode: "ask" })).toMatchObject({ ok: false, reason: "not_allowed" });
+    expect(session.communicationStatus()).toMatchObject({ mode: "ask", pendingMode: "read-only" });
+    transport.finish();
+    await settle();
+    expect(transport.controls.at(-1)).toEqual({ subtype: "set_permission_mode", request: { mode: "plan" } });
+    transport.acceptControl();
+    await settle();
+  } finally { await close(); }
+});
+
+it("does not let MCP undo an unacknowledged idle UI narrowing", async () => {
+  const { transport, send, settle, close, session } = await wireFixture();
+  try {
+    send({ type: "set_engine_preset", presetId: "read-only" });
+    await settle();
+    expect(await session.communicationSetOptions({ mode: "ask" })).toMatchObject({ ok: false, reason: "not_allowed" });
+    expect(transport.controls).toHaveLength(1);
+    transport.acceptControl();
+    await settle();
+    expect(session.communicationStatus().mode).toBe("read-only");
+  } finally { await close(); }
+});
 
 it("hands out the session reference only for a known task of this Claude session", async () => {
   const { received, send, settle, close, session } = await wireFixture();

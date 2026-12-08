@@ -515,7 +515,7 @@ import { projectClaudeHistory } from "./engines/claude/history-projection.js";
 import { readHostProcessOwnership as readClaudeHostProcessOwnership } from "./engines/claude/process-ownership.js";
 import { ClaudeSettingsSeam } from "./engines/claude/settings-seam.js";
 import { ClaudeShadowTranscriptEngine, SqliteClaudeShadowTranscript } from "./engines/claude/shadow-transcript.js";
-import { ClaudeSessionRowWriter } from "./engines/claude/session-row.js";
+import { ClaudeSessionRowWriter, claudeSessionRowPatch } from "./engines/claude/session-row.js";
 import { createCodexSessionTitlePersistence } from "./session-title-persistence.js";
 import { type CompactionRecordSeam } from "./compaction-records.js";
 import { claudeAgentPermissionMode, claudeChildPresetId, codexChildPosture, nativePeerAuthorityMode } from "./engines/child-permission-map.js";
@@ -2959,8 +2959,7 @@ async function bootClaudeSession(
     shell,
     persistence: {
       touch(patch) {
-        const { enginePreset, ...rest } = patch;
-        const row = { ...rest, ...(enginePreset !== undefined ? { mode: enginePreset } : {}) };
+        const row = claudeSessionRowPatch(patch);
         // Buffered until the row exists (native-first); serialized behind the
         // CREATE once it does. The returned promise settles once the buffered
         // write has actually run (see ClaudeSessionRowWriter.touch).
@@ -5313,6 +5312,11 @@ process.parentPort.on("message", (event) => {
           // RESULTS so their code survives the IPC boundary intact.
           case SET_SESSION_FAST_OPERATION: result = await session.communicationSetFast(communication.payload); break;
           case "set_session_effort": result = await session.communicationSetEffort(communication.payload); break;
+          case "set_session_mode": {
+            const payload = communication.payload as { mode?: unknown; allowEscalation?: unknown };
+            result = await session.communicationSetMode(payload?.mode, payload?.allowEscalation === true); break;
+          }
+          case "set_session_options": result = await session.communicationSetOptions(communication.payload as { mode?: unknown; effort?: unknown; allowEscalation?: boolean }); break;
           // Internal main→host (never a public MCP tool): applies + CONFIRMS the
           // model a freshly created session was asked to run, before it is
           // published. An id this account does not offer is a structured

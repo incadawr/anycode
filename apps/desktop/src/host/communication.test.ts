@@ -8,7 +8,7 @@ import {
   type CatalogProviderEntry,
   type ReasoningEffort,
 } from "@anycode/core";
-import { createHarness, textStep, toolStep, MemFs, nodeWirePort } from "./test-harness.js";
+import { createHarness, textStep, toolStep, finishStep, MemFs, nodeWirePort } from "./test-harness.js";
 import type { SessionEngine } from "./engines/session-engine.js";
 import { CORE_ENGINE_CAPABILITIES } from "./engines/session-engine.js";
 import { IpcPermissionBroker } from "./permission-broker.js";
@@ -614,7 +614,7 @@ class NativeEffortEngine implements SessionEngine, EngineSettingsSeam {
   }
 
   models() { return this.catalog.map((entry) => ({ id: entry.id, label: entry.label ?? entry.id, ...(entry.efforts !== undefined ? { efforts: [...entry.efforts] } : {}) })); }
-  presets() { return [{ id: "ask", label: "Ask", description: "asks before acting" }]; }
+  presets() { return [{ id: "ask", label: "Ask", description: "asks before acting" }, { id: "workspace", label: "Workspace", description: "workspace access" }]; }
   snapshot(): SeamSnapshot { return { ...this.applied }; }
   pendingSnapshot(): SeamSnapshot | null { return this.pending === null ? null : { ...this.pending }; }
 
@@ -634,7 +634,7 @@ class NativeEffortEngine implements SessionEngine, EngineSettingsSeam {
   }
 
   selectPreset(id: string): EngineSettingsChange {
-    if (id !== "ask") return { ok: false, reason: `Unknown Codex permission preset "${id}".` };
+    if (id !== "ask" && id !== "workspace") return { ok: false, reason: `Unknown Codex permission preset "${id}".` };
     this.chosen = { ...this.chosen, activePresetId: id };
     return this.markPending();
   }
@@ -730,6 +730,61 @@ describe("session speed configuration", () => {
 });
 
 describe("session effort configuration and status", () => {
+  it("applies idle options and queues busy options for the boundary", async () => {
+    const h = createHarness({ steps: [toolStep("c1", "Write", { file_path: "/workspace/file", content: "x" }), finishStep()], reasoningSupported: true, availableEffortLevels: ["low", "high"], selectedEffort: "low" });
+    try {
+      expect(await h.session.communicationSetOptions({ effort: "high" })).toMatchObject({ ok: true, result: "applied" });
+      h.send({ type: "user_message", requestId: "r1", text: "write" });
+      const req = await h.waitFor((m): m is Extract<HostToUiMessage, { type: "permission_request" }> => m.type === "permission_request");
+      h.send({ type: "set_reasoning_effort", effort: "high", requestId: "ui-effort" });
+      await h.waitFor((m): m is Extract<HostToUiMessage, { type: "reasoning_effort_pending" }> => m.type === "reasoning_effort_pending" && m.effort === "high");
+      expect((await h.session.receiveAgentMessage(envelope("queued"))).state).toBe("queued");
+      expect(await h.session.communicationSetOptions({ mode: "plan", effort: "low" })).toMatchObject({ ok: true, result: "pending", status: { mode: "plan", effort: "low", effortPending: true } });
+      await h.waitFor((m): m is Extract<HostToUiMessage, { type: "reasoning_effort_pending" }> => m.type === "reasoning_effort_pending" && m.effort === "low");
+      h.send({ type: "permission_response", requestId: req.requestId, behavior: "deny" });
+      const ack = await h.waitFor((m): m is Extract<HostToUiMessage, { type: "reasoning_effort_changed" }> => m.type === "reasoning_effort_changed" && m.effort === "low");
+      expect(ack.requestId).toBeUndefined();
+      await h.waitFor((m): m is Extract<HostToUiMessage, { type: "reasoning_effort_pending" }> => m.type === "reasoning_effort_pending" && m.effort === null);
+      await h.waitUntil(() => h.session.communicationStatus().effortPending === false);
+      expect(h.session.communicationStatus()).toMatchObject({ mode: "plan", effort: "low", effortPending: false });
+    } finally { h.close(); }
+  });
+  it("clears the pending badge when a queued model lookup fails", async () => {
+    const h = createHarness({ steps: [toolStep("c1", "Write", { file_path: "/workspace/file", content: "x" }), finishStep()], reasoningSupported: true, availableEffortLevels: ["low", "high"], selectedEffort: "low" });
+    try {
+      h.send({ type: "user_message", requestId: "r1", text: "write" });
+      const request = await h.waitFor((m): m is Extract<HostToUiMessage, { type: "permission_request" }> => m.type === "permission_request");
+      h.send({ type: "set_reasoning_effort", effort: "high" });
+      await h.waitFor((m): m is Extract<HostToUiMessage, { type: "reasoning_effort_pending" }> => m.type === "reasoning_effort_pending" && m.effort === "high");
+      const session = h.session as unknown as { pendingModel: string; coreEffortLevelsFor: () => never; pendingCoreEffortLevels: () => unknown };
+      session.pendingModel = "unavailable";
+      session.coreEffortLevelsFor = () => { throw new Error("model lookup failed"); };
+      expect(session.pendingCoreEffortLevels()).toBeNull();
+      await h.waitFor((m): m is Extract<HostToUiMessage, { type: "reasoning_effort_pending" }> => m.type === "reasoning_effort_pending" && m.effort === null);
+      h.send({ type: "permission_response", requestId: request.requestId, behavior: "deny" });
+    } finally { h.close(); }
+  });
+  it("permits explicitly authorized Core widening before and during a turn", async () => {
+    const h = createHarness({ steps: [toolStep("c1", "Write", { file_path: "/workspace/file", content: "x" }), finishStep()] });
+    try {
+      expect(await h.session.communicationSetMode("yolo")).toMatchObject({ ok: false, reason: "not_allowed", detail: expect.stringContaining("Allow agents to raise permission mode") });
+      expect(await h.session.communicationSetMode("yolo", true)).toMatchObject({ ok: true, status: { mode: "yolo" } });
+      expect(await h.session.communicationSetOptions({ mode: "build", allowEscalation: true })).toMatchObject({ ok: true, result: "applied" });
+      h.send({ type: "user_message", requestId: "r1", text: "write" });
+      const req = await h.waitFor((m): m is Extract<HostToUiMessage, { type: "permission_request" }> => m.type === "permission_request");
+      expect(await h.session.communicationSetOptions({ mode: "yolo" })).toMatchObject({ ok: false, reason: "not_allowed" });
+      expect(await h.session.communicationSetOptions({ mode: "yolo", allowEscalation: true })).toMatchObject({ ok: true, result: "applied", status: { mode: "yolo" } });
+      h.send({ type: "permission_response", requestId: req.requestId, behavior: "deny" });
+    } finally { h.close(); }
+  });
+  it("validates mode ids and refuses a remote permission escalation", async () => {
+    const h = createHarness({ steps: [] });
+    try {
+      expect(await h.session.communicationSetMode("unknown")).toMatchObject({ ok: false, reason: "invalid_mode", detail: expect.stringContaining('"plan"') });
+      expect(await h.session.communicationSetMode("yolo")).toMatchObject({ ok: false, reason: "not_allowed" });
+      expect(await h.session.communicationSetMode("plan")).toMatchObject({ ok: true, status: { mode: "plan" } });
+    } finally { h.close(); }
+  });
   it("configures native effort before the first agent turn", async () => {
     const engine = new NativeEffortEngine([{ id: "gpt-6.1-terra", label: "Terra", efforts: ["low", "medium", "high", "xhigh"] }], "medium");
     const f = nativeEffortSession(engine);
@@ -769,6 +824,7 @@ describe("session effort configuration and status", () => {
       core.engine.setSelectedReasoningEffort?.("high");
       expect(core.session.communicationStatus()).toMatchObject({
         engine: "core",
+        mode: core.engine.mode(),
         model: "scripted-model",
         effort: "high",
         appliedEffort: "high",
@@ -783,6 +839,7 @@ describe("session effort configuration and status", () => {
     try {
       expect(codex.session.communicationStatus()).toMatchObject({
         engine: "codex",
+        mode: "ask",
         model: "gpt-6.1-terra",
         effort: "xhigh",
         appliedEffort: "xhigh",
@@ -793,10 +850,15 @@ describe("session effort configuration and status", () => {
 
     // claude: a pending pick is reported as SELECTED, never as applied.
     const claudeEngine = new NativeEffortEngine([{ id: "claude-1", label: "Claude", efforts: ["low", "medium", "high", "xhigh"] }], "high");
+    Object.defineProperty(claudeEngine, "id", { value: "claude" });
     const claude = nativeEffortSession(claudeEngine, "claude-session");
     try {
       expect(claudeEngine.selectEffort("xhigh")).toMatchObject({ ok: true, effort: "xhigh" });
+      expect(claudeEngine.selectPreset("workspace")).toMatchObject({ ok: true });
       expect(claude.session.communicationStatus()).toMatchObject({
+        engine: "claude",
+        mode: "ask",
+        pendingMode: "workspace",
         model: "claude-1",
         effort: "xhigh",
         appliedEffort: "high",

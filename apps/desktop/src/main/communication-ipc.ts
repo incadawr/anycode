@@ -19,6 +19,7 @@ import { z } from "zod";
 import { loadSettings, saveSettings, withSettingsFileLock } from "../settings/files.js";
 import type { AnycodeSettings } from "../shared/settings.js";
 import {
+  COMMUNICATION_AGENT_PROJECTS_ESCALATION_CHANNEL,
   COMMUNICATION_AGENT_PROJECTS_GET_CHANNEL,
   COMMUNICATION_AGENT_PROJECTS_LIST_CHANNEL,
   COMMUNICATION_AGENT_PROJECTS_OFF_CHANNEL,
@@ -104,7 +105,7 @@ function blockOf(settings: AnycodeSettings): Block {
 
 function agentProjectRows(deps: CommunicationIpcDeps): CommunicationView["agentProjects"] {
   const home = deps.homedir();
-  return deps.agentProjects.allowedKeys().map((key) => ({ key, name: basename(key) || key, displayPath: displayPathFor(key, home) }));
+  return deps.agentProjects.allowedKeys().map((key) => ({ key, name: basename(key) || key, displayPath: displayPathFor(key, home), allowEscalation: deps.agentProjects.isEscalationAllowed(key) }));
 }
 
 /**
@@ -205,7 +206,7 @@ export async function handleSetDefaultAccess(deps: CommunicationIpcDeps, raw: un
 export async function handleAgentProjectsGet(deps: CommunicationIpcDeps, raw: unknown): Promise<AgentProjectsGetResult> {
   const parsed = agentProjectWorkspaceSchema.safeParse(raw);
   if (!parsed.success) return { ok: false, reason: "invalid" };
-  return { ok: true, enabled: deps.agentProjects.isAllowed(parsed.data.workspace) };
+  return { ok: true, enabled: deps.agentProjects.isAllowed(parsed.data.workspace), allowEscalation: deps.agentProjects.isEscalationAllowed(parsed.data.workspace) };
 }
 
 /** Settings list: exact main-owned keys with display strings. */
@@ -232,6 +233,16 @@ export async function handleAgentProjectsSet(deps: CommunicationIpcDeps, raw: un
     }
   }
   if (!(parsed.data.enabled ? deps.agentProjects.setAllowedExactKey(key, true) : deps.agentProjects.setAllowed(key, false))) return { ok: false, reason: "io_error" };
+  const loaded = await loadSettings(deps.settingsPath, deps.logger);
+  return { ok: true, view: await viewOf(deps, blockOf(loaded.settings)) };
+}
+
+export async function handleAgentProjectsEscalation(deps: CommunicationIpcDeps, raw: unknown): Promise<CommunicationMutationResult> {
+  const parsed = agentProjectSetSchema.safeParse(raw);
+  if (!parsed.success || !isAbsolute(parsed.data.workspace)) return { ok: false, reason: "invalid" };
+  if (deps.env() !== undefined && deps.env() !== "") return { ok: false, reason: "env_controlled" };
+  if (!deps.agentProjects.isAllowed(parsed.data.workspace)) return { ok: false, reason: "not_found" };
+  if (!deps.agentProjects.setEscalationAllowed(parsed.data.workspace, parsed.data.enabled)) return { ok: false, reason: "io_error" };
   const loaded = await loadSettings(deps.settingsPath, deps.logger);
   return { ok: true, view: await viewOf(deps, blockOf(loaded.settings)) };
 }
@@ -365,6 +376,7 @@ export function registerCommunicationIpc(deps: CommunicationIpcDeps): void {
   guardedIpcHandle(COMMUNICATION_SET_DEFAULT_ACCESS_CHANNEL, (_event, raw: unknown) => handleSetDefaultAccess(deps, raw));
   guardedIpcHandle(COMMUNICATION_SET_SESSION_ACCESS_CHANNEL, (_event, raw: unknown) => handleSetSessionAccess(deps, raw));
   guardedIpcHandle(COMMUNICATION_SET_SESSION_HANDLE_CHANNEL, (_event, raw: unknown) => handleSetSessionHandle(deps, raw));
+  guardedIpcHandle(COMMUNICATION_AGENT_PROJECTS_ESCALATION_CHANNEL, (_event, raw: unknown) => handleAgentProjectsEscalation(deps, raw));
   guardedIpcHandle(COMMUNICATION_AGENT_PROJECTS_GET_CHANNEL, (_event, raw: unknown) => handleAgentProjectsGet(deps, raw));
   guardedIpcHandle(COMMUNICATION_AGENT_PROJECTS_LIST_CHANNEL, (_event, raw: unknown) => handleAgentProjectsList(deps, raw));
   guardedIpcHandle(COMMUNICATION_AGENT_PROJECTS_SET_CHANNEL, (_event, raw: unknown) => handleAgentProjectsSet(deps, raw));

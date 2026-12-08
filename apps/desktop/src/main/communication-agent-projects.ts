@@ -25,6 +25,8 @@ export interface AgentProjectsStoreDeps {
 export interface AgentProjectsStore {
   /** True only when the canonical key of `workspace` was switched on. */
   isAllowed(workspace: string): boolean;
+  isEscalationAllowed(workspace: string): boolean;
+  setEscalationAllowed(workspace: string, allowed: boolean): boolean;
   /** Switches the canonical key of `workspace`; false (state unchanged) when the write failed. */
   setAllowed(workspace: string, allowed: boolean): boolean;
   setAllowedExactKey(key: string, allowed: boolean): boolean;
@@ -35,20 +37,27 @@ export interface AgentProjectsStore {
   forgetExactKey(key: string): boolean;
 }
 
-function load(file: string): Set<string> {
+function load(file: string): { keys: Set<string>; escalation: Set<string> } {
   const keys = new Set<string>();
+  const escalation = new Set<string>();
   try {
     const parsed = fileSchema.safeParse(JSON.parse(readFileSync(file, "utf8")));
-    if (parsed.success) for (const [key, value] of Object.entries(parsed.data)) if (value === true) keys.add(key);
+    if (parsed.success) for (const [key, value] of Object.entries(parsed.data)) {
+      if (value === true) keys.add(key);
+      else if (typeof value === "object" && value !== null && (value as { allowEscalation?: unknown }).allowEscalation === true) {
+        keys.add(key);
+        escalation.add(key);
+      }
+    }
   } catch { /* corrupt or absent: empty (fail closed) */ }
-  return keys;
+  return { keys, escalation };
 }
 
-function persist(file: string, keys: Set<string>): void {
+function persist(file: string, keys: Set<string>, escalation: Set<string>): void {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(temporary, JSON.stringify(Object.fromEntries([...keys].map((key) => [key, true]))), { mode: 0o600, flag: "wx" });
+    writeFileSync(temporary, JSON.stringify(Object.fromEntries([...keys].map((key) => [key, escalation.has(key) ? { allowEscalation: true } : true]))), { mode: 0o600, flag: "wx" });
     renameSync(temporary, file);
   } finally {
     rmSync(temporary, { force: true });
@@ -56,12 +65,12 @@ function persist(file: string, keys: Set<string>): void {
 }
 
 export function createAgentProjectsStore(deps: AgentProjectsStoreDeps): AgentProjectsStore {
-  const keys = load(deps.file);
+  const { keys, escalation } = load(deps.file);
   const keyOf = (workspace: string) => canonicalWorkspaceKey(workspace, deps.realpathSync);
   const write = (mutate: () => void, revert: () => void): boolean => {
     mutate();
     try {
-      persist(deps.file, keys);
+      persist(deps.file, keys, escalation);
       return true;
     } catch {
       revert();
@@ -72,13 +81,25 @@ export function createAgentProjectsStore(deps: AgentProjectsStoreDeps): AgentPro
     isAllowed(workspace) {
       return keys.has(keyOf(workspace));
     },
+    isEscalationAllowed(workspace) {
+      const key = keyOf(workspace);
+      return keys.has(key) && escalation.has(key);
+    },
+    setEscalationAllowed(workspace, allowed) {
+      const key = keyOf(workspace);
+      if (!keys.has(key)) return false;
+      const had = escalation.has(key);
+      if (had === allowed) return true;
+      return write(() => { if (allowed) escalation.add(key); else escalation.delete(key); }, () => { if (had) escalation.add(key); else escalation.delete(key); });
+    },
     setAllowed(workspace, allowed) {
       return this.setAllowedExactKey(keyOf(workspace), allowed);
     },
     setAllowedExactKey(key, allowed) {
       const had = keys.has(key);
       if (had === allowed) return true;
-      return write(() => { if (allowed) keys.add(key); else keys.delete(key); }, () => { if (had) keys.add(key); else keys.delete(key); });
+      const hadEscalation = escalation.has(key);
+      return write(() => { if (allowed) keys.add(key); else { keys.delete(key); escalation.delete(key); } }, () => { if (had) keys.add(key); else keys.delete(key); if (hadEscalation) escalation.add(key); });
     },
     allowedKeys() {
       return [...keys];
@@ -88,7 +109,8 @@ export function createAgentProjectsStore(deps: AgentProjectsStoreDeps): AgentPro
     },
     forgetExactKey(key) {
       if (!keys.has(key)) return false;
-      return write(() => { keys.delete(key); }, () => { keys.add(key); });
+      const hadEscalation = escalation.has(key);
+      return write(() => { keys.delete(key); escalation.delete(key); }, () => { keys.add(key); if (hadEscalation) escalation.add(key); });
     },
   };
 }

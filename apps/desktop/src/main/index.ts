@@ -2691,6 +2691,7 @@ void app.whenReady().then(async () => {
     createSessionByAgent: (request) => createSessionForAgent(request),
     listAgentProjects: () => communicationAgentProjects?.allowedKeys() ?? [],
     isProjectEnabled: (workspace) => communicationAgentProjects?.isAllowed(workspace) ?? false,
+    isProjectEscalationAllowed: (workspace) => communicationAgentProjects?.isEscalationAllowed(workspace) ?? false,
     agentOpenedSessions,
     closeSessionByAgent: (sessionId) => closeSessionForAgent(manager, agentOpenedSessions, sessionId, (tabId) => {
       agentSessionTitles.delete(sessionId);

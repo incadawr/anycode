@@ -806,6 +806,36 @@ describe("agent title resume wiring (production create_session → handle rename
 describe("create_session — effort preparation before publication", () => {
   const IDLE_STATUS = { sessionId: "sess-1", engine: "codex", state: "idle", steering: { supported: true, ready: false }, model: "gpt-6.1-terra", effort: null, supportedEfforts: ["low", "xhigh"], appliedEffort: null, effortPending: false };
 
+  it("configures mode before publication and rejects invalid mode without sharing", async () => {
+    for (const valid of [true, false]) {
+      const sequence: string[] = [];
+      const r = rig({ sequence, respond: (operation) => {
+        if (operation === "get_session_status") return { result: IDLE_STATUS };
+        if (operation === "set_session_mode") { sequence.push("mode-configured"); return { result: valid ? { ok: true, status: IDLE_STATUS } : { ok: false, reason: "invalid_mode", detail: 'allowed=["ask"]' } }; }
+        return undefined;
+      } });
+      const result = await createSessionForAgent({ workspace: "/ws", mode: valid ? "ask" : "unknown" }, r.deps());
+      expect(result.ok).toBe(valid);
+      if (valid) expect(sequence.indexOf("mode-configured")).toBeLessThan(sequence.indexOf("registered"));
+      else { expect(result).toMatchObject({ reason: "invalid_mode", detail: 'allowed=["ask"]' }); expect(sequence).not.toContain("registered"); }
+    }
+  });
+
+  it("passes the live project escalation switch before publishing the created session", async () => {
+    for (const enabled of [false, true]) {
+      let modePayload: unknown;
+      const r = rig({ respond: (operation, payload) => {
+        if (operation === "get_session_status") return { result: IDLE_STATUS };
+        if (operation === "set_session_mode") { modePayload = payload; return { result: enabled ? { ok: true, status: IDLE_STATUS } : { ok: false, reason: "not_allowed", detail: "permission mode" } }; }
+        return undefined;
+      } });
+      const result = await createSessionForAgent({ workspace: "/ws", mode: "yolo" }, r.deps({ projects: { isAllowed: () => true, isEscalationAllowed: () => enabled } }));
+      expect(modePayload).toEqual({ mode: "yolo", allowEscalation: enabled });
+      expect(result.ok).toBe(enabled);
+      if (!enabled) expect(result).toMatchObject({ reason: "not_allowed" });
+    }
+  });
+
   it("confirms the model, then the effort, before sharing or delivering the tab", async () => {
     const sequence: string[] = [];
     const requests: Array<{ operation: string; payload: unknown }> = [];

@@ -36,7 +36,7 @@ import type { AnycodeSettings } from "../shared/settings.js";
 
 export interface CreateSessionByAgentDeps {
   /** Per-project agent-open switch, or null before boot wires it. */
-  projects: { isAllowed(key: string): boolean } | null;
+  projects: { isAllowed(key: string): boolean; isEscalationAllowed?(key: string): boolean } | null;
   /**
    * Live tab manager, READ AT CALL TIME. Boot builds this deps bag BEFORE it
    * assigns `manager`; snapshotting the value here would freeze `null` into
@@ -364,7 +364,7 @@ async function createAdmittedSession(request: CreateSessionRequest, deps: Create
    * explicit `invalid_model` refusal (and the half-made tab is rolled back).
    */
   const needsModelConfirmation = engine !== "core" && request.model !== undefined;
-  const wantsPreparation = request.effort !== undefined || request.fast !== undefined || needsModelConfirmation;
+  const wantsPreparation = request.effort !== undefined || request.mode !== undefined || request.fast !== undefined || needsModelConfirmation;
   let created: Awaited<ReturnType<TabHostManager["createTabAwaitingInitialSpawn"]>>;
   try {
     // GitHub #6: the first fork can be parked in a provider refresh. Await its
@@ -422,7 +422,7 @@ async function createAdmittedSession(request: CreateSessionRequest, deps: Create
    * Only the id minted by this attempt is ever deleted.
    */
   const abortPrepared = async (
-    reason: "invalid_model" | "invalid_effort" | "invalid_argument" | "not_ready",
+    reason: "invalid_model" | "invalid_effort" | "invalid_mode" | "invalid_argument" | "not_ready" | "not_allowed",
     detail?: string,
   ): Promise<CreateSessionOutcome> => {
     const deleteRow = async (): Promise<void> => {
@@ -496,6 +496,14 @@ async function createAdmittedSession(request: CreateSessionRequest, deps: Create
       }
     }
 
+    if (request.mode !== undefined) {
+      let result: Awaited<ReturnType<import("../host/session.js").Session["communicationSetMode"]>> | null;
+      try { result = await tabs.communicationRequest(sessionId, "set_session_mode", { mode: request.mode, allowEscalation: projects.isAllowed(managed?.projectRoot ?? key) && projects.isEscalationAllowed?.(managed?.projectRoot ?? key) === true }, tab.workspace, { timeoutMs: remaining(deadline) }) as typeof result; }
+      catch { return abortPrepared("not_ready", "the new session could not configure its permission mode"); }
+      if (!result || typeof result.ok !== "boolean") return abortPrepared("not_ready", "the new session could not configure its permission mode");
+      if (!result.ok) return abortPrepared(result.reason, result.detail);
+      if (!current()) return abortPrepared("not_ready", "The opener changed during preparation");
+    }
     // 3. Exactly one effort mutation, same no-retry rule.
     if (request.effort !== undefined) {
       let outcome: unknown;

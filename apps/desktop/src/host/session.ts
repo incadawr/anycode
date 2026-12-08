@@ -1,5 +1,5 @@
 import { NetworkWaitState } from "./network-wait-state.js";
-import { runtimeSettingsSchema } from "@anycode/core";
+import { PERMISSION_MODES, runtimeSettingsSchema } from "@anycode/core";
 import { checkedNativeBase, savedNativeRecovery } from "./native-base.js";
 import type { ClaudeSubagentTranscriptResult } from "../shared/claude-subagent-transcript.js";
 import type { EngineSwitchIdentity } from "../shared/engine-switch-control.js";
@@ -236,6 +236,7 @@ export interface EngineSettingsSeam {
   snapshot(): { model: string; activePresetId: string; effort?: string; fast?: boolean };
   selectModel(id: string): EngineSettingsChange;
   selectPreset(id: string): EngineSettingsChange;
+  selectPresetAndWait?(id: string): Promise<EngineSettingsChange>;
   selectEffort?(effort: string): EngineSettingsChange;
   selectFast?(fast: boolean): EngineSettingsChange;
   /**
@@ -1508,6 +1509,7 @@ export class Session {
   private pendingModelRequestId: string | undefined;
   private pendingEffortRequestId: string | undefined;
   private pendingEngineEffort: { effort: string; model: string; seam: EngineSettingsSeam; engine: SessionEngine } | undefined;
+  private pendingEnginePreset: { id: string; seam: EngineSettingsSeam; engine: SessionEngine } | undefined;
   private inFlightEngineEffort: typeof this.pendingEngineEffort;
   private settingsBarrier: Promise<void> = Promise.resolve();
   private settingsBarrierActive = false;
@@ -2414,12 +2416,16 @@ export class Session {
 
   communicationStatus(): SessionStatus {
     const effort = this.sessionEffortState();
+    const mode = this.engineSettings?.snapshot().activePresetId ?? this.engine.mode();
+    const selectedMode = this.mergedEngineSettings()?.activePresetId ?? mode;
     return {
       sessionId: this.sessionId,
       engine: this.engine.id,
       ...this.activitySnapshot(),
       steering: this.engine.steeringStatus?.() ?? { supported: false, ready: false },
       model: effort.model,
+      mode,
+      ...(selectedMode !== mode ? { pendingMode: selectedMode } : {}),
       effort: effort.effort,
       supportedEfforts: effort.supportedEfforts,
       appliedEffort: effort.appliedEffort,
@@ -2535,6 +2541,103 @@ export class Session {
     if (!result.ok) return { ok: false, reason: "invalid_argument", detail: result.reason };
     this.onEngineSettingsChange(result, { fast: payload });
     return { ok: true };
+  }
+
+  async communicationSetMode(requested: unknown, allowEscalation = false): Promise<{ ok: true; status: SessionStatus } | { ok: false; reason: "invalid_mode" | "not_ready" | "not_allowed"; detail: string }> {
+    const seam = this.engineSettings;
+    const allowed: readonly string[] = seam ? seam.presets().map(p => p.id) : PERMISSION_MODES;
+    if (typeof requested !== "string" || !allowed.includes(requested)) return { ok: false, reason: "invalid_mode", detail: `engine=${this.engine.id}; mode=${JSON.stringify(requested)}; allowed=${JSON.stringify(allowed)}` };
+    if (this.shuttingDown || this.relocating || this.busy || this.agentInbox.length || this.postureBlocked() || this.orchestrate || this.child !== undefined) return { ok: false, reason: "not_ready", detail: "session posture cannot be changed now" };
+    const current = this.mergedEngineSettings()?.activePresetId ?? seam?.snapshot().activePresetId ?? this.engine.mode();
+    // Sharing a session grants messaging, not authority to widen its posture.
+    if (!allowEscalation && requested !== current && requested !== (seam ? "read-only" : "plan")) return { ok: false, reason: "not_allowed", detail: "enable Allow agents to raise permission mode in the project menu or select the mode in the UI" };
+    if (seam?.persistsOnApply && seam.pendingSnapshot?.() && requested !== "read-only") return { ok: false, reason: "not_ready", detail: "native settings are awaiting confirmation" };
+    if (!seam) {
+      this.onSetMode(requested as PermissionMode);
+    } else {
+      const result = seam.selectPresetAndWait ? await seam.selectPresetAndWait(requested) : seam.selectPreset(requested);
+      if (!result.ok) return { ok: false, reason: "not_ready", detail: result.reason };
+      this.onEngineSettingsChange(result, { presetId: requested });
+    }
+    return { ok: true, status: this.communicationStatus() };
+  }
+
+  async communicationSetOptions(payload: { effort?: unknown; mode?: unknown; allowEscalation?: boolean }): Promise<{ ok: true; result: "applied" | "pending"; status: SessionStatus } | { ok: false; reason: string; detail: string }> {
+    if (payload.effort === undefined && payload.mode === undefined) return { ok: false, reason: "invalid_argument", detail: "provide effort or mode" };
+    if (this.shuttingDown || this.relocating || this.postureBlocked() || this.orchestrate) return { ok: false, reason: "not_ready", detail: "session posture is unavailable" };
+    if (!this.busy && (this.agentInbox.length > 0 || this.settingsBarrierActive)) return { ok: false, reason: "not_ready", detail: "session posture is unavailable" };
+    const seam = this.engineSettings;
+    if (payload.mode !== undefined) {
+      const allowed: readonly string[] = seam ? seam.presets().map(p => p.id) : PERMISSION_MODES;
+      if (typeof payload.mode !== "string" || !allowed.includes(payload.mode)) return { ok: false, reason: "invalid_mode", detail: `engine=${this.engine.id}; mode=${JSON.stringify(payload.mode)}; allowed=${JSON.stringify(allowed)}` };
+      if (this.child !== undefined) return { ok: false, reason: "not_allowed", detail: "child session posture is frozen" };
+      const current = this.mergedEngineSettings()?.activePresetId ?? seam?.snapshot().activePresetId ?? this.engine.mode();
+      if (payload.allowEscalation !== true && payload.mode !== current && payload.mode !== (seam ? "read-only" : "plan")) return { ok: false, reason: "not_allowed", detail: "enable Allow agents to raise permission mode in the project menu or select the mode in the UI" };
+      if (seam?.persistsOnApply && seam.pendingSnapshot?.() && payload.mode !== "read-only") return { ok: false, reason: "not_ready", detail: "native settings are awaiting confirmation" };
+    }
+    if (payload.effort !== undefined) {
+      const state = this.sessionEffortState();
+      const valid = validateSessionEffort(payload.effort, { engine: this.engine.id, model: state.model, levels: state.supportedEfforts });
+      if (!valid.ok) return { ok: false, reason: "invalid_effort", detail: valid.detail };
+      if (seam && !seam.selectEffort) return { ok: false, reason: "not_ready", detail: "this engine has no effort control" };
+      if (this.busy && seam && !this.engine.capabilities.supportsDeferredEffortChange) return { ok: false, reason: "not_ready", detail: "this engine cannot defer effort changes" };
+    }
+    if (this.busy) {
+      if (!seam && payload.effort !== undefined) {
+        try { this.savePendingCoreSelection?.({ model: this.pendingModel, effort: payload.effort as ReasoningEffort, sourceModel: this.model }); }
+        catch (error) { return { ok: false, reason: "not_ready", detail: describeError(error) }; }
+      }
+      if (payload.mode !== undefined) {
+        const mode = payload.mode as string;
+        if (seam) {
+          const base = seam.pendingSnapshot?.() ?? seam.snapshot();
+          this.pendingEnginePreset = mode === base.activePresetId ? undefined : { id: mode, seam, engine: this.engine };
+        } else {
+          this.onSetMode(mode as PermissionMode);
+        }
+      }
+      if (payload.effort !== undefined) {
+        const effort = payload.effort as string;
+        if (seam) {
+          const selectedBase = seam.pendingSnapshot?.() ?? seam.snapshot();
+          const selected = this.inFlightEngineEffort?.seam === seam && this.inFlightEngineEffort.model === selectedBase.model
+            ? { ...selectedBase, effort: this.inFlightEngineEffort.effort } : selectedBase;
+          this.pendingEngineEffort = effort === selected.effort ? undefined : { effort, model: selected.model, seam, engine: this.engine };
+        } else {
+          this.pendingEffort = effort as ReasoningEffort;
+          this.pendingEffortRequestId = undefined;
+          this.outbound.emit({ type: "reasoning_effort_pending", effort: this.pendingEffort });
+        }
+      }
+      if (seam) this.publishPendingEngineSettings();
+      return { ok: true, result: seam || payload.effort !== undefined ? "pending" : "applied", status: this.communicationStatus() };
+    }
+    const apply = async (): Promise<{ ok: true; result: "applied"; status: SessionStatus } | { ok: false; reason: string; detail: string }> => {
+      if (payload.mode !== undefined) {
+        if (seam) {
+          const result = seam.selectPresetAndWait ? await seam.selectPresetAndWait(payload.mode as string) : seam.selectPreset(payload.mode as string);
+          if (!result.ok) return { ok: false, reason: "not_ready", detail: result.reason };
+          this.onEngineSettingsChange(result, { presetId: payload.mode as string });
+        } else this.onSetMode(payload.mode as PermissionMode);
+      }
+      if (payload.effort !== undefined) {
+        if (seam) {
+          const result = seam.selectEffortAndWait ? await seam.selectEffortAndWait(payload.effort as string) : seam.selectEffort!(payload.effort as string);
+          if (!result.ok) return { ok: false, reason: "not_ready", detail: result.reason };
+          this.onEngineSettingsChange(result, { effort: payload.effort as string });
+        } else {
+          try { this.applyReasoningEffort(payload.effort as ReasoningEffort, undefined, true); }
+          catch (error) { return { ok: false, reason: "not_ready", detail: describeError(error) }; }
+        }
+      }
+      return { ok: true, result: "applied", status: this.communicationStatus() };
+    };
+    // Block new inputs while Claude's asynchronous controls are acknowledged.
+    this.settingsBarrierActive = true;
+    const operation = apply();
+    const barrier = operation.then(() => {}).finally(() => { if (this.settingsBarrier === barrier) this.settingsBarrierActive = false; });
+    this.settingsBarrier = barrier;
+    return operation;
   }
 
   /**
@@ -3729,6 +3832,7 @@ export class Session {
               this.savePendingCoreSelection?.({ model: this.pendingModel, effort: message.effort, sourceModel: this.model });
               this.pendingEffort = message.effort;
               this.pendingEffortRequestId = message.requestId;
+              this.outbound.emit({ type: "reasoning_effort_pending", effort: message.effort });
             } catch (error) { this.reportModelSwitchFailure(error); }
           }
         }
@@ -3786,6 +3890,7 @@ export class Session {
         break;
       }
       case "set_engine_preset":
+        if (this.relocating) { this.outbound.emit({ type: "mode_change_rejected", reason: "Cannot change permission preset during workspace relocation" }); break; }
         // (cut §2(d)/§3.3): the ONLY way a Codex permission posture is
         // expressible from the renderer — a preset id, checked for membership in
         // the engine's own frozen table. No sandbox object, no approvalPolicy, no
@@ -3815,10 +3920,14 @@ export class Session {
           break;
         }
         if (this.busy) {
-          this.outbound.emit({
-            type: "mode_change_rejected",
-            reason: "cannot change permissions during an active turn",
-          });
+          const seam = this.engineSettings;
+          if (!seam.presets().some(preset => preset.id === message.presetId)) {
+            this.outbound.emit({ type: "mode_change_rejected", reason: `Unknown permission preset "${message.presetId}"` });
+            break;
+          }
+          const base = seam.pendingSnapshot?.() ?? seam.snapshot();
+          this.pendingEnginePreset = message.presetId === base.activePresetId ? undefined : { id: message.presetId, seam, engine: this.engine };
+          this.publishPendingEngineSettings();
           break;
         }
         this.queueIdleEngineSetting((seam) => this.onEngineSettingsChange(seam.selectPreset(message.presetId), { presetId: message.presetId }));
@@ -4015,6 +4124,18 @@ export class Session {
    * ack-gated persist reads.
    */
   private applyPendingModelSelection(): void {
+    const preset = this.pendingEnginePreset;
+    this.pendingEnginePreset = undefined;
+    if (preset && preset.engine === this.engine && preset.seam === this.engineSettings && !this.shuttingDown) {
+      this.queueIdleEngineSetting(seam => this.onEngineSettingsChange(seam.selectPreset(preset.id), { presetId: preset.id }));
+      if (preset.seam.waitForSettingsChanges) {
+        this.settingsBarrierActive = true;
+        const barrier = this.settingsBarrier.then(() => preset.seam.waitForSettingsChanges!()).finally(() => {
+          if (this.settingsBarrier === barrier) this.settingsBarrierActive = false;
+        });
+        this.settingsBarrier = barrier;
+      }
+    }
     this.applyPendingEngineEffort();
     const model = this.pendingModel;
     const effort = this.pendingEffort;
@@ -4039,6 +4160,7 @@ export class Session {
       this.reportModelSwitchFailure(error);
     } finally {
       this.clearStoredPendingCoreSelection();
+      this.outbound.emit({ type: "reasoning_effort_pending", effort: null });
     }
   }
 
@@ -4071,6 +4193,7 @@ export class Session {
     this.pendingEffortRequestId = undefined;
     this.pendingModel = undefined;
     this.pendingEffort = undefined;
+    this.outbound.emit({ type: "reasoning_effort_pending", effort: null });
   }
 
   /**
@@ -7161,7 +7284,10 @@ export class Session {
   private mergedEngineSettings(): { model: string; activePresetId: string; effort?: string; fast?: boolean } | null {
     const seam = this.engineSettings;
     if (seam === undefined) return null;
-    const pending = seam.pendingSnapshot?.() ?? null;
+    const nativePending = seam.pendingSnapshot?.() ?? null;
+    const preset = this.pendingEnginePreset;
+    const pending = preset?.seam === seam && preset.engine === this.engine
+      ? { ...(nativePending ?? seam.snapshot()), activePresetId: preset.id } : nativePending;
     const deferred = this.pendingEngineEffort ?? this.inFlightEngineEffort;
     if (deferred === undefined || deferred.seam !== seam || deferred.engine !== this.engine) return pending;
     const base = pending ?? seam.snapshot();
@@ -7177,6 +7303,7 @@ export class Session {
   }
 
   private pushPendingEngineSettings(): void {
+    if (this.pendingEffort !== undefined) this.outbound.sendDirect({ type: "reasoning_effort_pending", effort: this.pendingEffort });
     if (this.mergedEngineSettings() !== null) this.publishPendingEngineSettings(true);
   }
 

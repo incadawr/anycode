@@ -1360,11 +1360,14 @@ export class TabHostManager {
         if (message?.type !== "communication_response" || message.requestId !== requestId) return;
         const result = message.result as { ok?: boolean; status?: unknown } | undefined;
         const status = operation === "get_session_status" ? result
-          : (operation === "set_session_effort" || operation === "set_session_model") && result?.ok === true ? result.status : undefined;
+          : (operation === "set_session_effort" || operation === "set_session_model" || operation === "set_session_mode" || operation === "set_session_options") && result?.ok === true ? result.status : undefined;
         if (!message.error && tab.proc === proc && status && typeof status === "object") {
           const fields = status as Record<string, unknown>;
+          if (fields.mode !== undefined && fields.pendingMode === undefined && tab.lastCommunicationStatus) {
+            delete tab.lastCommunicationStatus.pendingMode;
+          }
           tab.lastCommunicationStatus = { ...tab.lastCommunicationStatus, ...Object.fromEntries(
-            ["model", "effort", "steering", "supportedEfforts", "appliedEffort", "effortPending"]
+            ["model", "mode", "pendingMode", "effort", "steering", "supportedEfforts", "appliedEffort", "effortPending"]
               .filter((key) => fields[key] !== undefined).map((key) => [key, fields[key]]),
           ) };
         }

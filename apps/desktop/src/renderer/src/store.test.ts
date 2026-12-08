@@ -272,6 +272,10 @@ describe("desktop store — connection lifecycle", () => {
       availableEffortLevels: ["off", "high", "max"],
     });
     expect(store.getState().reasoningEffort).toBe("off");
+    store.getState().applyHostMessage({ type: "reasoning_effort_pending", effort: "max" });
+    expect(store.getState().pendingReasoningEffort).toBe("max");
+    store.getState().applyHostMessage({ type: "reasoning_effort_pending", effort: null });
+    expect(store.getState().pendingReasoningEffort).toBeNull();
     expect(store.getState().availableEffortLevels).toEqual(["off", "high", "max"]);
 
     store.getState().applyHostMessage({
@@ -7533,7 +7537,9 @@ describe("desktop store — engine_settings_changed / pendingEngineChange (Codex
     const store = createDesktopStore();
     store.getState().applyHostMessage({ type: "host_ready", workspace: "/ws", mode: "build", model: "m1", sessionId: "s1" });
 
+    store.getState().applyHostMessage({ type: "reasoning_effort_pending", effort: "high" });
     store.getState().applyHostMessage({ type: "engine_switched", requestId: "sw2", engine: "codex", previousEngine: "core" });
+    expect(store.getState().pendingReasoningEffort).toBeNull();
 
     expect(store.getState().engine).toBeNull();
     expect(store.getState().pendingEngineChange).toBeNull();

@@ -40,6 +40,20 @@ describe("per-project agent-open switch", () => {
     expect(s.isAllowed(link)).toBe(false);
   });
 
+  it("defaults legacy records to no escalation and clears permission when opening is disabled", async () => {
+    await writeFile(file, JSON.stringify({ [realpathSync(project)]: true }));
+    const s = store();
+    expect(s.isAllowed(project)).toBe(true);
+    expect(s.isEscalationAllowed(project)).toBe(false);
+    expect(s.setEscalationAllowed(link, true)).toBe(true);
+    expect(store().isEscalationAllowed(project)).toBe(true);
+    expect(s.setAllowed(project, false)).toBe(true);
+    expect(s.setAllowed(project, true)).toBe(true);
+    expect(store().isEscalationAllowed(project)).toBe(false);
+    expect(s.setAllowed(project, false)).toBe(true);
+    expect(s.setEscalationAllowed(project, true)).toBe(false);
+  });
+
   it("a corrupt file reads as empty (fail closed)", async () => {
     await writeFile(file, "{not json");
     expect(store().isAllowed(project)).toBe(false);

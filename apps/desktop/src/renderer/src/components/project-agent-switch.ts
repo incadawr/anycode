@@ -5,3 +5,5 @@
  * name exactly what the menu shows and the two cannot drift apart.
  */
 export const AGENT_PROJECT_SWITCH_LABEL = "Allow agents to open tasks here";
+
+export const AGENT_PROJECT_ESCALATION_LABEL = "Allow agents to raise permission mode";

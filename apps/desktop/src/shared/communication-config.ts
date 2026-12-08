@@ -25,6 +25,7 @@ export const COMMUNICATION_SET_SESSION_APPROVALS_CHANNEL = "anycode:communicatio
 export const COMMUNICATION_AGENT_PROJECTS_LIST_CHANNEL = "anycode:communication-agent-projects-list";
 export const COMMUNICATION_AGENT_PROJECTS_GET_CHANNEL = "anycode:communication-agent-projects-get";
 export const COMMUNICATION_AGENT_PROJECTS_SET_CHANNEL = "anycode:communication-agent-projects-set";
+export const COMMUNICATION_AGENT_PROJECTS_ESCALATION_CHANNEL = "anycode:communication-agent-projects-escalation";
 export const COMMUNICATION_AGENT_PROJECTS_OFF_CHANNEL = "anycode:communication-agent-projects-off";
 
 /** Renderer-safe status of the running (or refused) server. Never the token, never the discovery path. */
@@ -64,10 +65,10 @@ export interface CommunicationView {
    */
   tabs: Array<{ tabId: string; enabled: boolean; approvals: boolean; projectEnabled: boolean; projectRoot?: string; handle?: string }>;
   /** projects where agents may open tasks. `key` is the exact stored canonical key (a lookup key for Off, never a new path). */
-  agentProjects: Array<{ key: string; name: string; displayPath: string }>;
+  agentProjects: Array<{ key: string; name: string; displayPath: string; allowEscalation?: boolean }>;
 }
 
-export type AgentProjectsGetResult = { ok: true; enabled: boolean } | { ok: false; reason: "invalid" };
+export type AgentProjectsGetResult = { ok: true; enabled: boolean; allowEscalation: boolean } | { ok: false; reason: "invalid" };
 export type AgentProjectsListResult = { ok: true; projects: CommunicationView["agentProjects"] } | { ok: false; reason: "invalid" };
 
 export type CommunicationMutationReason =

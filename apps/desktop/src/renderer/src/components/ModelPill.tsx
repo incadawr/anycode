@@ -467,6 +467,7 @@ export function ModelPill() {
   const tabId = useContext(TabContext)?.tabId;
   const model = useTabStore((state) => state.model);
   const reasoningEffort = useTabStore((state) => state.reasoningEffort);
+  const pendingReasoningEffort = useTabStore((state) => state.pendingReasoningEffort);
   const modelSelectionAck = useTabStore((state) => state.modelSelectionAck);
   const effortSelectionAck = useTabStore((state) => state.effortSelectionAck);
   const availableEffortLevels = useTabStore((state) => state.availableEffortLevels);
@@ -1170,7 +1171,7 @@ export function ModelPill() {
         {/* Audit C6: plainly says WHEN a pick lands — and only once there IS a
             pick waiting for the turn boundary. A bare running turn renders no
             tag: nothing is deferred yet. */}
-        {turnInProgress && deferredPick && <span className="model-pill-midturn">next turn</span>}
+        {(pendingReasoningEffort !== null || (turnInProgress && deferredPick)) && <span className="model-pill-midturn">next turn</span>}
         <Chevron className="model-pill-chevron" />
       </button>
 

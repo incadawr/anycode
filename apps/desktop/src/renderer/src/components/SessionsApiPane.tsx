@@ -9,7 +9,7 @@
  * agent" flow (only while enabled); a collapsed Advanced disclosure; one footer
  * line. The header title and subtitle come from the Settings shell.
  */
-import { Button, SegmentedControl, Switch } from "../ui/index.js";
+import { Button, Checkbox, SegmentedControl, Switch } from "../ui/index.js";
 import { useEffect, useState } from "react";
 import {
   SESSIONS_API_AGENT_PROJECTS_EMPTY,
@@ -43,6 +43,7 @@ import type {
   CommunicationRegenerateResult,
   CommunicationView,
 } from "../../../shared/communication-config.js";
+import { AGENT_PROJECT_ESCALATION_LABEL } from "./project-agent-switch.js";
 import { startSessionsApiRefresh } from "./sessions-api-refresh.js";
 
 /** Subset of `window.anycode.communication` this pane drives (injectable for tests). */
@@ -53,6 +54,7 @@ export interface CommunicationBridge {
   regenerateToken(): Promise<CommunicationRegenerateResult>;
   copyConfig(client: CommunicationCopyClient): Promise<CommunicationCopyConfigResult>;
   setDefaultAccess(access: "off" | "on"): Promise<CommunicationMutationResult>;
+  agentProjectsSetEscalation?(workspace: string, enabled: boolean): Promise<CommunicationMutationResult>;
   agentProjectsOff(key: string): Promise<CommunicationMutationResult>;
 }
 
@@ -82,6 +84,7 @@ export interface SessionsApiPaneViewProps {
   onPortText(text: string): void;
   onApplyPort(): void;
   onAgentProjectOff(key: string): void;
+  onAgentProjectEscalation?(key: string, enabled: boolean): void;
   onDefaultAccess(access: "off" | "on"): void;
   onCopyClient(client: CommunicationCopyClient): void;
   onCopy(client: CommunicationCopyClient, label: string): void;
@@ -179,6 +182,7 @@ export function SessionsApiPaneView(props: SessionsApiPaneViewProps) {
                 <li key={project.key}>
                   <span className="sessions-api-folder-path" title={project.displayPath}>{project.name} · {project.displayPath}</span>
                   <span className="sessions-api-row-control">
+                    <Checkbox label={AGENT_PROJECT_ESCALATION_LABEL} checked={project.allowEscalation === true} disabled={!editable} onCheckedChange={(checked) => props.onAgentProjectEscalation?.(project.key, checked)} />
                     {/* The state first, then the action that changes it — a bare "Off" read as the state. */}
                     <span className="settings-secret-status settings-secret-status-ok sessions-api-agent-project-state">
                       {SESSIONS_API_AGENT_PROJECT_ON}
@@ -328,6 +332,7 @@ export function SessionsApiPane({ bridge = window.anycode.communication }: Sessi
         }
         void bridge.setPort(parsed).then(take);
       }}
+      onAgentProjectEscalation={(key, enabled) => { void bridge.agentProjectsSetEscalation?.(key, enabled).then(take); }}
       onAgentProjectOff={(key) => void bridge.agentProjectsOff(key).then(take)}
       onDefaultAccess={(access) => void bridge.setDefaultAccess(access).then(take)}
       onCopyClient={setCopyClient}

@@ -145,6 +145,7 @@ unknown or stale, rather than a live authentication check or a promise of admiss
 | `list_sessions` | Lists the shared sessions. No transcript or credentials. |
 | `get_session_status` | Engine, activity state (including a network wait summary), the selected model and effort, the model's supported effort levels and whether an effort change is still pending. |
 | `get_session_result` | Latest completed public answer and its turn identity. No reasoning. |
+| `set_session_options` | Selects effort and/or permission mode for a shared session. Returns `applied` or `pending` according to when the requested settings take effect. |
 | `send_message` | Sends a message. `mode: next_turn` queues it for the next turn; `mode: steer` steers the running turn of a Core or Codex session. A Core steer returns `queued` at once and is inserted at the next safe point in the loop, so a long tool call finishes first. |
 | `get_message_status` | Delivery state of a message you sent. |
 | `wait_for_result` | Waits (up to 120 s per call) until the turn that took your message finishes, then returns its answer. Returns `pending` on timeout; call it again. |
@@ -154,6 +155,35 @@ unknown or stale, rather than a live authentication check or a promise of admiss
 | `create_session` | Opens a new tab in a project where you switched on **Allow agents to open tasks here**, optionally with a validated reasoning effort and — for a Codex session — a chosen Codex account. See "Let agents open tasks" below. |
 | `list_pending_approvals` | Lists tool requests waiting for an answer. Only sessions with **External approvals** on. See below. |
 | `answer_approval` | Allows or denies one pending request of a session with **External approvals** on. See below. |
+
+`create_session` accepts an optional `mode`, configured before `firstMessage`.
+Use the engine's own menu IDs: Core `plan`, `build`, `edit`, `auto`, `yolo`;
+Codex `ask`, `approve-for-me`, `full-access`; Claude `read-only`, `ask`,
+`workspace`. An unsupported value returns `invalid_mode` with the allowed list.
+By default the API accepts the selected mode or a more restrictive `plan`
+(Core) / `read-only` (when offered by the native engine). To allow agents to
+select broader modes, enable **Allow agents to raise permission mode** in the
+project menu or Sessions API settings. This switch is available only while
+**Allow agents to open tasks here** is on; turning that off also resets it.
+Otherwise a broader mode returns `not_allowed`; selecting the mode in the UI
+also permits retaining it. Child sessions retain their posture restrictions.
+Turning the escalation switch off affects new requests; a native mode change
+already accepted as pending remains visible in the UI and applies at the turn
+boundary. The user can choose another mode to replace that pending selection.
+While Claude is awaiting confirmation of a previous mode change, a request for
+a mode other than `read-only` returns `not_ready`, including when escalation is
+allowed.
+
+`set_session_options` takes `{ "sessionId": "…", "effort": "high", "mode": "plan" }`;
+either option may be omitted, but at least one is required. It uses the same
+sharing and project access checks as `send_message`. During a turn, Core applies
+a mode change immediately; effort changes and native preset changes apply at
+the turn boundary. A mixed Core request returns `pending` if effort is deferred,
+even though its mode has already changed. For Codex,
+the selected native settings are carried by the next turn and remain pending
+in status until that turn is accepted. If an engine rejects one of two settings
+after the other was accepted, the error is returned and the accepted setting
+may remain in force; inspect status before retrying.
 
 A session that is not shared is answered as unavailable, exactly like a session
 that does not exist.
@@ -393,6 +423,8 @@ API; the Retry now button in the session's own window is unchanged.
 | `supportedEfforts` | The selected model's own advertised levels, in the engine's order. Empty means the model advertises none, so no explicit effort can be set. |
 | `appliedEffort` | The effort the current applied setting actually carries, or `null`. |
 | `effortPending` | `true` while the selected pair differs from the applied pair — a chosen effort that a Codex or Claude session has not applied yet. |
+| `mode` | The applied permission mode; for Codex and Claude this is the engine's preset ID. |
+| `pendingMode` | The selected mode or native preset ID, present only when it differs from the applied mode. |
 
 A model default is never invented: `null` means "unknown or absent", not
 "the model's default".
