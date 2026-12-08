@@ -132,6 +132,7 @@ export class InProcessTaskManager implements BackgroundTaskPort {
     const runPromise = this.exec.run({
       command: req.command,
       cwd: req.cwd,
+      bashTool: true,
       timeoutMs: req.timeoutMs ?? BACKGROUND_TASK_TIMEOUT_MS,
       maxOutputBytes: BACKGROUND_TASK_BUFFER_MAX_BYTES,
       abortSignal: controller.signal,

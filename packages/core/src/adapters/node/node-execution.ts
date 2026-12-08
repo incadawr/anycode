@@ -17,9 +17,12 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
 import { DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_TOOL_TIMEOUT_MS, SIGKILL_GRACE_MS } from "../../types/config.js";
-import { buildChildEnv } from "./child-env.js";
+import { buildChildEnv, sanitizeChildEnv } from "./child-env.js";
 import { ensureProxyRelay, proxyRelayLookup } from "./proxy-relay.js";
 import type {
   BinaryExecRequest,
@@ -113,20 +116,84 @@ interface TrackOptions {
   onOutput?: (chunk: { stream: "stdout" | "stderr"; text: string }) => void;
 }
 
+/** Locate direnv without adding discovery directories to the exported environment. */
+export function findDirenv(env: NodeJS.ProcessEnv, cwd: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform === "win32") return "direnv";
+  const path = env.PATH ?? "/usr/bin:/bin";
+  const home = env.HOME || homedir();
+  const directories = [...path.split(delimiter), "/opt/homebrew/bin", "/usr/local/bin",
+    join(home, ".nix-profile/bin"), join(home, ".local/bin"), "/nix/var/nix/profiles/default/bin"];
+  for (const directory of directories) {
+    const candidate = resolve(cwd, directory || ".", "direnv");
+    try {
+      if (statSync(candidate).isFile()) {
+        accessSync(candidate, constants.X_OK);
+        return candidate;
+      }
+    } catch { /* Try the next directory. */ }
+  }
+  return "direnv";
+}
+
+/** Windows environment names are case-insensitive, including deletion. */
+export function applyDirenvVariable(env: NodeJS.ProcessEnv, key: string, value: string | null, platform: NodeJS.Platform = process.platform): void {
+  const matches = platform === "win32" ? Object.keys(env).filter(name => name.toUpperCase() === key.toUpperCase()) : [key];
+  const target = matches[0] ?? key;
+  for (const name of matches) delete env[name];
+  if (value !== null) env[target] = value;
+}
+
 export class NodeExecutionAdapter implements ExecutionPort {
-  run(request: ExecRequest): Promise<ExecResult> {
+  constructor(private readonly options: { settingsPath?: string } = {}) {}
+
+  async run(request: ExecRequest): Promise<ExecResult> {
     const start = Date.now();
     if (request.abortSignal?.aborted) {
-      return Promise.resolve(cancelledResult(start));
+      return cancelledResult(start);
     }
     ensureProxyRelay();
+
+    let env: NodeJS.ProcessEnv = Object.assign(Object.create(null), buildChildEnv(process.env, request.env, proxyRelayLookup()), { BASH_ENV: undefined });
+    if (request.bashTool && await this.direnvEnabled()) {
+      if (request.abortSignal?.aborted) return cancelledResult(start);
+      const exported = await this.spawnAndTrack(start, () => spawn(findDirenv(env, request.cwd), ["export", "json"], {
+        cwd: request.cwd, env, shell: false, detached: process.platform !== "win32",
+        stdio: ["ignore", "pipe", "pipe"],
+      }), { timeoutMs: Math.min(10_000, request.timeoutMs), maxOutputBytes: 1024 * 1024, abortSignal: request.abortSignal });
+      if (exported.status === "cancelled" || request.abortSignal?.aborted) return cancelledResult(start);
+      let failure: string | undefined;
+      if (exported.status === "spawn_error") failure = exported.stderr.includes("ENOENT")
+        ? "direnv is enabled in Settings but was not found on PATH"
+        : `direnv could not start: ${exported.stderr}`;
+      else if (exported.status === "timed_out") failure = "direnv export timed out";
+      else if (exported.status !== "completed" || /\.envrc is blocked/i.test(exported.stderr))
+        failure = `direnv export failed: ${exported.stderr.slice(0, 4000) || `exit code ${exported.exitCode}`}`;
+      else if (exported.stdoutTruncated) failure = "direnv export output exceeded the size limit";
+      else if (exported.stdout.trim()) {
+        try {
+          const values: unknown = JSON.parse(exported.stdout);
+          if (!values || typeof values !== "object" || Array.isArray(values)) throw new Error();
+          for (const [key, value] of Object.entries(values)) {
+            if (!key || /[=\0]/.test(key) || (typeof value !== "string" && value !== null)) throw new Error();
+            if (["ANYCODE_SESSION_ID", "ANYCODE_SESSION_WORKSPACE", "BASH_ENV"].includes(key.toUpperCase())) continue;
+            applyDirenvVariable(env, key, value);
+          }
+        } catch { failure = "direnv export returned invalid JSON (expected an object of strings or nulls)"; }
+      }
+      if (failure) {
+        request.onOutput?.({ stream: "stderr", text: failure });
+        return { ...exported, status: "spawn_error", exitCode: null, stdout: "", stderr: failure, stderrTruncated: false };
+      }
+      env = sanitizeChildEnv(env, proxyRelayLookup());
+    }
+    if (request.abortSignal?.aborted) return cancelledResult(start);
 
     return this.spawnAndTrack(
       start,
       () =>
         spawn(request.command, {
           cwd: request.cwd,
-          env: { ...buildChildEnv(process.env, request.env, proxyRelayLookup()), BASH_ENV: undefined },
+          env,
           shell: posixShell(),
           detached: process.platform !== "win32",
           stdio: [request.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
@@ -140,6 +207,15 @@ export class NodeExecutionAdapter implements ExecutionPort {
         onOutput: request.onOutput,
       },
     );
+  }
+
+  private async direnvEnabled(): Promise<boolean> {
+    if (!this.options.settingsPath) return false;
+    try {
+      const settings: unknown = JSON.parse(await readFile(this.options.settingsPath, "utf8"));
+      return !!settings && typeof settings === "object" && "tools" in settings &&
+        !!settings.tools && typeof settings.tools === "object" && "direnv" in settings.tools && settings.tools.direnv === true;
+    } catch { return false; }
   }
 
   /** Argv spawn (no shell): `file`/`args` are passed to execve verbatim, never interpreted by /bin/sh. */
@@ -399,6 +475,7 @@ export class NodeExecutionAdapter implements ExecutionPort {
         startKillSequence("cancelled");
       };
       opts.abortSignal?.addEventListener("abort", onAbort);
+      if (opts.abortSignal?.aborted) onAbort();
 
       const onError = (err: Error) => {
         if (!stderr) stderr = err.message;

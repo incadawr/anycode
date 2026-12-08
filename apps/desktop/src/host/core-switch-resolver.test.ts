@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,7 +38,11 @@ describe("production core switch resolver",() => {
       await writeFile(join(workspace,".anycode","workflows","project-flow.json"),JSON.stringify({name:"project-flow",description:"Project workflow",steps:[{id:"read",agentType:"general-purpose",promptTemplate:"Read ${input}"}]}));
       await writeFile(settingsPath,JSON.stringify({version:2,provider:{activeConnectionId:"pinned",connections:[{id:"pinned",providerId:"",model:"parent-model",models:["parent-model","child-model"],
         modelOverrides:{"parent-model":{contextWindowTokens:64000,preserveReasoning:false,reasoningSupported:true,effortLevels:["low","high"]},"child-model":{contextWindowTokens:32000,reasoningReplayRejection:{reason:"provider-rejected",baseUrl:"https://api.anthropic.com"},reasoningSupported:true,effortLevels:["low","high"]}}}]},
-        tools:{},permissions:{alwaysAllow:[]},ui:{theme:"system"},security:{allowWeakSecretStorage:false}}));
+        tools:{direnv:true},permissions:{alwaysAllow:[]},ui:{theme:"system"},security:{allowWeakSecretStorage:false}}));
+      if (process.platform !== "win32") {
+        await writeFile(join(workspace,"direnv"), "#!/bin/sh\nprintf '%s' '{\"SWITCH_DIRENV\":\"loaded\"}'\n");
+        await chmod(join(workspace,"direnv"),0o755);
+      }
       await database.createSession({id:"logical",workspace,model:"parent-model",mode:"plan",connectionId:"pinned"});
       const source = database.ensureRuntimeSession("logical");
       if (shellReplay === undefined) {
@@ -69,6 +73,10 @@ describe("production core switch resolver",() => {
       },resolveCodex:async () => undefined,resolveClaude:async () => undefined})!;
       runtime=await factory("core","parent-model");
       if (!("engine" in runtime) || !config) throw new Error("Core resolver did not prepare a runtime");
+      if (process.platform !== "win32") {
+        const result=await config.ports.exec.run({command:'printf "%s" "$SWITCH_DIRENV"',cwd:workspace,bashTool:true,timeoutMs:5000,env:{PATH:workspace}});
+        expect(result).toMatchObject({status:"completed",stdout:"loaded"});
+      }
       for await (const _ of runtime.engine.runTurn("verify project context",{signal:new AbortController().signal})) { /* drain */ }
       const request=ports.get("parent-model")!.requests[0]!;
       expect(request.reasoningEffort).toBe(shellReplay === undefined ? "low" : "high");

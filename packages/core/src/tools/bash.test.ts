@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,6 +24,13 @@ function ctxFor(cwd: string, overrides?: Partial<ToolContext>): ToolContext {
 
 describe("bashTool", () => {
   let tmpDir: string;
+
+  it("marks foreground execution as a Bash tool call", async () => {
+    const run = vi.fn(async () => ({ status: "completed" as const, exitCode: 0, signal: null, stdout: "", stderr: "", stdoutTruncated: false, stderrTruncated: false, durationMs: 0 }));
+    const ctx = ctxFor("/workspace");
+    await bashTool.handler({ command: "echo hello" }, { ...ctx, ports: { ...ctx.ports, exec: { run } } });
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({ command: "echo hello", cwd: "/workspace", bashTool: true }));
+  });
 
   it("states the shell semantics a caller cannot guess", () => {
     const description = bashTool.metadata.description;

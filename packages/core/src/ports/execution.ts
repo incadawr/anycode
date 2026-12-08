@@ -8,6 +8,8 @@
 export interface ExecRequest {
   /** Shell command string, executed via the platform shell. */
   command: string;
+  /** Apply the optional workspace environment only for Bash tool calls. */
+  bashTool?: boolean;
   cwd: string;
   /** Extra environment variables merged over the inherited environment. */
   env?: Record<string, string>;

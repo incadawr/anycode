@@ -3399,7 +3399,7 @@ async function boot(): Promise<void> {
     // tier exists, let alone reach it — a child structurally cannot spawn its
     // own child session.
     const fsAdapter = new NodeFileSystemAdapter();
-    const execAdapter = new NodeExecutionAdapter();
+    const execAdapter = new NodeExecutionAdapter({ settingsPath: hostSettingsPathOverride() ?? defaultSettingsPath() });
 
     const readConnectionTargets = () => {
       const raw = JSON.parse(readFileSync(hostSettingsPathOverride() ?? defaultSettingsPath(), "utf8"));

@@ -2036,6 +2036,12 @@ export function SettingsScreen({
             {activePane === "tools" && (
               <section className="settings-section">
                 <div className="settings-section-title">Tools</div>
+                <div className="settings-field">
+                  <Switch label="Use direnv for Native Bash" checked={snapshot.settings.tools.direnv === true}
+                    describedBy="settings-direnv-hint" disabled={readOnly}
+                    onCheckedChange={(direnv) => void store.getState().setPatch({ tools: { direnv } })} />
+                  <span id="settings-direnv-hint" className="settings-field-hint">Load the allowed .envrc in the workspace before each Bash command.</span>
+                </div>
                 <label className="settings-field">
                   <span className="settings-field-label">Tool concurrency</span>
                   <input

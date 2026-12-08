@@ -202,6 +202,24 @@ telemetry and repo map.
 
 ## Environment of tools
 
+For Native sessions, Settings → Tools → **Use direnv for Native Bash** opts in
+to loading the workspace environment for each foreground or background Bash
+command. It is off by default and can also be set with `"tools": { "direnv":
+true }` in the shared settings file. It takes effect on the next Bash command,
+without restarting the session. Install `direnv` and run `direnv allow` in the
+session's working folder after reviewing its `.envrc`. On POSIX, AnyCode also
+looks for direnv in common Homebrew, Nix and local binary folders if it is not
+on the app's PATH; this lookup does not change the command's PATH. The setting
+does not affect other tools or the Claude and Codex engines.
+
+AnyCode runs `direnv export json` in the session's working folder (including a
+child's worktree) before each Bash command. The export timeout is the shorter of
+10 seconds and the command timeout. Heavy `.envrc` files using `use nix` or
+`use flake` may need caching, such as nix-direnv, to fit within this limit.
+If direnv is missing, the export fails, the
+`.envrc` is blocked, or the output is invalid, Bash reports the error and does
+not run the command. Session identity variables remain controlled by AnyCode.
+
 Tools that a session starts (Bash, hooks, the terminal, and the Claude and Codex
 engine processes) see two variables that identify the session:
 

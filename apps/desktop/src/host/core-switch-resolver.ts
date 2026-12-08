@@ -63,7 +63,7 @@ export function createProductionCoreResolver(ctx:ProductionCoreResolverContext):
       const envConfig = loadEnvConfig(sourceEnv);
       if (envConfig.model !== model) return undefined;
       const routing = await ctx.createRouting();
-      const exec = new NodeExecutionAdapter();
+      const exec = new NodeExecutionAdapter({ settingsPath: settingsPath ?? defaultSettingsPath() });
       const tasks = new InProcessTaskManager(exec);
       const registry = createDefaultToolRegistry({ agent: { sessionTier: true } });
       registerCoreBrowserTools(registry,ctx.fullBrowserAccess);

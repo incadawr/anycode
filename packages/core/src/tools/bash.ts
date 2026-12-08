@@ -67,6 +67,7 @@ export const bashTool: ToolDefinition<BashInput, BashOutput> = {
     let stderrTail: Buffer = Buffer.alloc(0);
     const result = await ctx.ports.exec.run({
       command: input.command,
+      bashTool: true,
       cwd: ctx.cwd,
       timeoutMs,
       maxOutputBytes: metadata.maxOutputBytes,

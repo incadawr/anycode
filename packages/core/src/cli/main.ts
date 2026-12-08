@@ -897,7 +897,7 @@ async function runCliInner(options: Partial<CliOptions> | undefined, registerPer
   }
 
   const fs = new NodeFileSystemAdapter();
-  const exec = new NodeExecutionAdapter();
+  const exec = new NodeExecutionAdapter({ settingsPath: options?.settingsFilePath ?? env.ANYCODE_SETTINGS_PATH ?? defaultSettingsFilePath() });
   const tokenizer = await createDefaultTokenizer();
   const historySink = new WriteBehindHistorySink(persistence, sessionId);
   const history = new ConversationHistory({ initial: resumedHistory, sink: historySink, tokenizer });

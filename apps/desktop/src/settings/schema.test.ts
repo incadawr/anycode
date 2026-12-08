@@ -72,6 +72,13 @@ describe("settingsSchema — tools.networkWaitMaxMs", () => {
   });
 });
 
+it("persists the direnv opt-in and treats invalid values as disabled", () => {
+  const defaults = cloneDefaults();
+  expect(settingsSchema.parse(defaults).tools.direnv).toBeUndefined();
+  expect(mergeSettings(defaults, { tools: { direnv: true } }).tools.direnv).toBe(true);
+  expect(settingsSchema.parse({ ...defaults, tools: { direnv: "true" } }).tools.direnv).toBeUndefined();
+});
+
 describe("settingsSchema (v2)", () => {
   it("accepts the defaults and round-trips through JSON", () => {
     const parsed = settingsSchema.safeParse(cloneDefaults());
