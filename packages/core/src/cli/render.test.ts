@@ -388,6 +388,15 @@ describe("renderEvent — colored output (design §3.2 palette, §5.2 item 4)", 
   });
 });
 
+describe("renderEvent — compaction_start pressure (GitHub #127)", () => {
+  it("names a microcompact-stall escalation, and leaves the plain auto line unchanged", () => {
+    expect(collect([{ type: "compaction_start", trigger: "auto", pressure: "microcompact_stall" }]))
+      .toContain("[compaction: auto (microcompact stalled) — summarizing earlier context…]");
+    expect(collect([{ type: "compaction_start", trigger: "auto", pressure: "threshold" }]))
+      .toContain("[compaction: auto — summarizing earlier context…]");
+  });
+});
+
 describe("renderEvent — checkpoint events (design slice-4.7-cut.md §2.7)", () => {
   it("checkpoint_created — no color: id truncated to 8 chars, label verbatim", () => {
     const text = collect([

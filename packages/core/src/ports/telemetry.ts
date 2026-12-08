@@ -29,7 +29,7 @@
  * trusting the type.
  */
 
-import type { CeilingRefusalReason, FinishReason, LoopEndReason, TokenUsage } from "../types/events.js";
+import type { CeilingRefusalReason, CompactionPressure, FinishReason, LoopEndReason, TokenUsage } from "../types/events.js";
 import type { ToolCallStatus } from "../types/tools.js";
 import type { PermissionMode } from "../types/permissions.js";
 import type { ReplMetrics } from "../types/subagent-card.js";
@@ -49,7 +49,7 @@ export type TelemetryEventRecord =
     }
   | ({ t: "tool"; tool: string; status: ToolCallStatus; durationMs: number } & Partial<ReplMetrics>)
   | { t: "loop_end"; reason: LoopEndReason; turns: number }
-  | { t: "compaction_start"; trigger: "auto" | "manual" }
+  | { t: "compaction_start"; trigger: "auto" | "manual"; pressure?: CompactionPressure }
   | {
       t: "compaction_end";
       ok: boolean;

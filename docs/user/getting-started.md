@@ -72,7 +72,10 @@ window and the window minus 13,000 tokens. Older messages become a summary;
 the most recent ten messages are kept, with the boundary adjusted to a user turn.
 
 From 60%, microcompaction can trim older tool outputs while preserving the five
-most recent results. After three consecutive compaction failures, automatic
+most recent results. If three microcompaction passes in a row leave context
+above 60%, compaction runs early instead of clearing the newest results again;
+if that early compaction fails or still leaves context above 60%, it is not
+retried until context drops below 60%. After three consecutive compaction failures, automatic
 compaction is disabled for the session. While context remains over the
 threshold, the turn stops with an error. Reduce context or start a new session.
 Use **Compact** in the desktop composer or `/compact` in the CLI for a manual

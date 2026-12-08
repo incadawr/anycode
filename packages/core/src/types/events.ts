@@ -199,6 +199,13 @@ export type ModelStreamEvent =
   | { type: "provider_quota"; quota: ProviderQuotaUpdate; baseUrl: string };
 
 /**
+ * Why an auto compaction ran: `"threshold"` — the estimate reached the
+ * compaction threshold; `"microcompact_stall"` — GitHub #127, microcompact
+ * stopped relieving pressure between the two thresholds and escalated.
+ */
+export type CompactionPressure = "threshold" | "microcompact_stall";
+
+/**
  * Why a loop stopped. `max_turns` means BUDGET EXHAUSTED — either the turn cap
  * or, for a subagent child, the wall-clock deadline (AgentLoopConfig.deadlineAt);
  * both leave a balanced history and an unfinished task, and every consumer
@@ -289,9 +296,10 @@ export type AgentEvent =
    * inside a turn; `"manual"` is a user-initiated one, reaching the same
    * cycle through `AgentLoop.compactNow` — from the CLI's `/compact`
    * (cli/commands.ts) and from the desktop's Compact slash-menu row
-   * (host/session.ts's `compact_request`).
+   * (host/session.ts's `compact_request`). `pressure` is set on auto runs
+   * only and says why the auto run fired (GitHub #127).
    */
-  | { type: "compaction_start"; trigger: "auto" | "manual" }
+  | { type: "compaction_start"; trigger: "auto" | "manual"; pressure?: CompactionPressure }
   /**
    * GitHub #36: the outcome carries what the row needs to show WHAT survived
    * the swap, not just how the meter moved — the summary text that now stands

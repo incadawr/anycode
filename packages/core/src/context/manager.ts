@@ -8,7 +8,7 @@
 import { COMPACTION_INSTRUCTION } from "../prompts/compaction.js";
 import { classifyProviderFailure } from "../provider/failure.js";
 import type { ModelPort, ModelRequest } from "../ports/model.js";
-import type { TokenUsage } from "../types/events.js";
+import type { CompactionPressure, TokenUsage } from "../types/events.js";
 import type { ChatMessage, HistoryItem } from "../types/history.js";
 import {
   compactThresholdTokens,
@@ -102,6 +102,18 @@ export class ContextManager {
   private consecutiveFailures = 0;
   /** A successful auto swap that still left pressure cannot be retried as a remedy. */
   private autoCompactionStillPressured = false;
+  /**
+   * GitHub #127: consecutive microcompact passes that left the estimate at or
+   * above the microcompact threshold. Reaching the configured count escalates
+   * to LLM compaction below the compaction threshold.
+   */
+  private microcompactNoReliefSteps = 0;
+  /**
+   * Set when an escalated compaction failed, was skipped, or succeeded but
+   * still left microcompact pressure; cleared once the estimate drops below
+   * the microcompact threshold. Never feeds the circuit breaker.
+   */
+  private microcompactEscalationBlocked = false;
 
   constructor(private readonly deps: ContextManagerDeps) {}
 
@@ -174,9 +186,36 @@ export class ContextManager {
    * the savings fall below the configured minimum.
    */
   maybeMicrocompact(turnId?: string, turnStartItemId?: string): { clearedToolResults: number; savedTokens: number } | null {
-    if (this.estimate().tokens < microcompactThresholdTokens(this.deps.config)) {
+    const microThreshold = microcompactThresholdTokens(this.deps.config);
+    if (this.estimate().tokens < microThreshold) {
+      this.resetMicrocompactStall();
       return null;
     }
+    // GitHub #127: once clearing has stopped helping and LLM compaction is the
+    // available remedy, do not strip the freshest results the model just
+    // produced; the caller runs that compaction right after this call. That
+    // includes the pass that would itself make the escalation due (the N-th
+    // no-relief pass): it is counted without clearing, so the summarizer gets
+    // the result's content instead of a stub.
+    if (this.stallEscalationReady(this.microcompactNoReliefSteps + 1)) {
+      this.microcompactNoReliefSteps = Math.max(this.microcompactNoReliefSteps, this.deps.config.microcompactEscalateAfterSteps);
+      return null;
+    }
+    const result = this.clearOldToolResults(turnId, turnStartItemId);
+    if (this.estimate().tokens < microThreshold) {
+      this.resetMicrocompactStall();
+    } else {
+      this.microcompactNoReliefSteps += 1;
+    }
+    return result;
+  }
+
+  private resetMicrocompactStall(): void {
+    this.microcompactNoReliefSteps = 0;
+    this.microcompactEscalationBlocked = false;
+  }
+
+  private clearOldToolResults(turnId?: string, turnStartItemId?: string): { clearedToolResults: number; savedTokens: number } | null {
     const items = this.deps.history.items;
     const keep = this.deps.config.microcompactKeepRecentToolResults;
 
@@ -246,20 +285,53 @@ export class ContextManager {
     return { clearedToolResults, savedTokens };
   }
 
-  /** Threshold check; false once the circuit breaker has tripped for the session. */
+  /** True when autoCompactionPressure() names a reason; false once the circuit breaker has tripped. */
   shouldAutoCompact(): boolean {
-    if (this.consecutiveFailures >= this.deps.config.maxConsecutiveCompactionFailures) {
-      return false;
-    }
+    return this.autoCompactionPressure() !== null;
+  }
+
+  /**
+   * Why auto compaction should run now, or null. "threshold" is the classic
+   * compaction-threshold path (breaker-guarded). "microcompact_stall"
+   * (GitHub #127) fires below that threshold when microcompact has left the
+   * estimate above its own threshold for `microcompactEscalateAfterSteps`
+   * consecutive passes; its failures never feed the breaker and instead block
+   * escalation until the estimate falls below the microcompact threshold.
+   */
+  autoCompactionPressure(): CompactionPressure | null {
+    if (this.breakerTripped()) return null;
+    const tokens = this.estimate().tokens;
     const threshold = compactThresholdTokens(this.deps.config);
-    if (this.estimate().tokens < threshold) {
-      this.autoCompactionStillPressured = false;
-      return false;
-    }
-    if (this.autoCompactionStillPressured) {
+    const microThreshold = microcompactThresholdTokens(this.deps.config);
+    if (tokens < microThreshold) this.resetMicrocompactStall();
+    if (tokens < threshold) this.autoCompactionStillPressured = false;
+    else if (this.autoCompactionStillPressured) {
       this.consecutiveFailures = this.deps.config.maxConsecutiveCompactionFailures;
-      return false;
+      return null;
     }
+    if (tokens < threshold) {
+      return this.stallEscalationReady(this.microcompactNoReliefSteps) ? "microcompact_stall" : null;
+    }
+    return this.hasFoldableHistory(threshold) ? "threshold" : null;
+  }
+
+  /**
+   * Whether the microcompact-stall escalation is due given `steps` no-relief
+   * passes: breaker intact, the estimate between the two thresholds,
+   * escalation not blocked, and a history larger than the tail budget derived
+   * from the microcompact threshold. Side-effect free.
+   */
+  private stallEscalationReady(steps: number): boolean {
+    if (this.breakerTripped() || this.microcompactEscalationBlocked) return false;
+    if (steps < this.deps.config.microcompactEscalateAfterSteps) return false;
+    const tokens = this.estimate().tokens;
+    const microThreshold = microcompactThresholdTokens(this.deps.config);
+    if (tokens < microThreshold || tokens >= compactThresholdTokens(this.deps.config)) return false;
+    return this.hasFoldableHistory(microThreshold);
+  }
+
+  /** History is long enough for compaction to fold it below the tail budget of `threshold`. */
+  private hasFoldableHistory(threshold: number): boolean {
     const historyTokens = this.deps.history.totalTokenEstimateForRoute(this.deps.modelPort.reasoningReplaySource?.(this.deps.reasoningEffort?.()));
     const tailBudget = Math.max(1, Math.floor(threshold * COMPACT_TAIL_THRESHOLD_FRACTION));
     return this.deps.history.items.length > 1 && historyTokens > tailBudget;
@@ -287,7 +359,7 @@ export class ContextManager {
    * skip stays a benign no-op, and a failed attempt leaves the breaker alone —
    * the user is present, reads the error, and simply retries).
    */
-  async runCompaction(opts: { signal?: AbortSignal; trigger?: "auto" | "manual" }): Promise<RunCompactionResult> {
+  async runCompaction(opts: { signal?: AbortSignal; trigger?: "auto" | "manual"; pressure?: CompactionPressure }): Promise<RunCompactionResult> {
     // A manual /compact never feeds the breaker: a structural skip there is
     // the benign no-op it is below the threshold, and none of its real
     // failures (provider error, cancel, empty summary) may disable the
@@ -295,6 +367,11 @@ export class ContextManager {
     // and retry, unlike the auto path where a skip would repeat on every turn
     // while the context keeps growing.
     const trigger = opts.trigger ?? "auto";
+    // GitHub #127: an escalated run (below the compaction threshold) blocks
+    // further escalation unless it succeeds with relief; it never feeds the
+    // breaker nor the still-pressured latch of the threshold path.
+    const escalation = trigger === "auto" && opts.pressure === "microcompact_stall";
+    if (escalation) this.microcompactEscalationBlocked = true;
     const preTokens = this.estimate().tokens;
     const signal = opts.signal;
     const items = this.deps.history.items;
@@ -319,7 +396,7 @@ export class ContextManager {
     // the compaction threshold; under pressure it counts as one.
     if (boundary <= 0) {
       if (underPressure) {
-        return this.recordFailure(preTokens, COMPACTION_SKIP_UNDER_PRESSURE, modelId, trigger === "auto");
+        return this.recordFailure(preTokens, COMPACTION_SKIP_UNDER_PRESSURE, modelId, trigger === "auto" && !escalation);
       }
       return {
         ok: false,
@@ -335,7 +412,7 @@ export class ContextManager {
     // Pure structural check on `kind`; same skip semantics as an empty prefix.
     if (items.slice(0, boundary).every((item) => item.kind === "compact_summary")) {
       if (underPressure) {
-        return this.recordFailure(preTokens, COMPACTION_SKIP_UNDER_PRESSURE, modelId, trigger === "auto");
+        return this.recordFailure(preTokens, COMPACTION_SKIP_UNDER_PRESSURE, modelId, trigger === "auto" && !escalation);
       }
       return {
         ok: false,
@@ -387,14 +464,19 @@ export class ContextManager {
     }
 
     if (aborted || signal?.aborted) {
-      return this.recordFailure(preTokens, "compaction aborted", modelId, trigger === "auto");
+      // A user-cancelled escalation says nothing about whether compaction
+      // helps: keep it available for the next step. Any other abort (a
+      // transport/provider timeout) blocks like a stream error, otherwise it
+      // would re-run on every step with nothing to stop it.
+      if (escalation && signal?.aborted) this.microcompactEscalationBlocked = false;
+      return this.recordFailure(preTokens, "compaction aborted", modelId, trigger === "auto" && !escalation);
     }
     if (streamError !== null) {
-      return this.recordFailure(preTokens, streamError, modelId, trigger === "auto");
+      return this.recordFailure(preTokens, streamError, modelId, trigger === "auto" && !escalation);
     }
     const trimmed = summary.trim();
     if (trimmed.length === 0) {
-      return this.recordFailure(preTokens, "compaction produced an empty summary", modelId, trigger === "auto");
+      return this.recordFailure(preTokens, "compaction produced an empty summary", modelId, trigger === "auto" && !escalation);
     }
 
     const summaryText = `${COMPACT_SUMMARY_PREFIX}${trimmed}`;
@@ -409,10 +491,15 @@ export class ContextManager {
 
     this.deps.history.replaceAll([summaryItem, ...tail]);
     this.consecutiveFailures = 0;
+    this.microcompactNoReliefSteps = 0;
     // The provider baseline counted the pre-compaction context; it is now stale.
     this.invalidateProviderAnchor();
     const postTokens = this.estimate().tokens;
-    this.autoCompactionStillPressured = trigger === "auto" && postTokens >= compactThresholdTokens(this.deps.config);
+    if (escalation) {
+      this.microcompactEscalationBlocked = postTokens >= microcompactThresholdTokens(this.deps.config);
+    } else {
+      this.autoCompactionStillPressured = trigger === "auto" && postTokens >= compactThresholdTokens(this.deps.config);
+    }
     // GitHub #36: the row that reports this swap must be able to show what
     // replaced the prefix — the text itself, the durable item that holds it,
     // and which model/instruction produced it.
@@ -540,13 +627,21 @@ export class ContextManager {
     const originals = new Map(items.map((item) => [item.id, item]));
     const retained = new Map(tail.map((item) => [item.id, item]));
     const changed = items.slice(boundary).filter((item) => retained.get(item.id) !== item);
-    const prefix = items.slice(0, boundary).map((item) => withoutReasoning(item.message));
+    const prefix = items.slice(0, boundary).map((item) => summaryMessage(item.message));
     const excerpts = changed.map((item) => {
       const original = originals.get(item.id)!;
-      const text = messageTokenText(withoutReasoning(original.message));
+      const text = messageTokenText(summaryMessage(original.message));
       return `[${original.message.role}, ${text.length} characters] ${excerptText(text, COMPACT_EXCERPT_CHARS)}`;
     });
-    const extra = excerpts.length ? `Additional condensed tail material:\n${excerpts.join("\n")}` : "";
+    // GitHub #127: microcompact stubs are folded into one line instead of
+    // being fed to the summarizer hundreds of times.
+    const cleared = [...items.slice(0, boundary), ...changed].reduce((sum, item) =>
+      sum + (item.message.role === "tool" ? item.message.content.filter((part) => part.text === MICROCOMPACT_CLEARED_TEXT).length : 0), 0);
+    const notes = [
+      ...(cleared > 0 ? [`${cleared} earlier tool result${cleared === 1 ? " was" : "s were"} already cleared from context (shown as "${SUMMARY_CLEARED_TEXT}"); their output is unavailable.`] : []),
+      ...(excerpts.length ? [`Additional condensed tail material:\n${excerpts.join("\n")}`] : []),
+    ];
+    const extra = notes.join("\n");
     const prefixSize = prefix.reduce((sum, message) => sum + estimateMessageTokens(tokenizer, message), 0);
     if (prefixSize + tokenizer.count(extra) <= budget) {
       return extra ? [...prefix, { role: "user", content: extra }] : prefix;
@@ -586,6 +681,20 @@ export class ContextManager {
       ...(modelId !== undefined ? { model: modelId } : {}),
     };
   }
+}
+
+/**
+ * Short stand-in for a microcompact stub in the summarizer request. Not empty:
+ * some providers reject an empty tool result, and the call/result pairing must
+ * stay intact.
+ */
+const SUMMARY_CLEARED_TEXT = "[cleared]";
+
+/** Summarizer view of a message: no old reasoning, microcompact stubs shortened. */
+function summaryMessage(message: ChatMessage): ChatMessage {
+  const clean = withoutReasoning(message);
+  if (clean.role !== "tool" || !clean.content.some((part) => part.text === MICROCOMPACT_CLEARED_TEXT)) return clean;
+  return { ...clean, content: clean.content.map((part) => part.text === MICROCOMPACT_CLEARED_TEXT ? { ...part, text: SUMMARY_CLEARED_TEXT } : part) };
 }
 
 /** The summarizer needs what was said and done, not the old reasoning (GitHub #41). */

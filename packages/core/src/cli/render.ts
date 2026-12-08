@@ -606,7 +606,7 @@ export function renderEvent(
       );
       break;
     case "compaction_start":
-      write(`\n[compaction: ${event.trigger} — summarizing earlier context…]\n`);
+      write(`\n[compaction: ${event.trigger}${event.pressure === "microcompact_stall" ? " (microcompact stalled)" : ""} — summarizing earlier context…]\n`);
       break;
     case "compaction_end":
       write(

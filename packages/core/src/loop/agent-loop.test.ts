@@ -22,6 +22,8 @@ import { z } from "zod";
 import { APICallError } from "ai";
 import { AgentLoop, type AgentLoopConfig, type ContextBreakdown } from "./agent-loop.js";
 import { COMPACTION_INSTRUCTION } from "../prompts/compaction.js";
+import { MICROCOMPACT_CLEARED_TEXT, type ContextManager } from "../context/manager.js";
+import type { ContextBudgetConfig } from "../context/budget.js";
 import { toToolDeclarations } from "../tools/to-model-tools.js";
 import type { Tokenizer } from "../context/tokenizer.js";
 import type { AgentEvent, ModelStreamEvent } from "../types/events.js";
@@ -3427,6 +3429,66 @@ describe("AgentLoop.runTurn — auto compaction under pressure (single-steer ses
 
   const compactionEnds = (events: AgentEvent[]): Extract<AgentEvent, { type: "compaction_end" }>[] =>
     events.filter((e): e is Extract<AgentEvent, { type: "compaction_end" }> => e.type === "compaction_end");
+
+  // GitHub #127: a long tool chain pinned between the microcompact (18k) and
+  // compaction (27.6k) thresholds by the provider count.
+  const stalledLoop = (modelPort: MockModelPort, context: Partial<ContextBudgetConfig> = {}) => {
+    const loop = makeLoop({ modelPort, context: { contextWindowTokens: 30_000, outputReserveTokens: 0, compactBufferTokens: 0, ...context } });
+    loop.history.append({ role: "user", content: "original prompt" });
+    for (let i = 0; i < 500; i++) {
+      loop.history.append({ role: "assistant", content: [{ type: "tool_call", toolCallId: `old${i}`, toolName: "Mock", input: { value: "x" } }] });
+      loop.history.append({ role: "tool", content: [{ type: "tool_result", toolCallId: `old${i}`, toolName: "Mock", text: "r".repeat(100), status: "success" }] });
+    }
+    // Provider usage can exceed the local estimate, as in the original issue.
+    (loop as unknown as { context: ContextManager }).context.noteUsage({ inputTokens: 24_000 });
+    return loop;
+  };
+
+  it("escalates a stalled microcompact to compaction within N steps instead of another clearing pass", async () => {
+    const modelPort = new MockModelPort([
+      heavyToolStep(1),
+      heavyToolStep(2),
+      [
+        { type: "start" },
+        { type: "text_delta", id: "s", text: "CONDENSED" },
+        { type: "finish", finishReason: "stop", usage: {} },
+      ],
+      completionStep,
+    ]);
+    // No savings floor: every pass that may clear does, so the escalating
+    // pass must hold back on its own.
+    const loop = stalledLoop(modelPort, { microcompactMinSavingsTokens: 0 });
+    const events = await collect(loop.runTurn("continue"));
+    const starts = events.flatMap((event, index) => event.type === "compaction_start" ? [{ event, index }] : []);
+    expect(starts).toHaveLength(1);
+    expect(starts[0]!.event).toEqual({ type: "compaction_start", trigger: "auto", pressure: "microcompact_stall" });
+    // Two model steps ran before it (the third pass escalated), and the step
+    // that escalated did not clear anything first.
+    const before = events.slice(0, starts[0]!.index);
+    expect(before.filter((event) => event.type === "finish")).toHaveLength(2);
+    expect(before.at(-1)?.type).not.toBe("microcompact");
+    expect(before.filter((event) => event.type === "microcompact").length).toBeGreaterThan(0);
+    expect(events.slice(starts[0]!.index).some((event) => event.type === "microcompact")).toBe(false);
+    expect(compactionEnds(events)).toEqual([expect.objectContaining({ ok: true })]);
+    expect(loop.history.items[0]!.kind).toBe("compact_summary");
+    // The summarizer saw the cleared stubs folded, not the stub text hundreds of times.
+    const summarizer = JSON.stringify(summarizerCallsOf(modelPort)[0]!.messages);
+    expect(summarizer).not.toContain(MICROCOMPACT_CLEARED_TEXT);
+    expect(summarizer).toMatch(/\d+ earlier tool results were already cleared from context/);
+    expect(loop.history.unansweredToolCallIds()).toEqual([]);
+    expect(events.at(-1)).toMatchObject({ type: "loop_end", reason: "completed" });
+  });
+
+  it("does not trip the breaker or stop the turn when the escalated compaction fails", async () => {
+    const modelPort = new MockModelPort([heavyToolStep(1), heavyToolStep(2), failingSummary, completionStep]);
+    const loop = stalledLoop(modelPort, { maxConsecutiveCompactionFailures: 1 });
+    const events = await collect(loop.runTurn("continue"));
+    expect(events.filter((event) => event.type === "compaction_start")).toEqual([{ type: "compaction_start", trigger: "auto", pressure: "microcompact_stall" }]);
+    expect(compactionEnds(events)).toEqual([expect.objectContaining({ ok: false })]);
+    expect(loop.contextInfo().breakerTripped).toBe(false);
+    expect(events.find((event) => event.type === "error")).toBeUndefined();
+    expect(events.at(-1)).toMatchObject({ type: "loop_end", reason: "completed" });
+  });
 
   it("does not repeatedly compact small histories pressured by request overhead", async () => {
     const modelPort = new MockModelPort([heavyToolStep(1), heavyToolStep(2), heavyToolStep(3), heavyToolStep(4), heavyToolStep(5), completionStep]);

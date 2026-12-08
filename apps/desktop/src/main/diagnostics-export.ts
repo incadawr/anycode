@@ -108,7 +108,7 @@ const TELEMETRY_FIELDS: Record<string, Record<string, FieldKind>> = {
   },
   tool: { tool: "text", status: "text", durationMs: "number" },
   loop_end: { reason: "text", turns: "number" },
-  compaction_start: { trigger: "text" },
+  compaction_start: { trigger: "text", pressure: "text" },
   compaction_end: { ok: "boolean", preTokens: "number", postTokens: "number", durationMs: "number" },
   microcompact: { clearedToolResults: "number", savedTokens: "number" },
   context_usage: { estimatedTokens: "number", budgetTokens: "number", source: "text" },

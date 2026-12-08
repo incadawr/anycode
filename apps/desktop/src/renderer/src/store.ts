@@ -4822,7 +4822,9 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
               text:
                 event.trigger === "manual"
                   ? "Compacting conversation…"
-                  : "Context window full — compacting conversation…",
+                  : event.pressure === "microcompact_stall"
+                    ? "Context cleanup stalled — compacting conversation…"
+                    : "Context window full — compacting conversation…",
             },
             ...(state.turn.status === "idle"
               ? { turn: { status: "compacting" as const, turnId: null, requestId: null } }

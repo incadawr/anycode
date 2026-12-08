@@ -1619,3 +1619,268 @@ describe("reasoning replay context regressions", () => {
     expect(JSON.stringify(history.items)).toBe(before);
   });
 });
+
+describe("microcompact stall escalation (GitHub #127)", () => {
+  // Window 30k, no reserve/buffer: microcompact threshold 18k, compaction 27.6k.
+  // The provider anchor (24k) keeps the estimate between the two thresholds
+  // however much microcompact clears, as in the issue.
+  function fixture(events: ModelStreamEvent[] = summaryScript("summary"), overrides: Partial<ContextBudgetConfig> = {}) {
+    const messages: ChatMessage[] = [userMsg("prompt")];
+    for (let i = 0; i < 500; i++) messages.push(assistantToolCall(`${i}`), toolResult(`${i}`, "x".repeat(100)));
+    const history = buildHistory(messages);
+    const port = new ScriptedModelPort(events);
+    const config = { contextWindowTokens: 30_000, outputReserveTokens: 0, compactBufferTokens: 0, keepRecentMessages: 4, microcompactMinSavingsTokens: 0, ...overrides };
+    const manager = makeManager(history, port, config);
+    manager.noteUsage({ inputTokens: 24_000 });
+    return { history, port, manager };
+  }
+  /** Runs N no-relief passes; escalation must become due on the N-th, not before. */
+  function stall(manager: ContextManager) {
+    const steps = manager.getBudgetConfig().microcompactEscalateAfterSteps;
+    for (let i = 0; i < steps; i++) {
+      expect(manager.autoCompactionPressure()).toBeNull();
+      manager.maybeMicrocompact();
+    }
+    expect(manager.autoCompactionPressure()).toBe("microcompact_stall");
+    expect(manager.shouldAutoCompact()).toBe(true);
+  }
+
+  it("defaults the escalation to three no-relief passes", () => {
+    expect(DEFAULT_CONTEXT_BUDGET.microcompactEscalateAfterSteps).toBe(3);
+  });
+
+  it("escalates after N passes that leave the estimate above the microcompact threshold", () => {
+    const { manager, history } = fixture();
+    stall(manager);
+    // The first pass did clear (all but the newest five), it just did not relieve.
+    expect(history.items.filter((item) => item.kind === "microcompact_cleared")).toHaveLength(495);
+  });
+
+  it("does not escalate when a pass relieves the pressure, and resets the count", () => {
+    const { manager } = fixture();
+    manager.maybeMicrocompact();
+    manager.maybeMicrocompact();
+    manager.noteUsage({ inputTokens: 1_000 });
+    manager.maybeMicrocompact();
+    manager.noteUsage({ inputTokens: 24_000 });
+    manager.maybeMicrocompact();
+    expect(manager.autoCompactionPressure()).toBeNull();
+  });
+
+  it("does not escalate a history too small to fold", () => {
+    const history = buildHistory([userMsg("prompt"), assistantToolCall("a"), toolResult("a", "small")]);
+    const manager = makeManager(history, new ScriptedModelPort(summaryScript("s")), { contextWindowTokens: 30_000, outputReserveTokens: 0, compactBufferTokens: 0 });
+    manager.noteUsage({ inputTokens: 24_000 });
+    for (let i = 0; i < 5; i++) manager.maybeMicrocompact();
+    expect(manager.autoCompactionPressure()).toBeNull();
+  });
+
+  it("keeps the threshold path unchanged above the compaction threshold", () => {
+    const { manager } = fixture();
+    manager.noteUsage({ inputTokens: 28_000 });
+    expect(manager.autoCompactionPressure()).toBe("threshold");
+  });
+
+  it("preserves fresh results when escalation is due and folds stubs in the summarizer input", async () => {
+    const { manager, history, port } = fixture();
+    stall(manager);
+    expect(snapshot(history)).toContain(MICROCOMPACT_CLEARED_TEXT);
+    history.append(assistantToolCall("new"));
+    history.append(toolResult("new", LONG_TEXT));
+    const before = snapshot(history);
+    expect(manager.maybeMicrocompact()).toBeNull();
+    expect(snapshot(history)).toBe(before);
+    expect(manager.autoCompactionPressure()).toBe("microcompact_stall");
+    const result = await manager.runCompaction({ pressure: "microcompact_stall" });
+    expect(result.ok).toBe(true);
+    const request = JSON.stringify(port.requests[0]!.messages);
+    expect(request).not.toContain(MICROCOMPACT_CLEARED_TEXT);
+    expect(request).toContain("495 earlier tool results were already cleared from context");
+    // Successful relief resets the stall state.
+    expect(manager.estimate().tokens).toBeLessThan(18_000);
+    expect(manager.autoCompactionPressure()).toBeNull();
+  });
+
+  it("blocks a failed escalation without feeding the breaker until pressure falls", async () => {
+    const { manager } = fixture(errorScript(), { maxConsecutiveCompactionFailures: 1 });
+    stall(manager);
+    expect((await manager.runCompaction({ pressure: "microcompact_stall" })).ok).toBe(false);
+    expect(manager.breakerTripped()).toBe(false);
+    expect(manager.compactionStalled()).toBe(false);
+    for (let i = 0; i < 4; i++) manager.maybeMicrocompact();
+    expect(manager.autoCompactionPressure()).toBeNull();
+    // Dropping below the microcompact threshold lifts the block ...
+    manager.noteUsage({ inputTokens: 1 });
+    manager.maybeMicrocompact();
+    // ... and a renewed stall escalates again.
+    manager.noteUsage({ inputTokens: 21_000 });
+    stall(manager);
+  });
+
+  it("keeps the threshold breaker counting after a blocked escalation", async () => {
+    const { manager } = fixture(errorScript(), { maxConsecutiveCompactionFailures: 1 });
+    stall(manager);
+    await manager.runCompaction({ pressure: "microcompact_stall" });
+    manager.noteUsage({ inputTokens: 28_000 });
+    expect(manager.autoCompactionPressure()).toBe("threshold");
+    await manager.runCompaction({ pressure: "threshold" });
+    expect(manager.breakerTripped()).toBe(true);
+  });
+
+  it("blocks a structurally skipped escalation without feeding the breaker", async () => {
+    const { manager } = fixture(summaryScript("s"), { maxConsecutiveCompactionFailures: 1 });
+    manager.setBudgetConfig({ ...manager.getBudgetConfig(), keepRecentMessages: 2000 });
+    stall(manager);
+    expect(await manager.runCompaction({ pressure: "microcompact_stall" })).toMatchObject({ ok: false, skipped: true });
+    expect(manager.breakerTripped()).toBe(false);
+    for (let i = 0; i < 4; i++) manager.maybeMicrocompact();
+    expect(manager.autoCompactionPressure()).toBeNull();
+  });
+
+  it("keeps escalation available after a cancelled attempt", async () => {
+    const { manager } = fixture();
+    stall(manager);
+    const controller = new AbortController();
+    controller.abort();
+    expect(await manager.runCompaction({ pressure: "microcompact_stall", signal: controller.signal })).toMatchObject({ ok: false });
+    expect(manager.breakerTripped()).toBe(false);
+    expect(manager.autoCompactionPressure()).toBe("microcompact_stall");
+  });
+
+  it("does not clear on the pass that makes the escalation due", () => {
+    const { manager, history } = fixture();
+    manager.maybeMicrocompact();
+    manager.maybeMicrocompact();
+    history.append(assistantToolCall("a"));
+    history.append(toolResult("a", LONG_TEXT));
+    history.append(assistantToolCall("b"));
+    history.append(toolResult("b", LONG_TEXT));
+    // One result now dropped out of the newest five; pass N must still keep it.
+    const before = snapshot(history);
+    expect(manager.maybeMicrocompact()).toBeNull();
+    expect(snapshot(history)).toBe(before);
+    expect(manager.autoCompactionPressure()).toBe("microcompact_stall");
+  });
+
+  it("measures the escalation tail budget against the microcompact threshold", () => {
+    // 0.2 × 18k = 3.6k < history ≤ 0.2 × 27.6k = 5.52k: foldable only for the
+    // microcompact-threshold budget.
+    const history = buildHistory([userMsg("prompt")]);
+    let i = 0;
+    while (history.totalTokenEstimate() <= 4_500) {
+      history.append(assistantToolCall(`${i}`));
+      history.append(toolResult(`${i}`, "x".repeat(200)));
+      i += 1;
+    }
+    expect(history.totalTokenEstimate()).toBeLessThan(5_520);
+    const manager = makeManager(history, new ScriptedModelPort(summaryScript("s")), {
+      contextWindowTokens: 30_000, outputReserveTokens: 0, compactBufferTokens: 0, microcompactMinSavingsTokens: 1_000_000,
+    });
+    manager.noteUsage({ inputTokens: 24_000 });
+    stall(manager);
+  });
+
+  it("resets the count after a successful threshold compaction that lands between the thresholds", async () => {
+    const { manager } = fixture(summaryScript("x".repeat(84_000)));
+    manager.maybeMicrocompact();
+    manager.maybeMicrocompact();
+    manager.noteUsage({ inputTokens: 28_000 });
+    expect(manager.autoCompactionPressure()).toBe("threshold");
+    expect((await manager.runCompaction({ pressure: "threshold" })).ok).toBe(true);
+    const tokens = manager.estimate().tokens;
+    expect(tokens).toBeGreaterThanOrEqual(18_000);
+    expect(tokens).toBeLessThan(27_600);
+    // A fresh stall needs N new passes, not one.
+    manager.maybeMicrocompact();
+    expect(manager.autoCompactionPressure()).toBeNull();
+    manager.maybeMicrocompact();
+    expect(manager.autoCompactionPressure()).toBeNull();
+    manager.maybeMicrocompact();
+    expect(manager.autoCompactionPressure()).toBe("microcompact_stall");
+  });
+
+  it("resets the count after a relieving escalation", async () => {
+    const { manager, history } = fixture();
+    stall(manager);
+    expect((await manager.runCompaction({ pressure: "microcompact_stall" })).ok).toBe(true);
+    // The history regrows past the tail budget and the pressure comes back.
+    for (let i = 0; i < 40; i++) {
+      history.append(assistantToolCall(`more${i}`));
+      history.append(toolResult(`more${i}`, "y".repeat(400)));
+    }
+    manager.noteUsage({ inputTokens: 24_000 });
+    manager.maybeMicrocompact();
+    expect(manager.autoCompactionPressure()).toBeNull();
+  });
+
+  it("blocks an escalation whose summary is empty without feeding the breaker", async () => {
+    const { manager } = fixture(emptyScript(), { maxConsecutiveCompactionFailures: 1 });
+    stall(manager);
+    expect(await manager.runCompaction({ pressure: "microcompact_stall" })).toMatchObject({ ok: false, error: "compaction produced an empty summary" });
+    expect(manager.breakerTripped()).toBe(false);
+    for (let i = 0; i < 4; i++) {
+      manager.maybeMicrocompact();
+      expect(manager.autoCompactionPressure()).toBeNull();
+    }
+  });
+
+  it("blocks an escalation that times out without a user cancel", async () => {
+    const { history, manager } = fixture();
+    const timingOut: ModelPort = {
+      streamText() {
+        return (async function* (): AsyncGenerator<ModelStreamEvent> {
+          throw new DOMException("timed out", "TimeoutError");
+        })();
+      },
+    };
+    const timed = makeManager(history, timingOut, manager.getBudgetConfig());
+    timed.noteUsage({ inputTokens: 24_000 });
+    stall(timed);
+    expect(await timed.runCompaction({ pressure: "microcompact_stall" })).toMatchObject({ ok: false, error: "compaction aborted" });
+    expect(timed.breakerTripped()).toBe(false);
+    for (let i = 0; i < 4; i++) {
+      timed.maybeMicrocompact();
+      expect(timed.autoCompactionPressure()).toBeNull();
+    }
+  });
+
+  /** Two fresh results push two older ones out of the newest five, so a pass has something to clear. */
+  function addFreshResults(history: ConversationHistory, tag: string) {
+    for (const id of [`${tag}a`, `${tag}b`]) {
+      history.append(assistantToolCall(id));
+      history.append(toolResult(id, LONG_TEXT));
+    }
+  }
+
+  it("keeps clearing at/above the compaction threshold with a full no-relief count", () => {
+    const { manager, history } = fixture();
+    for (let i = 0; i < manager.getBudgetConfig().microcompactEscalateAfterSteps - 1; i++) manager.maybeMicrocompact();
+    manager.noteUsage({ inputTokens: 28_000 });
+    addFreshResults(history, "hi");
+    expect(manager.maybeMicrocompact()).toMatchObject({ clearedToolResults: 2 });
+  });
+
+  it("keeps clearing between the thresholds once the breaker has tripped", async () => {
+    const { manager, history } = fixture(errorScript(), { maxConsecutiveCompactionFailures: 1 });
+    manager.noteUsage({ inputTokens: 28_000 });
+    await manager.runCompaction({ pressure: "threshold" });
+    expect(manager.breakerTripped()).toBe(true);
+    manager.noteUsage({ inputTokens: 24_000 });
+    for (let i = 0; i < manager.getBudgetConfig().microcompactEscalateAfterSteps; i++) manager.maybeMicrocompact();
+    addFreshResults(history, "late");
+    expect(manager.maybeMicrocompact()).toMatchObject({ clearedToolResults: 2 });
+    expect(manager.autoCompactionPressure()).toBeNull();
+  });
+
+  it("does not re-escalate after a successful escalation that left pressure", async () => {
+    const { manager } = fixture(summaryScript("x".repeat(84_000)));
+    stall(manager);
+    expect((await manager.runCompaction({ pressure: "microcompact_stall" })).ok).toBe(true);
+    expect(manager.estimate().tokens).toBeGreaterThanOrEqual(18_000);
+    expect(manager.compactionStalled()).toBe(false);
+    for (let i = 0; i < 4; i++) {
+      manager.maybeMicrocompact();
+      expect(manager.autoCompactionPressure()).toBeNull();
+    }
+  });
+});

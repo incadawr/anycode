@@ -29,6 +29,7 @@
 
 import type {
   AgentEvent,
+  CompactionPressure,
   FinishReason,
   LoopEndReason,
   ProposedToolCall,
@@ -1353,8 +1354,9 @@ export class AgentLoop {
             savedTokens: micro.savedTokens,
           };
         }
-        if (this.context.shouldAutoCompact()) {
-          const compacted = yield* this.runCompactionCycle("auto", signal);
+        const pressure = this.context.autoCompactionPressure();
+        if (pressure) {
+          const compacted = yield* this.runCompactionCycle("auto", signal, pressure);
           // Repeated compaction failures under pressure would otherwise retry
           // every turn while the context keeps growing past the window. Once
           // the breaker has tripped, stop the turn with a diagnosable error
@@ -2242,10 +2244,11 @@ export class AgentLoop {
   private async *runCompactionCycle(
     trigger: "auto" | "manual",
     signal: AbortSignal | undefined,
+    pressure?: CompactionPressure,
   ): AsyncGenerator<AgentEvent, boolean, unknown> {
-    yield { type: "compaction_start", trigger };
+    yield { type: "compaction_start", trigger, ...(pressure ? { pressure } : {}) };
     const startedAt = Date.now();
-    const result = await this.context.runCompaction({ signal, trigger });
+    const result = await this.context.runCompaction({ signal, trigger, pressure });
     if (result.ok) {
       yield {
         type: "compaction_end",

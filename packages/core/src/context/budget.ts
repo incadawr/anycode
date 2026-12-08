@@ -14,6 +14,7 @@ import {
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   DEFAULT_OUTPUT_RESERVE_TOKENS,
   MAX_COMPACTION_FAILURES,
+  MICROCOMPACT_ESCALATE_AFTER_STEPS,
   MICROCOMPACT_KEEP_RECENT_TOOL_RESULTS,
   MICROCOMPACT_MIN_SAVINGS_TOKENS,
   MICROCOMPACT_THRESHOLD_PERCENT,
@@ -33,6 +34,7 @@ export interface ContextBudgetConfig {
   keepRecentMessages: number;
   microcompactKeepRecentToolResults: number;
   microcompactMinSavingsTokens: number;
+  microcompactEscalateAfterSteps: number;
   /** Circuit breaker (design §2.6). */
   maxConsecutiveCompactionFailures: number;
 }
@@ -46,6 +48,7 @@ export const DEFAULT_CONTEXT_BUDGET: ContextBudgetConfig = {
   keepRecentMessages: COMPACT_KEEP_RECENT_MESSAGES,
   microcompactKeepRecentToolResults: MICROCOMPACT_KEEP_RECENT_TOOL_RESULTS,
   microcompactMinSavingsTokens: MICROCOMPACT_MIN_SAVINGS_TOKENS,
+  microcompactEscalateAfterSteps: MICROCOMPACT_ESCALATE_AFTER_STEPS,
   maxConsecutiveCompactionFailures: MAX_COMPACTION_FAILURES,
 };
 

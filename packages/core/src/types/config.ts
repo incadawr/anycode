@@ -267,6 +267,13 @@ export const MICROCOMPACT_KEEP_RECENT_TOOL_RESULTS = 5;
 /** Microcompact is skipped when it would save fewer tokens than this. */
 export const MICROCOMPACT_MIN_SAVINGS_TOKENS = 256;
 
+/**
+ * GitHub #127: consecutive microcompact passes that leave the estimate above
+ * the microcompact threshold before LLM compaction runs below the compaction
+ * threshold.
+ */
+export const MICROCOMPACT_ESCALATE_AFTER_STEPS = 3;
+
 /** Circuit breaker: consecutive compaction failures before compaction is disabled for the session. */
 export const MAX_COMPACTION_FAILURES = 3;
 

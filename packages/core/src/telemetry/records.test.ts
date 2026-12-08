@@ -138,6 +138,9 @@ describe("telemetryRecordFor — mapped variants (whitelist, field-by-field)", (
   it("compaction_start", () => {
     const event: AgentEvent = { type: "compaction_start", trigger: "manual" };
     expect(telemetryRecordFor(event)).toEqual({ t: "compaction_start", trigger: "manual" });
+    // GitHub #127: an escalated auto run says why it fired.
+    expect(telemetryRecordFor({ type: "compaction_start", trigger: "auto", pressure: "microcompact_stall" }))
+      .toEqual({ t: "compaction_start", trigger: "auto", pressure: "microcompact_stall" });
   });
 
   it("compaction_end carries error/skipped as presence flags only (no reason text)", () => {

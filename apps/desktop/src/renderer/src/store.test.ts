@@ -1228,6 +1228,18 @@ describe("desktop store — Phase 1 context/retry events (task 1.9, design §2.1
     expect(store.getState().notice?.text).toContain("model unreachable");
   });
 
+  it("compaction_start escalated from a stalled microcompact says so (GitHub #127)", () => {
+    const { scheduler } = createManualScheduler();
+    const store = createDesktopStore(scheduler);
+    beginTurn(store, "turn-1");
+    store.getState().applyHostMessage({
+      type: "agent_event",
+      turnId: "turn-1",
+      event: { type: "compaction_start", trigger: "auto", pressure: "microcompact_stall" },
+    });
+    expect(store.getState().notice?.text).toBe("Context cleanup stalled — compacting conversation…");
+  });
+
   // ─────────────────────────────────────────────────────────────────────
   // manual compaction between turns
   // ─────────────────────────────────────────────────────────────────────

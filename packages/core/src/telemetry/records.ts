@@ -54,7 +54,7 @@ export function telemetryRecordFor(event: AgentEvent): TelemetryEventRecord | nu
     case "loop_end":
       return { t: "loop_end", reason: event.reason, turns: event.turns };
     case "compaction_start":
-      return { t: "compaction_start", trigger: event.trigger };
+      return { t: "compaction_start", trigger: event.trigger, ...(event.pressure ? { pressure: event.pressure } : {}) };
     case "compaction_end":
       return {
         t: "compaction_end",
