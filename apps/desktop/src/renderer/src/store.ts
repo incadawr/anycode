@@ -1084,6 +1084,8 @@ export interface QueuedPrompt {
    * alongside `origin`; always absent otherwise.
    */
   originId?: string;
+  /** Original reports in a coalesced turn, retained for recovery and deduplication. */
+  systemItems?: readonly QueuedPrompt[];
 }
 
 /** Renderer-lifetime evidence for an orchestration or initial request; local send is not an acknowledgement. */
@@ -1095,6 +1097,7 @@ export interface OrchestrationDelivery {
   initialPicks?: QueuedPrompt["initialPicks"];
   origin?: "system";
   originId?: string;
+  systemItems?: readonly QueuedPrompt[];
   retryQueued?: boolean;
   /** Explicit pre-admission refusal; retry only after a stable host update. */
   retryAfterPosture?: true;
@@ -1247,8 +1250,24 @@ export function recoveryAdmissionBlocked(state: Pick<DesktopState,"orchestration
 
 export function systemRetrySafe(deliveries: readonly OrchestrationDelivery[], requestId: string, currentAttemptId?: string): boolean {
   const source = deliveries.find(item => item.requestId === requestId);
+  const ids = new Set(source ? reportIds(source) : []);
   return !!source && source.origin === "system" && !!source.originId && source.status === "rejected" &&
-    deliveries.every(item => item.requestId === currentAttemptId || item.origin !== "system" || item.originId !== source.originId || item.status === "rejected");
+    deliveries.every(item => item.requestId === currentAttemptId || item.origin !== "system" || !reportIds(item).some(id => ids.has(id)) || item.status === "rejected");
+}
+
+function reportIds(item: Pick<QueuedPrompt, "originId" | "systemItems">): string[] {
+  return item.systemItems ? item.systemItems.flatMap(reportIds) : item.originId ? [item.originId] : [];
+}
+
+function withoutQueuedReport(item: QueuedPrompt, id: string): QueuedPrompt | null {
+  if (!item.systemItems) return item.originId === id ? null : item;
+  const systemItems = item.systemItems.flatMap(child => {
+    const kept = withoutQueuedReport(child, id);
+    return kept ? [kept] : [];
+  });
+  if (!systemItems.length) return null;
+  return systemItems.length === item.systemItems.length && systemItems.every((child, index) => child === item.systemItems![index])
+    ? item : { ...item, systemItems, text: systemItems.map(child => child.text).join("\n\n") };
 }
 
 function reconcileQueuedRetries(queue: readonly QueuedPrompt[], deliveries: readonly OrchestrationDelivery[]): {promptQueue: QueuedPrompt[]; orchestrationDeliveries: OrchestrationDelivery[]} {
@@ -1275,7 +1294,7 @@ function holdInFlightUnknown(state: DesktopState): Pick<DesktopState, "queueInFl
     requestId:current.requestId,text:item.text,images:item.images.map(image => ({...image,attachment:{...image.attachment}})),
     ...(item.orchestrate ? {orchestrate:item.orchestrate} : {}),...(item.initialPicks ? {initialPicks:{...item.initialPicks}} : {}),
     ...(item.recoverySourceId ? {parentRequestId:item.recoverySourceId} : {}),
-    ...(item.origin ? {origin:item.origin} : {}),...(item.originId ? {originId:item.originId} : {}),status:"unknown",restored:false,reviewed:false,
+    ...(item.origin ? {origin:item.origin} : {}),...(item.originId ? {originId:item.originId} : {}),...(item.systemItems ? {systemItems:item.systemItems} : {}),status:"unknown",restored:false,reviewed:false,
   }]};
 }
 
@@ -1722,7 +1741,7 @@ export interface DesktopState {
    * drainer's re-entrancy gate — non-null means a drain is already underway, so
    * the next drain must wait. Constructed ONLY by `takeQueueHead`.
    */
-  queueInFlight: { requestId: string; item: QueuedPrompt } | null;
+  queueInFlight: { requestId: string; item: QueuedPrompt; queueIndex?: number } | null;
 
   /** Single reducer entry point: applies one HostToUiMessage to the store. */
   applyHostMessage(message: HostToUiMessage): void;
@@ -1814,7 +1833,8 @@ export interface DesktopState {
    * (Composer's direct path; tab-registry's queue-drain and initial-prompt
    * paths) — NOT a new send path of its own.
    */
-  recordSentMessage(text: string, images: readonly QueuedPromptImage[], requestId?: string, orchestrate?: "enable", initialPicks?: QueuedPrompt["initialPicks"], parentRequestId?: string, systemOriginId?: string, trackDirect?: boolean): void;
+  recordSentMessage(text: string, images: readonly QueuedPromptImage[], requestId?: string, orchestrate?: "enable", initialPicks?: QueuedPrompt["initialPicks"], parentRequestId?: string, systemOriginId?: string, trackDirect?: boolean, systemItems?: readonly QueuedPrompt[]): void;
+  returnUnsentQueueBatch(requestId: string): void;
   dismissRejectedDelivery(requestId: string): void;
   /** Local presentation only: drops one failed background row; never touches the child, its worktree or its report. */
   dismissFailedBackgroundChild(childSessionId: string): void;
@@ -5825,7 +5845,8 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
                 : null;
             const updatedDeliveries = delivery ? get().orchestrationDeliveries.map(item => item.requestId === message.requestId ? deliveryRejected(item) : item) : rejectedSystem ? [...get().orchestrationDeliveries,{requestId:message.requestId,text:rejectedSystem.text,images:rejectedSystem.images,origin:"system" as const,...(rejectedSystem.originId ? {originId:rejectedSystem.originId} : {}),status:"rejected" as const,restored:false,reviewed:false}] : rejectedSteer && !rejectedSteer.pendingEcho ? [...get().orchestrationDeliveries,{requestId:message.requestId,text:rejectedSteer.sentMessage.text,images:rejectedSteer.sentMessage.images.map(image => ({...image,attachment:{...image.attachment}})),status:"rejected" as const,restored:false,reviewed:false}] : get().orchestrationDeliveries;
             const enabledAfterRejection = get().orchestration.observedEnabled ?? get().orchestrateActive;
-            const reconciled = reconcileQueuedRetries((restore ?? restoreDirect)?.promptQueue ?? promptQueue, updatedDeliveries);
+            const queueAfterRejection = (restore ?? restoreDirect)?.promptQueue ?? promptQueue;
+            const reconciled = reconcileQueuedRetries(queueAfterRejection, updatedDeliveries);
             set({
               ...(atomicRejected ? { orchestrateActive: enabledAfterRejection, orchestration: { ...get().orchestration, posture: enabledAfterRejection ? "on" as const : "off" as const, pendingSubmit: null, observedEnabled: null }, queuePaused: true, queuePauseReason: "rejected" as const } : {}),
               ...((rejectedSystem || (delivery && queueInFlight?.requestId === message.requestId)) ? {queueInFlight:null} : {}),
@@ -6665,10 +6686,30 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
             // including when this report was already queued.
             const { promptQueue, queueInFlight } = get();
             const alreadyQueued =
-              promptQueue.some((prompt) => prompt.originId === message.id) ||
-              queueInFlight?.item.originId === message.id ||
-              get().orchestrationDeliveries.some(delivery => delivery.originId === message.id);
-            if (!alreadyQueued) {
+              promptQueue.some((prompt) => reportIds(prompt).includes(message.id)) ||
+              (queueInFlight !== null && reportIds(queueInFlight.item).includes(message.id)) ||
+              get().orchestrationDeliveries.some(delivery => reportIds(delivery).includes(message.id));
+            const terminalId = message.id.startsWith("stall:") ? message.id.slice(6) : null;
+            const stallSuperseded = terminalId !== null && (
+              promptQueue.some(prompt => reportIds(prompt).includes(terminalId)) ||
+              (queueInFlight !== null && reportIds(queueInFlight.item).includes(terminalId)) ||
+              get().orchestrationDeliveries.some(delivery => reportIds(delivery).includes(terminalId))
+            );
+            if (message.childTerminal) {
+              // Remove the obsolete stall in the same update as the terminal
+              // enqueue: the synchronous drainer must never see it in between.
+              set(state => ({
+                promptQueue: [
+                  ...state.promptQueue.flatMap(prompt => {
+                    const kept = withoutQueuedReport(prompt, `stall:${message.id}`);
+                    return kept ? [kept] : [];
+                  }),
+                  ...(!alreadyQueued ? [{ id: crypto.randomUUID(), text: message.text, images: [], origin: "system" as const, originId: message.id }] : []),
+                ],
+                queueEditDraft: state.promptQueue.some(prompt => prompt.id === state.queueEditDraft?.id && !withoutQueuedReport(prompt, `stall:${message.id}`)) ? null : state.queueEditDraft,
+                orchestrationDeliveries: state.orchestrationDeliveries.map(delivery => state.promptQueue.some(prompt => prompt.retryOf === delivery.requestId && !withoutQueuedReport(prompt, `stall:${message.id}`)) ? { ...delivery, retryQueued: false } : delivery),
+              }));
+            } else if (!alreadyQueued && !stallSuperseded) {
               get().enqueuePrompt({ text: message.text, images: [], origin: "system", originId: message.id });
             }
             // Truncation correction (additive): a detached child's report
@@ -7116,12 +7157,12 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
         }
       },
 
-      recordSentMessage(text: string, images: readonly QueuedPromptImage[], requestId?: string, orchestrate?: "enable", initialPicks?: QueuedPrompt["initialPicks"], parentRequestId?: string, systemOriginId?: string, trackDirect = false): void {
+      recordSentMessage(text: string, images: readonly QueuedPromptImage[], requestId?: string, orchestrate?: "enable", initialPicks?: QueuedPrompt["initialPicks"], parentRequestId?: string, systemOriginId?: string, trackDirect = false, systemItems?: readonly QueuedPrompt[]): void {
         if (requestId !== undefined) pendingSentMessages.set(requestId, { text, images, ...(orchestrate !== undefined ? { orchestrate } : {}) });
         set((state) => ({
           lastSentMessage: { text, images },
           ...((trackDirect || orchestrate === "enable" || initialPicks !== undefined) && requestId !== undefined && !state.orchestrationDeliveries.some(item => item.requestId === requestId) ? {
-            orchestrationDeliveries: [...state.orchestrationDeliveries, {requestId,text,images:images.map(image => ({...image,attachment:{...image.attachment}})),...(trackDirect ? {ordinaryDirect:true as const} : {}),...(orchestrate ? {orchestrate} : {}),...(initialPicks ? {initialPicks:{...initialPicks}} : {}),...(parentRequestId ? {parentRequestId} : {}),...(systemOriginId ? {origin:"system" as const,originId:systemOriginId} : {}),status:state.connection === "ready" ? "pending" as const : "unknown" as const,...(state.connection !== "ready" ? {preservePayload:true as const} : {}),restored:false,reviewed:false}],
+            orchestrationDeliveries: [...state.orchestrationDeliveries, {requestId,text,images:images.map(image => ({...image,attachment:{...image.attachment}})),...(trackDirect ? {ordinaryDirect:true as const} : {}),...(orchestrate ? {orchestrate} : {}),...(initialPicks ? {initialPicks:{...initialPicks}} : {}),...(parentRequestId ? {parentRequestId} : {}),...(systemOriginId ? {origin:"system" as const,originId:systemOriginId} : {}),...(systemItems ? {systemItems} : {}),status:state.connection === "ready" ? "pending" as const : "unknown" as const,...(state.connection !== "ready" ? {preservePayload:true as const} : {}),restored:false,reviewed:false}],
           } : {}),
         }));
       },
@@ -7176,9 +7217,13 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
       retryRejectedSystemDelivery(requestId: string): void {
         set((state) => {
           const delivery = state.orchestrationDeliveries.find(item => item.requestId === requestId);
-          if (!delivery || !systemRetrySafe(state.orchestrationDeliveries,requestId) || delivery.retryQueued || state.connection !== "ready" || state.promptQueue.some(item => item.origin === "system" && item.originId === delivery.originId && !!item.retryOf) || (state.queueInFlight?.item.origin === "system" && state.queueInFlight.item.originId === delivery.originId)) return {};
-          const retry: QueuedPrompt = {id:crypto.randomUUID(),text:delivery.text,images:delivery.images.map(image => ({...image,attachment:{...image.attachment}})),origin:"system",...(delivery.originId ? {originId:delivery.originId} : {}),retryOf:requestId};
-          return {orchestrationDeliveries:state.orchestrationDeliveries.map(item => item.requestId === requestId ? {...item,retryQueued:true} : item),promptQueue:[...state.promptQueue,retry]};
+          const heldBatch = state.promptQueue.find(item => item.retryOf === requestId && item.requiresRestore);
+          if (!delivery || !systemRetrySafe(state.orchestrationDeliveries,requestId) || delivery.retryQueued || state.connection !== "ready" || state.promptQueue.some(item => item !== heldBatch && item.origin === "system" && item.originId === delivery.originId && !!item.retryOf) || (state.queueInFlight?.item.origin === "system" && state.queueInFlight.item.originId === delivery.originId)) return {};
+          const superseded = (id: string) => id.startsWith("stall:") && [...state.promptQueue, ...state.orchestrationDeliveries, ...(state.queueInFlight ? [state.queueInFlight.item] : [])].some(item => reportIds(item).includes(id.slice(6)));
+          const remaining = delivery.systemItems?.filter(item => !item.originId || !superseded(item.originId));
+          if ((remaining && !remaining.length) || (!remaining && delivery.originId && superseded(delivery.originId))) return {};
+          const retry: QueuedPrompt = {id:crypto.randomUUID(),text:remaining ? remaining.map(item => item.text).join("\n\n") : delivery.text,images:delivery.images.map(image => ({...image,attachment:{...image.attachment}})),origin:"system",...(delivery.originId ? {originId:delivery.originId} : {}),...(remaining ? {systemItems:remaining} : {}),retryOf:requestId};
+          return {orchestrationDeliveries:state.orchestrationDeliveries.map(item => item.requestId === requestId ? {...item,retryQueued:true} : item),promptQueue:heldBatch ? state.promptQueue.map(item => item === heldBatch ? {...heldBatch, requiresRestore:false} : item) : [...state.promptQueue,retry]};
         });
       },
 
@@ -7199,6 +7244,27 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
         set((state) => state.queueInFlight?.requestId !== requestId ? {} : {
           queueInFlight:null,transcript:state.transcript.filter(block => block.kind !== "user_text" || block.id !== requestId),
           orchestrationDeliveries:state.orchestrationDeliveries.filter(item => item.requestId !== requestId),
+        });
+      },
+
+      returnUnsentQueueBatch(requestId: string): void {
+        pendingSentMessages.delete(requestId);
+        set(state => {
+          const flight = state.queueInFlight;
+          if (!flight || flight.requestId !== requestId) return {};
+          const held = holdInFlightUnknown({ ...state, queueInFlight: null });
+          const returned = flight.item.retryOf ? [{ ...flight.item, requiresRestore: true }] : (flight.item.systemItems ?? [flight.item]);
+          return {
+            ...held,
+            connection: "awaiting_port" as const,
+            pendingEngineSwitch: null,
+            queuePaused: true,
+            queuePauseReason: "error" as const,
+            promptQueue: [...held.promptQueue.slice(0, flight.queueIndex ?? 0), ...returned, ...held.promptQueue.slice(flight.queueIndex ?? 0)],
+            queueInFlight: null,
+            orchestrationDeliveries: held.orchestrationDeliveries.filter(item => item.requestId !== requestId).map(item => item.requestId === flight.item.retryOf ? { ...item, retryQueued: false } : item),
+            transcript: state.transcript.filter(block => block.kind !== "user_text" || block.id !== requestId),
+          };
         });
       },
 
@@ -7334,10 +7400,10 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
         // `promptQueue.length > 0` is already guaranteed by the guard above —
         // An unpaused queue also lets system reports bypass a held head.
         const headHeld = promptQueue[0]?.orchestrate === "enable" || promptQueue[0]?.requiresRestore === true || promptQueue[0]?.id === queueEditDraft?.id;
-        const heldRecovery = promptQueue[0]?.requiresRestore === true && !!promptQueue[0]?.recoverySourceId;
-        const takeIndex = queuePaused ? promptQueue.findIndex((prompt) => prompt.origin === "system" && prompt.id !== queueEditDraft?.id)
+        const heldRecovery = promptQueue[0]?.requiresRestore === true && !!(promptQueue[0]?.recoverySourceId || promptQueue[0]?.retryOf);
+        const takeIndex = queuePaused ? promptQueue.findIndex((prompt) => prompt.origin === "system" && !prompt.requiresRestore && prompt.id !== queueEditDraft?.id)
           : heldRecovery ? promptQueue.findIndex(prompt => !prompt.requiresRestore && prompt.orchestrate !== "enable" && prompt.id !== queueEditDraft?.id)
-          : headHeld ? promptQueue.findIndex((prompt) => prompt.origin === "system" && prompt.id !== queueEditDraft?.id) : 0;
+          : headHeld ? promptQueue.findIndex((prompt) => prompt.origin === "system" && !prompt.requiresRestore && prompt.id !== queueEditDraft?.id) : 0;
         if (takeIndex === -1) {
           return null;
         }
@@ -7351,10 +7417,17 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
           set({promptQueue:[...promptQueue.slice(0,takeIndex),...promptQueue.slice(takeIndex+1)]});
           return null;
         }
-        const rest = [...promptQueue.slice(0, takeIndex), ...promptQueue.slice(takeIndex + 1)];
+        let end = takeIndex + 1;
+        // Retries carry their own delivery fence and must remain indivisible.
+        if (head.origin === "system" && !head.retryOf && !head.systemItems) {
+          while (end < promptQueue.length && promptQueue[end]?.origin === "system" && !promptQueue[end]?.retryOf && !promptQueue[end]?.systemItems && promptQueue[end]?.id !== queueEditDraft?.id && !promptQueue[end]?.requiresRestore) end++;
+        }
+        const batch = promptQueue.slice(takeIndex, end);
+        const item = batch.length > 1 ? { ...head, text: batch.map(prompt => prompt.text).join("\n\n"), systemItems: batch } : head;
+        const rest = [...promptQueue.slice(0, takeIndex), ...promptQueue.slice(end)];
         const sendId = get().steerRequeueSeen.includes(head.id) ? head.id : requestId;
-        set({ promptQueue: rest, queueInFlight: { requestId: sendId, item: head } });
-        return head;
+        set({ promptQueue: rest, queueInFlight: { requestId: sendId, item, ...(takeIndex ? { queueIndex: takeIndex } : {}) } });
+        return item;
       },
 
       resumeQueue(): void {

@@ -977,6 +977,25 @@ describe("desktop store — notice channel (Wave-1 revision)", () => {
 });
 
 describe("desktop store — child_report enqueues through the P7.14 prompt queue (slice 1/2)", () => {
+  it("replaces a queued stall when its terminal report arrives", () => {
+    const { scheduler } = createManualScheduler();
+    const store = createDesktopStore(scheduler);
+    store.getState().applyHostMessage({ type: "child_report", id: "stall:child", text: "stalled" });
+    store.getState().applyHostMessage({ type: "child_report", id: "child", text: "finished", childTerminal: { status: "completed", durationMs: 1 } });
+    store.getState().applyHostMessage({ type: "child_report", id: "stall:child", text: "late replay" });
+    store.getState().applyHostMessage({ type: "child_report", id: "child", text: "replayed terminal", childTerminal: { status: "completed", durationMs: 1 } });
+    expect(store.getState().promptQueue.map(item => item.text)).toEqual(["finished"]);
+  });
+  it("removes a superseded stall from a retained retry batch without losing its other report", () => {
+    const { scheduler } = createManualScheduler();
+    const store = createDesktopStore(scheduler);
+    const stall = {id:"s", text:"stalled", images:[], origin:"system" as const, originId:"stall:child"};
+    const other = {id:"o", text:"other", images:[], origin:"system" as const, originId:"other"};
+    store.setState({ promptQueue: [{...stall, id:"batch", text:"stalled\n\nother", systemItems:[stall, other], retryOf:"old", requiresRestore:true}], orchestrationDeliveries:[{requestId:"old", text:"stalled\n\nother", images:[], origin:"system", originId:"stall:child", systemItems:[stall, other], status:"rejected", restored:false, reviewed:false}] });
+    store.getState().applyHostMessage({type:"child_report", id:"child", text:"done", childTerminal:{status:"completed",durationMs:1}});
+    expect(store.getState().promptQueue.map(item => item.text)).toEqual(["other", "done"]);
+    expect(store.getState().promptQueue[0]?.systemItems?.map(item => item.originId)).toEqual(["other"]);
+  });
   it("enqueues the notification text verbatim, with no images, stamped origin:\"system\" and originId — the queue's own drainer (tab-registry.ts's maybeDrain) then decides WHEN to send it; see tab-registry.test.ts for the end-to-end idle-dispatch proof", () => {
     const { scheduler } = createManualScheduler();
     const store = createDesktopStore(scheduler);
@@ -1045,6 +1064,16 @@ describe("desktop store — child_report enqueues through the P7.14 prompt queue
 });
 
 describe("desktop store — takeQueueHead pause-bypass for a system report (slice 2 §4 point 2)", () => {
+  it("lets a user message pass a retry held after a pre-send failure", () => {
+    const { scheduler } = createManualScheduler();
+    const store = createDesktopStore(scheduler);
+    store.setState({promptQueue:[
+      {id:"held", text:"report", images:[], origin:"system", originId:"a", retryOf:"old", requiresRestore:true},
+      {id:"human", text:"hello", images:[]},
+    ]});
+    expect(store.getState().takeQueueHead("next")?.text).toBe("hello");
+    expect(store.getState().promptQueue.map(item => item.id)).toEqual(["held"]);
+  });
   it("while paused, a system-origin item is still taken even though a HUMAN-typed item is ahead of it in the queue — FIFO among user items is preserved (the user item stays queued, untouched, in its original relative position)", () => {
     const { scheduler } = createManualScheduler();
     const store = createDesktopStore(scheduler);
@@ -1081,7 +1110,7 @@ describe("desktop store — takeQueueHead pause-bypass for a system report (slic
     expect(store.getState().promptQueue).toHaveLength(2);
   });
 
-  it("while paused, two system reports drain in FIFO order relative to each other", () => {
+  it("while paused, adjacent system reports drain together in FIFO order", () => {
     const { scheduler } = createManualScheduler();
     const store = createDesktopStore(scheduler);
     store.getState().applyHostMessage({ type: "child_report", id: "report-1", text: "first" });
@@ -1089,10 +1118,9 @@ describe("desktop store — takeQueueHead pause-bypass for a system report (slic
     store.setState({ queuePaused: true });
 
     const first = store.getState().takeQueueHead("req-1");
-    expect(first?.text).toBe("first");
-    store.setState({ queueInFlight: null }); // simulate the first having settled
-    const second = store.getState().takeQueueHead("req-2");
-    expect(second?.text).toBe("second");
+    expect(first?.text).toBe("first\n\nsecond");
+    expect(first?.systemItems?.map(item => item.originId)).toEqual(["report-1", "report-2"]);
+    expect(store.getState().promptQueue).toHaveLength(0);
   });
 
   it("reentrancy: takeQueueHead returns null (not the item) while another drain is already in flight — a system report is never lost nor sent twice", () => {

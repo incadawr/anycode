@@ -20,6 +20,23 @@ function stubOutbound(): ChildReportOutbound & { sent: Extract<HostToUiMessage, 
 }
 
 describe("ChildReportQueue (slice 2 §4 item 1)", () => {
+  it("replaces a pending stall atomically in the persisted snapshot and on reconnect", () => {
+    const outbound = stubOutbound();
+    const queue = new ChildReportQueue(outbound);
+    queue.upsert("stall:child", "stalled");
+    queue.add("child", "finished", {status:"completed", durationMs:1});
+    expect(queue.snapshot().reports.map(report => report.id)).toEqual(["child"]);
+    outbound.sent.length = 0;
+    queue.resendAll();
+    expect(outbound.sent.map(report => report.id)).toEqual(["child"]);
+    queue.ack("child");
+    const restored = new ChildReportQueue(outbound);
+    restored.restore(queue.snapshot());
+    restored.upsert("stall:child", "late stall");
+    expect(restored.snapshot().reports).toEqual([]);
+    restored.restore({reports:[{id:"stall:child",text:"old"},{id:"child",text:"done",childTerminal:{status:"completed",durationMs:1}}],droppedSinceNotice:0});
+    expect(restored.snapshot().reports.map(report => report.id)).toEqual(["child"]);
+  });
   it("add() attempts an immediate best-effort sendDirect", () => {
     const outbound = stubOutbound();
     const queue = new ChildReportQueue(outbound);
@@ -311,6 +328,7 @@ describe("ChildReportQueue snapshot/restore/onChange", () => {
         { id: "report-2", text: "second" },
       ],
       droppedSinceNotice: 0,
+      terminalIds: ["report-1"],
     });
 
     // Copy check: mutating the returned snapshot (rows, childTerminal, counter) never touches the queue.
@@ -396,6 +414,7 @@ describe("ChildReportQueue snapshot/restore/onChange", () => {
         { id: "r2", text: "world", childTerminal: meta },
       ],
       droppedSinceNotice: 0,
+      terminalIds: ["r2"],
     });
 
     // restore() itself sends NOTHING — the outbound spy stays empty until resendAll().

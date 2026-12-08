@@ -446,10 +446,10 @@ export function createTabRegistry(
   }
 
   /**
-   * Drains ONE prompt from the tab's queue (slice P7.14 §2.1). `takeQueueHead`
+   * Drains one user prompt or a contiguous run of system reports. `takeQueueHead`
    * mints the in-flight slot synchronously, so re-entrant `maybeDrain` calls
    * fired by the `appendUserText` set() below see a non-null inFlight and bail —
-   * exactly one item leaves per idle period (FIFO). Wire send is byte-parity
+   * exactly one turn leaves per idle period (FIFO). Wire send is byte-parity
    * with Composer's image send: images only when present. Returns early if the
    * head couldn't be taken (queue emptied/paused/inFlight by a racing update).
    */
@@ -479,12 +479,19 @@ export function createTabRegistry(
       .appendUserText(requestId, item.text, item.images.length > 0 ? item.images.map((image) => image.attachment) : undefined, item.origin);
     // W8: snapshot what actually went on the wire so a later terminal
     // retryable failure can offer to replay this same content.
-    entry.store.getState().recordSentMessage(item.text, item.images, requestId, item.orchestrate, item.trackDelivery || item.retryOf || item.origin === "system" ? item.initialPicks ?? {} : undefined, item.recoverySourceId ?? item.retryOf, item.origin === "system" ? item.originId : undefined);
+    entry.store.getState().recordSentMessage(item.text, item.images, requestId, item.orchestrate, item.trackDelivery || item.retryOf || item.origin === "system" ? item.initialPicks ?? {} : undefined, item.recoverySourceId ?? item.retryOf, item.origin === "system" ? item.originId : undefined, false, item.systemItems);
     if (liveConnection(entry) !== connection) { entry.store.getState().markOrchestrationDeliveryUnknown(requestId); return; }
     if (!retryStillRejected()) { cancelRetry(); return; }
     if (!recoveryStillSafe()) { entry.store.getState().holdBlockedRecovery(requestId); return; }
+    if ((item.origin === "system" || item.orchestrate || entry.store.getState().orchestrateActive) && !saveRecovery(tabId, entry.store.getState())) {
+      // Nothing has been posted: return the original items, while closing the
+      // connection first to prevent a synchronous reentrant drain loop.
+      unusableHostConnections.add(connection);
+      if (item.origin === "system") entry.store.getState().returnUnsentQueueBatch(requestId);
+      else if (entry.connection === connection) entry.store.getState().setPortClosed();
+      return;
+    }
     try {
-      if ((item.origin === "system" || item.orchestrate || entry.store.getState().orchestrateActive) && !saveRecovery(tabId, entry.store.getState())) throw new Error("recovery storage unavailable");
       connection.send({
         type: "user_message", requestId, text: item.text, fromQueue: true,
         ...(item.images.length > 0 ? { images: item.images.map((image) => image.attachment) } : {}),

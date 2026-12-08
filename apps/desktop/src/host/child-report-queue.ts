@@ -61,10 +61,13 @@ export interface ChildReportQueueSnapshot {
   reports: Array<{ id: string; text: string; childTerminal?: ChildReportTerminalMeta }>;
   /** Dropped-since-notice counter, restored so a recovered cap-notice keeps an honest count. */
   droppedSinceNotice: number;
+  /** Terminal children cannot emit a new stall after a late callback or restart. */
+  terminalIds?: string[];
 }
 
 export class ChildReportQueue {
   private readonly pending: Array<{ id: string; text: string; childTerminal?: ChildReportTerminalMeta }> = [];
+  private readonly terminalIds = new Set<string>();
   /** Reports dropped since the current cap-notice entry (if any) was created; reset when that notice is acked. */
   private droppedSinceNotice = 0;
   /** durability listeners — fire at the END of every mutation path (add/upsert/ack/upsertCapNotice). */
@@ -80,6 +83,11 @@ export class ChildReportQueue {
    * never silent (see `upsertCapNotice`).
    */
   add(id: string, text: string, childTerminal?: ChildReportTerminalMeta): void {
+    if (childTerminal) {
+      this.terminalIds.add(id);
+      const stallIndex = this.pending.findIndex(report => report.id === `stall:${id}`);
+      if (stallIndex !== -1) this.pending.splice(stallIndex, 1);
+    }
     if (this.pending.length >= CHILD_REPORT_QUEUE_MAX_PENDING) {
       this.droppedSinceNotice += 1;
       console.error(
@@ -112,6 +120,7 @@ export class ChildReportQueue {
    * fast path ahead of that for an id this queue already knows about.
    */
   upsert(id: string, text: string): void {
+    if (id.startsWith("stall:") && this.terminalIds.has(id.slice(6))) return;
     const existing = this.pending.find((report) => report.id === id);
     if (existing) {
       existing.text = text;
@@ -193,6 +202,7 @@ export class ChildReportQueue {
         ...(report.childTerminal !== undefined ? { childTerminal: { ...report.childTerminal } } : {}),
       })),
       droppedSinceNotice: this.droppedSinceNotice,
+      ...(this.terminalIds.size ? { terminalIds: [...this.terminalIds] } : {}),
     };
   }
 
@@ -231,6 +241,15 @@ export class ChildReportQueue {
     }
     this.pending.length = 0;
     this.pending.push(...kept);
+    this.terminalIds.clear();
+    for (const id of Array.isArray(snapshot?.terminalIds) ? snapshot.terminalIds : []) {
+      if (typeof id === "string" && id) this.terminalIds.add(id);
+    }
+    for (const row of kept) if (row.childTerminal) this.terminalIds.add(row.id);
+    for (let index = this.pending.length - 1; index >= 0; index--) {
+      const id = this.pending[index]!.id;
+      if (id.startsWith("stall:") && this.terminalIds.has(id.slice(6))) this.pending.splice(index, 1);
+    }
     this.droppedSinceNotice =
       typeof snapshot?.droppedSinceNotice === "number" && snapshot.droppedSinceNotice > 0
         ? snapshot.droppedSinceNotice

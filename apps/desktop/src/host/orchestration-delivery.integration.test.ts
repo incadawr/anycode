@@ -105,7 +105,7 @@ async function rig(engine: "core" | "codex" | "claude") {
     delayAdmission: () => { delayAdmission = true; },
     releaseAdmissions: () => { delayAdmission = false; for (const deliver of delayed.splice(0)) deliver(); },
     get ui() { return ui; }, failSave: (value: boolean) => { failSave = value; }, dropAdmission: (value: boolean) => { dropAdmission = value; },
-    reload: async (ready = true) => { ui = connect(); await vi.waitFor(() => expect(ready ? ui.store.getState().connection === "ready" : ui.store.getState().orchestrationDeliveries.length > 0).toBe(true)); },
+    reload: async (ready = true) => { ui = connect(); await vi.waitFor(() => expect(ready ? ui.store.getState().connection === "ready" : ui.store.getState().orchestrationDeliveries.length + ui.store.getState().promptQueue.length > 0).toBe(true)); },
     close: async () => { release(); port.cancelAllBackgroundChildren(); for (const registry of registries) registry.disposeTab("root"); for (const c of channels) { c.port1.close(); c.port2.close(); } await h.session.shutdown(); h.close(); },
   };
 }

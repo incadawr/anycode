@@ -814,9 +814,8 @@ function deliverDetachedChildReport(outcome: SessionSubagentOutcome, req: Sessio
  * `upsert`'s own doc, `child-report-queue.ts`). The id is namespaced
  * `stall:<spawnToolCallId>` — deliberately DIFFERENT from the terminal
  * report's bare `spawnToolCallId` id above, so a stall notice and this same
- * child's eventual terminal report are two distinct, independently-tracked
- * pending entries (both informative on their own) rather than one
- * overwriting the other.
+ * child's eventual terminal report have distinct identities. The terminal
+ * path removes the obsolete pending stall before adding the report.
  *
  * `childSessionId` is `""` only in the practically unreachable case a stall
  * fires before the child's own "accepted" event ever arrived (the silence

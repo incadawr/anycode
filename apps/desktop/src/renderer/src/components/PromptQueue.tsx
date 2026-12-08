@@ -174,7 +174,7 @@ export function PromptQueue({ onRestore }: { onRestore?: (item: QueuedPrompt, de
           {promptQueue.map((item, index) => {
             const badge = queueImageBadge(item.images.length);
             const ordinal = index + 1;
-            const queuedTitle = item.origin === "system" ? deliveryChipTitle(item.text, badge, systemReportBadge("pending")) : undefined;
+            const queuedTitle = item.origin === "system" ? deliveryChipTitle(item.text, badge, systemReportBadge(item.retryOf && item.requiresRestore ? "rejected" : "pending")) : undefined;
             return (
               <li key={item.id} className="prompt-queue-item" title={queuedTitle}>
                 {editing?.id === item.id ? (
@@ -204,7 +204,8 @@ export function PromptQueue({ onRestore }: { onRestore?: (item: QueuedPrompt, de
                     <span className="prompt-queue-ordinal">{ordinal}</span>
                     <span className="prompt-queue-text">{item.text}</span>
                     {badge !== null && <span className="prompt-queue-badge">{badge}</span>}
-                    {(item.orchestrate === "enable" || item.requiresRestore === true) && (
+                    {item.retryOf && item.requiresRestore && <span className="prompt-queue-badge">Waiting for retry</span>}
+                    {!item.retryOf && (item.orchestrate === "enable" || item.requiresRestore === true) && (
                       <button type="button" className="prompt-queue-restore" onClick={() => {
                         if (onRestore?.(item,item.recoverySourceId) === true) remove(item);
                       }}>Restore draft</button>

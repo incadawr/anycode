@@ -2063,6 +2063,153 @@ describe("tab-registry — prompt-queue drainer (slice P7.14 · F15)", () => {
     );
   }
 
+  it("coalesces reports accumulated during a turn, retaining every id through reconnect", () => {
+    const data = new Map<string, string>();
+    vi.stubGlobal("sessionStorage", { setItem: (key: string, value: string) => data.set(key, value), getItem: (key: string) => data.get(key) ?? null, removeItem: (key: string) => data.delete(key) });
+    try {
+      const registry = createTestRegistry(createTabsStore()).registry;
+      const port = new FakeMessagePort();
+      registry.registerPort("batch", "/ws", asPort(port));
+      port.emit(HOST_READY("/ws", "sess"));
+      port.emit({ type: "turn_started", requestId: "human", turnId: "t1" });
+      for (const id of ["a", "b", "c"]) port.emit({ type: "child_report", id, text: `<task-notification>${id}</task-notification>` });
+      expect(reportAcks(port)).toEqual([{id:"a"},{id:"b"},{id:"c"}]);
+      port.emit({ type: "agent_event", turnId: "t1", event: { type: "loop_end", reason: "completed", turns: 1 } });
+      expect(userMessages(port).map(item => item.text)).toEqual(["<task-notification>a</task-notification>\n\n<task-notification>b</task-notification>\n\n<task-notification>c</task-notification>"]);
+      const sent = userMessages(port)[0]!;
+      port.emit({ type: "turn_started", requestId: sent.requestId, turnId: "t2" });
+      const restored = createTestRegistry(createTabsStore()).registry;
+      const replacement = new FakeMessagePort();
+      restored.registerPort("batch", "/ws", asPort(replacement));
+      replacement.emit(HOST_READY("/ws", "sess"));
+      for (const id of ["a", "b", "c"]) replacement.emit({ type: "child_report", id, text: id });
+      expect(userMessages(replacement)).toHaveLength(0);
+      expect(restored.getStore("batch")!.getState().promptQueue).toHaveLength(0);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("does not coalesce across a human message", () => {
+    const registry = createTestRegistry(createTabsStore()).registry;
+    const port = new FakeMessagePort();
+    registry.registerPort("ordering", "/ws", asPort(port));
+    port.emit(HOST_READY("/ws", "sess"));
+    port.emit({ type: "turn_started", requestId: "human", turnId: "t1" });
+    port.emit({ type: "child_report", id: "a", text: "A" });
+    registry.getStore("ordering")!.getState().enqueuePrompt({text:"human",images:[]});
+    port.emit({ type: "child_report", id: "b", text: "B" });
+    port.emit({ type: "agent_event", turnId: "t1", event: { type: "loop_end", reason: "completed", turns: 1 } });
+    expect(userMessages(port).map(item => item.text)).toEqual(["A"]);
+    expect(registry.getStore("ordering")!.getState().promptQueue.map(item => item.text)).toEqual(["human", "B"]);
+  });
+
+  it("returns every original report when recovery storage fails before sending", () => {
+    let fail = false;
+    vi.stubGlobal("sessionStorage", { setItem: () => { if (fail) throw new Error("full"); }, getItem: () => null, removeItem: () => {} });
+    try {
+      const registry = createTestRegistry(createTabsStore()).registry;
+      const port = new FakeMessagePort();
+      registry.registerPort("failure", "/ws", asPort(port));
+      port.emit(HOST_READY("/ws", "sess"));
+      port.emit({ type: "turn_started", requestId: "human", turnId: "t1" });
+      port.emit({ type: "child_report", id: "a", text: "A" });
+      port.emit({ type: "child_report", id: "b", text: "B" });
+      fail = true;
+      port.emit({ type: "agent_event", turnId: "t1", event: { type: "loop_end", reason: "completed", turns: 1 } });
+      expect(userMessages(port)).toHaveLength(0);
+      expect(registry.getStore("failure")!.getState().promptQueue.map(item => [item.originId, item.text])).toEqual([["a", "A"], ["b", "B"]]);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("retains an ambiguous send as one unknown batch and deduplicates every report on reconnect", () => {
+    const registry = createTestRegistry(createTabsStore()).registry;
+    const port = new FakeMessagePort();
+    registry.registerPort("unknown-batch", "/ws", asPort(port));
+    port.emit(HOST_READY("/ws", "sess"));
+    port.emit({ type: "turn_started", requestId: "human", turnId: "t1" });
+    port.emit({ type: "child_report", id: "a", text: "A" });
+    port.emit({ type: "child_report", id: "b", text: "B" });
+    vi.spyOn(port, "postMessage").mockImplementation(message => {
+      if ((message as {type:string}).type === "user_message") throw new Error("ambiguous transport failure");
+    });
+    port.emit({ type: "agent_event", turnId: "t1", event: { type: "loop_end", reason: "completed", turns: 1 } });
+    const state = registry.getStore("unknown-batch")!.getState();
+    expect(state.orchestrationDeliveries).toMatchObject([{status:"unknown", text:"A\n\nB", systemItems:[{originId:"a"},{originId:"b"}]}]);
+    const replacement = new FakeMessagePort();
+    registry.registerPort("unknown-batch", "/ws", asPort(replacement));
+    replacement.emit(HOST_READY("/ws", "sess"));
+    replacement.emit({ type: "child_report", id: "a", text: "A" });
+    replacement.emit({ type: "child_report", id: "b", text: "B" });
+    expect(userMessages(replacement)).toHaveLength(0);
+    expect(state.promptQueue).toHaveLength(0);
+  });
+
+  it("retries a rejected batch as the same complete payload", () => {
+    const registry = createTestRegistry(createTabsStore()).registry;
+    const port = new FakeMessagePort();
+    registry.registerPort("retry-batch", "/ws", asPort(port));
+    port.emit(HOST_READY("/ws", "sess"));
+    port.emit({ type: "turn_started", requestId: "human", turnId: "t1" });
+    port.emit({ type: "child_report", id: "a", text: "A" });
+    port.emit({ type: "child_report", id: "b", text: "B" });
+    port.emit({ type: "agent_event", turnId: "t1", event: { type: "loop_end", reason: "completed", turns: 1 } });
+    const first = userMessages(port)[0]!;
+    port.emit({ type: "turn_rejected", requestId: first.requestId, reason: "busy" });
+    expect(registry.getStore("retry-batch")!.getState().orchestrationDeliveries).toMatchObject([{status:"rejected", systemItems:[{originId:"a"},{originId:"b"}]}]);
+    registry.getStore("retry-batch")!.getState().retryRejectedSystemDelivery(first.requestId);
+    expect(userMessages(port).map(item => item.text)).toEqual(["A\n\nB", "A\n\nB"]);
+    expect(registry.getStore("retry-batch")!.getState().queueInFlight?.item.systemItems?.map(item => item.originId)).toEqual(["a", "b"]);
+  });
+
+  it("continues to the queued user message after a rejected batch, then retries the whole batch", () => {
+    const registry = createTestRegistry(createTabsStore()).registry;
+    const port = new FakeMessagePort();
+    registry.registerPort("rejected-batch-human", "/ws", asPort(port));
+    port.emit(HOST_READY("/ws", "sess"));
+    port.emit({type:"turn_started", requestId:"initial", turnId:"t1"});
+    port.emit({type:"child_report", id:"a", text:"A"});
+    port.emit({type:"child_report", id:"b", text:"B"});
+    const store = registry.getStore("rejected-batch-human")!;
+    store.getState().enqueuePrompt({text:"human", images:[]});
+    port.emit({type:"agent_event", turnId:"t1", event:{type:"loop_end", reason:"completed", turns:1}});
+    const batch = userMessages(port)[0]!;
+    port.emit({type:"turn_rejected", requestId:batch.requestId, reason:"busy"});
+    expect(store.getState().queuePaused).toBe(false);
+    expect(userMessages(port).map(item => item.text)).toEqual(["A\n\nB", "human"]);
+    expect(store.getState().orchestrationDeliveries).toMatchObject([{requestId:batch.requestId,status:"rejected",systemItems:[{originId:"a"},{originId:"b"}]}]);
+    port.emit({type:"child_report", id:"a", text:"replay"});
+    port.emit({type:"child_report", id:"b", text:"replay"});
+    expect(store.getState().promptQueue).toHaveLength(0);
+    const human = userMessages(port)[1]!;
+    port.emit({type:"turn_started", requestId:human.requestId, turnId:"t2"});
+    port.emit({type:"agent_event", turnId:"t2", event:{type:"loop_end", reason:"completed", turns:1}});
+    store.getState().retryRejectedSystemDelivery(batch.requestId);
+    expect(userMessages(port).map(item => item.text)).toEqual(["A\n\nB", "human", "A\n\nB"]);
+    expect(store.getState().queueInFlight?.item.systemItems?.map(item => item.originId)).toEqual(["a", "b"]);
+  });
+
+  it("keeps a rejected batch fenced if storage fails before its retry is sent", () => {
+    let fail = false;
+    vi.stubGlobal("sessionStorage", { setItem: () => { if (fail) throw new Error("full"); }, getItem: () => null, removeItem: () => {} });
+    try {
+      const registry = createTestRegistry(createTabsStore()).registry;
+      const port = new FakeMessagePort();
+      registry.registerPort("retry-storage", "/ws", asPort(port));
+      port.emit(HOST_READY("/ws", "sess"));
+      port.emit({ type: "turn_started", requestId: "human", turnId: "t1" });
+      port.emit({ type: "child_report", id: "a", text: "A" });
+      port.emit({ type: "child_report", id: "b", text: "B" });
+      port.emit({ type: "agent_event", turnId: "t1", event: { type: "loop_end", reason: "completed", turns: 1 } });
+      const first = userMessages(port)[0]!;
+      port.emit({ type: "turn_rejected", requestId: first.requestId, reason: "busy" });
+      fail = true;
+      registry.getStore("retry-storage")!.getState().retryRejectedSystemDelivery(first.requestId);
+      const state = registry.getStore("retry-storage")!.getState();
+      expect(userMessages(port)).toHaveLength(1);
+      expect(state.promptQueue).toMatchObject([{retryOf:first.requestId, requiresRestore:true, systemItems:[{originId:"a"},{originId:"b"}]}]);
+      expect(state.orchestrationDeliveries).toMatchObject([{requestId:first.requestId, status:"rejected", retryQueued:false}]);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("a child_report on an IDLE parent is enqueued and drained immediately as a NEW user_message (slice 1: delivery when the parent is free)", () => {
     const tabsStore = createTabsStore();
     const { registry } = createTestRegistry(tabsStore);
