@@ -659,6 +659,16 @@ export interface UsageCostLedger {
   /** Level 3's subagent row: the share alone, and its caution (if any). */
   subagentShare: string | null;
   subagentNote: string | null;
+  /** The parts behind `qualifier`, unjoined — level 3 dedupes them into one muted line. */
+  qualifiers: readonly string[];
+  /** Level 3's key–value value for the total: the amount alone, or "—" when nothing is priced. */
+  totalValue: string;
+  /** Why the total has no amount ("by subscription" / "price unknown"); null when it has one. */
+  totalQualifier: string | null;
+  /** Level 3's value for the subagent row: the share's amount alone, "—" when it has none; null without subagents. */
+  subagentValue: string | null;
+  /** The share's reason ("incl. subagents by subscription" / "incl. subagents price unknown"); null otherwise. */
+  subagentQualifier: string | null;
 }
 
 export function formatUsageCostLedger(
@@ -677,16 +687,23 @@ export function formatUsageCostLedger(
 
   let total: string;
   let totalAmount: string;
+  // Level 3's value: the amount ALONE (or the em dash the step cells use for
+  // "no number"), with the reason for its absence on the muted line below.
+  let totalValue: string;
+  let totalQualifier: string | null = null;
   const qualifiers: string[] = [];
   if (!ownPriced && !subPriced) {
     totalAmount = subscription || subSubscription ? "by subscription" : "price unknown";
     total = `Spent in this session: ${totalAmount}`;
+    totalValue = "—";
+    totalQualifier = totalAmount;
     if (partial && (subscription || subSubscription)) {
       qualifiers.push("some steps price unknown");
     }
   } else {
     totalAmount = `${partial ? "≥" : "≈"} ${money(pricedTotal)}`;
     total = `Spent in this session: ${totalAmount}`;
+    totalValue = totalAmount;
     if (partial) {
       qualifiers.push("some steps price unknown");
     }
@@ -699,11 +716,15 @@ export function formatUsageCostLedger(
   let subagentSuffix: string | null = null;
   let subagentShare: string | null = null;
   let subagentNote: string | null = null;
+  let subagentValue: string | null = null;
+  let subagentQualifier: string | null = null;
   if (totals !== null && subagentCount > 0) {
     const share = subPriced
       ? `${(totals.subagentUnpriced ?? 0) > 0 ? "≥" : "≈"} ${money(totals.subagentCostUsd ?? 0)}`
       : subSubscription ? "by subscription" : "price unknown";
     subagentShare = share;
+    subagentValue = subPriced ? share : "—";
+    subagentQualifier = subPriced ? null : `incl. subagents ${share}`;
     subagentNote = totals.subagentIncludedInReportedCost ? "native Claude costs may already be included" : null;
     subagentSuffix = `incl. subagents ${share}` + (subagentNote !== null ? ` · ${subagentNote}` : "");
   }
@@ -744,7 +765,7 @@ export function formatUsageCostLedger(
   if (bases.some((id) => id !== "claude-cli-reported" && !id.startsWith("connection:") && !id.includes("-openai-") && !id.includes("-peak-") && !id.endsWith("+off-peak") && !id.startsWith("claude-haiku-5-5-anthropic-"))) parts.push("standard-rate estimates");
   if (showsEstimate && bases.length === 0) parts.push("estimated rates");
 
-  return { total, qualifier: qualifiers.length > 0 ? qualifiers.join(" · ") : null, subagentSuffix, footnote: parts.length > 0 ? parts.join(" · ") : null, totalLabel: "Spent in this session", totalAmount, subagentShare, subagentNote };
+  return { total, qualifier: qualifiers.length > 0 ? qualifiers.join(" · ") : null, subagentSuffix, footnote: parts.length > 0 ? parts.join(" · ") : null, totalLabel: "Spent in this session", totalAmount, subagentShare, subagentNote, qualifiers, totalValue, totalQualifier, subagentValue, subagentQualifier };
 }
 
 /**
@@ -814,8 +835,12 @@ export function formatTurnStepSummary(steps: readonly WireUsageAuditStep[]): str
 /** The same facts as `formatTurnStepSummary`, kept apart for the level-3 key–value rows. */
 export interface TurnStepSummaryParts {
   steps: number;
-  /** `"≈ $0.004"` / `"≥ $0.004 · plus subscription"` / `"price unknown"`. */
+  /** Level 2's sentence tail — UNCHANGED: the amount and its qualifiers, " · "-joined. */
   cost: string;
+  /** Level 3's key–value value: the amount alone, or "—" when the turn has none. */
+  amount: string;
+  /** The qualifiers `cost` carries, unjoined — level 3 dedupes them into one muted line. */
+  qualifiers: readonly string[];
   /** `"cache 99%"`, the provider-not-reported caveat, or null. */
   cache: string | null;
 }
@@ -827,15 +852,35 @@ export function formatTurnStepParts(steps: readonly WireUsageAuditStep[]): TurnS
   const priced = steps.filter((step) => step.costUsd !== undefined);
   const subscription = steps.filter((step) => step.priceBasisId === "subscription");
   const unpriced = steps.length - priced.length - subscription.length;
+  // `amount` is level 3's key–value value ("the sum alone"); `costPart` keeps
+  // the level-2 sentence tail byte-identical, qualifiers included.
+  const qualifiers: string[] = [];
+  let amount: string;
   let costPart: string;
   if (priced.length === 0) {
-    costPart = subscription.length > 0 ? "by subscription" : "price unknown";
+    const reason = subscription.length > 0 ? "by subscription" : "price unknown";
+    amount = "—";
+    costPart = reason;
+    // A turn with NO amount is explained with its scope spelled out: level 3
+    // prints every qualifier on one shared line, where a bare "price unknown"
+    // sat next to the session's own line and read as the same fact said twice
+    // (the two values above it are a dash and a bound). Level 2 keeps `cost`
+    // unscoped — its sentence names the turn itself.
+    qualifiers.push(`this turn ${reason}`);
+    // Today's sentence keeps the "some steps price unknown" tail for a turn
+    // that is partly subscription and partly unpriced; level 3 carries it
+    // scoped, so the session's own phrase survives the dedupe next to it.
+    if (unpriced > 0 && subscription.length > 0) {
+      qualifiers.push("this turn some steps price unknown");
+      costPart += " · some steps price unknown";
+    }
   } else {
     const sum = priced.reduce((total, step) => total + (step.costUsd ?? 0), 0);
-    costPart = `${unpriced > 0 || subscription.length > 0 ? "≥" : "≈"} ${formatCompactMoney(sum)}`;
+    amount = `${unpriced > 0 || subscription.length > 0 ? "≥" : "≈"} ${formatCompactMoney(sum)}`;
+    if (subscription.length > 0) qualifiers.push("plus subscription");
+    if (unpriced > 0) qualifiers.push("some steps price unknown");
+    costPart = [amount, ...qualifiers].join(" · ");
   }
-  if (subscription.length > 0 && priced.length > 0) costPart += " · plus subscription";
-  if (unpriced > 0 && (priced.length > 0 || subscription.length > 0)) costPart += " · some steps price unknown";
   const withInput = steps.filter((step) => step.inputTokens !== undefined && step.inputTokens > 0);
   const withCache = withInput.filter((step) => step.cachedInputTokens !== undefined);
   // A provider that reports no cached-input count at all (an OpenAI-compatible
@@ -853,7 +898,7 @@ export function formatTurnStepParts(steps: readonly WireUsageAuditStep[]): TurnS
           withCache.reduce((total, step) => total + (step.inputTokens ?? 0), 0)) *
           100,
       )}%`;
-  return { steps: steps.length, cost: costPart, cache: cachePart };
+  return { steps: steps.length, cost: costPart, amount, qualifiers, cache: cachePart };
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -1118,6 +1163,20 @@ export function UsageCostBlock({ ledger, turnSummary, turnSteps, generationToken
   const turnRate = timed.length ? 1000 * timed.reduce((sum, step) => sum + step.outputTokens!, 0) / timed.reduce((sum, step) => sum + step.generationDurationMs!, 0) : undefined;
   const rate = (value: number | undefined) => value === undefined || !Number.isFinite(value) ? "—" : `${Number(value.toFixed(1))} t/s`;
   const turnParts = stepsMode === "summary" ? formatTurnStepParts(turnSteps) : null;
+  // Level 3 states the amounts as key–value rows and keeps EVERY qualifier of
+  // the block — session, subagents and this turn — on one muted line below
+  // them, each phrase once. Phrases that only apply to one part of the block
+  // carry that scope ("this turn …", "incl. subagents …"), so the line never
+  // glues two different facts into what reads as one.
+  const rowQualifiers = stepsMode === "summary"
+    ? [...new Set([
+        ...ledger.qualifiers,
+        ...(ledger.totalQualifier !== null ? [ledger.totalQualifier] : []),
+        ...(turnParts?.qualifiers ?? []),
+        ...(ledger.subagentQualifier !== null ? [ledger.subagentQualifier] : []),
+        ...(ledger.subagentNote !== null ? [ledger.subagentNote] : []),
+      ])]
+    : [];
   // Level 3 is two columns of short facts (the mockup's key–value rows): the
   // sentences that read fine in the 280px dialog break into two or three
   // ragged lines in a 200px column. The same fields, label left / amount right.
@@ -1125,16 +1184,16 @@ export function UsageCostBlock({ ledger, turnSummary, turnSteps, generationToken
     <div className="ctx-popover-kv" title={title}><span>{label}</span><b>{value}</b></div>;
   return <div className="ctx-popover-cost-block">
     {stepsMode === "summary" ? <div className="ctx-popover-kv-list">
-      {kv(ledger.totalLabel, ledger.totalAmount, total)}
-      {ledger.subagentShare !== null && kv("Incl. subagents", ledger.subagentShare, ledger.subagentSuffix ?? undefined)}
-      {turnParts !== null && kv(`This turn · ${turnParts.steps} step${turnParts.steps === 1 ? "" : "s"}`, turnParts.cost)}
+      {kv(ledger.totalLabel, ledger.totalValue, total)}
+      {ledger.subagentValue !== null && kv("Incl. subagents", ledger.subagentValue, ledger.subagentSuffix ?? undefined)}
+      {turnParts !== null && kv(`This turn · ${turnParts.steps} step${turnParts.steps === 1 ? "" : "s"}`, turnParts.amount, turnSummary ?? undefined)}
     </div> : <>
       <div className="ctx-popover-total ctx-popover-cost-line" tabIndex={0} title={total}>{ledger.total}</div>
       {ledger.qualifier !== null && <div className="ctx-popover-total-qualifier" title={ledger.qualifier}>{ledger.qualifier}</div>}
       {ledger.subagentSuffix !== null && <div className="ctx-popover-total-sub" title={ledger.subagentSuffix}>{ledger.subagentSuffix}</div>}
     </>}
-    {stepsMode === "summary" && (ledger.qualifier !== null || ledger.subagentNote !== null) && (
-      <div className="ctx-popover-session">{[ledger.qualifier, ledger.subagentNote].filter((part): part is string => part !== null).join(" · ")}</div>
+    {rowQualifiers.length > 0 && (
+      <div className="ctx-popover-session">{rowQualifiers.join(" · ")}</div>
     )}
     {turnSummary !== null && (stepsMode === "summary"
       ? null
@@ -1385,7 +1444,7 @@ export function CtxPopover({
                 {ctxExpanded && contextBody}
                 <div className="ctx-popover-divider" />
                 <UsageCostBlock ledger={ledger} turnSummary={turnStepSummary} turnSteps={turnSteps} generationTokensPerSecond={usageAudit.totals?.generationTokensPerSecond} expanded={stepsExpanded} onToggle={onToggleSteps} stepsMode={level === 3 ? "summary" : "toggle"} />
-                {customPricingHint && <div className="ctx-popover-footnote">Set prices in the connection settings</div>}
+                {customPricingHint && <div className="ctx-popover-session ctx-popover-footnote">Set prices in the connection settings</div>}
                 {usageAudit.list === null && usageAudit.totalSteps > 0 && (
                   <div className="ctx-popover-session">Step history: {usageAudit.totalSteps} records — reopen to load</div>
                 )}

@@ -738,6 +738,23 @@ describe("ctx popover levels layout", () => {
   it.skipIf(!existsSync(chrome))("stacks the Session usage columns when the popover is clamped narrower than 400px", () => {
     const cssRoot = resolve(import.meta.dirname, "..");
     const css = ["tokens.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
+    // #128's mixed-pricing turn in the same stacked box: its value is an
+    // amount alone now, so the stack keeps one line per fact.
+    const mixedSteps = [
+      { turnId: "turn", step: 1, createdAt: 1, finishReason: "stop", transportRetries: 0, costUsd: 0.0091, inputTokens: 31_200, cachedInputTokens: 22_100, outputTokens: 4_100 },
+      { turnId: "turn", step: 2, createdAt: 2, finishReason: "stop", transportRetries: 0, costUsd: 0.0053, inputTokens: 12_900, cachedInputTokens: 9_100, outputTokens: 900 },
+      { turnId: "turn", step: 3, createdAt: 3, finishReason: "stop", transportRetries: 0 },
+    ];
+    const mixedView = view({
+      level: 3,
+      customPricingHint: true,
+      usageAudit: {
+        lastStep: mixedSteps[2]!,
+        totals: { input: 44_100, output: 5_000, total: 49_100, stepsReported: 3, stepsWithCache: 2, costUsd: 0.0144, unpricedSteps: 1 },
+        totalSteps: 3,
+        list: mixedSteps,
+      },
+    });
     const directory = mkdtempSync(resolve(tmpdir(), "anycode-ctx-narrow-"));
     try {
       const file = resolve(directory, "fixture.html");
@@ -748,6 +765,7 @@ describe("ctx popover levels layout", () => {
       writeFileSync(file, `<style>${css}.ctx-popover{animation:none !important}.ctx-popover[data-wide]{max-width:360px !important}</style><body style="margin:0">
         ${view({ level: 3, anchor: { left: 8, bottom: 8, maxHeight: 700 } })}
         <div id="open">${view({ level: 3, ctxExpanded: true, anchor: { left: 8, bottom: 8, maxHeight: 700 } })}</div>
+                <div id="mixed">${mixedView}</div>
         <pre id="result"></pre><script>${probe}
           const pop = document.querySelector('.ctx-popover');
           const measured = measure(pop);
@@ -755,12 +773,16 @@ describe("ctx popover levels layout", () => {
           const body = pop.querySelector('.ctx-popover-body');
           const open = document.querySelector('#open .ctx-popover');
           const openBody = open.querySelector('.ctx-popover-body');
+          const mixedPop = document.querySelector('#mixed .ctx-popover');
+          const mixedBody = mixedPop.querySelector('.ctx-popover-body');
           document.querySelector('#result').textContent = JSON.stringify({ ...measured, right: pop.getBoundingClientRect().right, pageScrollWidth: document.documentElement.scrollWidth,
             bodyClient: body.clientWidth, bodyScroll: body.scrollWidth,
             statWidths: widths(pop, '.ctx-popover-stat'), stepWidths: widths(pop, '.ctx-popover-step'), kvWidths: widths(pop, '.ctx-popover-kv'),
-            openBodyClient: openBody.clientWidth, rowWidths: widths(open, '.ctx-popover-row'), openStatWidths: widths(open, '.ctx-popover-stat') });
+            openBodyClient: openBody.clientWidth, rowWidths: widths(open, '.ctx-popover-row'), openStatWidths: widths(open, '.ctx-popover-stat'),
+            mixedBodyClient: mixedBody.clientWidth, mixedBodyScroll: mixedBody.scrollWidth, mixedKvWidths: widths(mixedPop, '.ctx-popover-kv') });
         </script>`);
-      const result = measurePage(file, directory) as { width: number; right: number; colsDisplay: string | null; cols: Array<{ display: string }>; overflow: Array<string>; pageScrollWidth: number; bodyClient: number; bodyScroll: number; openBodyClient: number; rowWidths: number[]; statWidths: number[]; stepWidths: number[]; kvWidths: number[]; openStatWidths: number[] };
+      const result = measurePage(file, directory) as { width: number; right: number; colsDisplay: string | null; cols: Array<{ display: string }>; overflow: Array<string>; pageScrollWidth: number; bodyClient: number; bodyScroll: number; openBodyClient: number; rowWidths: number[]; statWidths: number[]; stepWidths: number[]; kvWidths: number[]; openStatWidths: number[];
+        mixedBodyClient: number; mixedBodyScroll: number; mixedKvWidths: number[] };
       expect(result.width).toBe(360);
       expect(result.right).toBeLessThanOrEqual(368);
       expect(result.colsDisplay).toBe("flex");
@@ -775,6 +797,171 @@ describe("ctx popover levels layout", () => {
       expect(result.kvWidths).toEqual(new Array(result.kvWidths.length).fill(result.bodyClient));
       expect(result.rowWidths).toEqual(new Array(result.rowWidths.length).fill(result.openBodyClient));
       expect(result.openStatWidths).toEqual(new Array(result.openStatWidths.length).fill((result.openBodyClient - 12) / 2));
+      // #128: the mixed-pricing rows keep the stacked invariant too.
+      expect(result.mixedBodyScroll).toBeLessThanOrEqual(result.mixedBodyClient);
+      expect(result.mixedKvWidths).toEqual(new Array(result.mixedKvWidths.length).fill(result.mixedBodyClient));
+    } finally { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+  }, chromeTestTimeout());
+
+
+  it.skipIf(!existsSync(chrome))("keeps the level-3 cost rows inside the left column with mixed pricing, in both themes", () => {
+    // #128: with a mix of priced and unpriced steps the turn's value carried
+    // its qualifiers, went nowrap and broke out of the ~194px column while the
+    // label collapsed to one character per line. The rows are amounts only now.
+    const mixedSteps = [
+      { ...step, step: 1, costUsd: 0.0091, inputTokens: 31_200, cachedInputTokens: 22_100, outputTokens: 4_100 },
+      { ...step, step: 2, costUsd: 0.0053, inputTokens: 12_900, cachedInputTokens: 9_100, outputTokens: 900 },
+      { ...step, step: 3 },
+      { ...step, step: 4 },
+      { ...step, step: 5, outputTokens: 61, generationDurationMs: 1_000 },
+    ];
+    const mixedView = view({
+      level: 3,
+      customPricingHint: true,
+      usageAudit: {
+        lastStep: mixedSteps[4]!,
+        totals: {
+          input: 1_240_000, output: 86_200, total: 1_326_200, stepsReported: 5, stepsWithCache: 2,
+          costUsd: 5.0766, unpricedSteps: 2, cacheSavingsUsd: 0.42, unknownSavingsSteps: 1,
+          priceBasisIds: ["gpt-6.1-terra"], generationTokensPerSecond: 84.2,
+        },
+        totalSteps: 5,
+        list: mixedSteps,
+      },
+    });
+    // CSS insurance: a value far wider than the column must wrap INSIDE it and
+    // leave the label whole on its own line (nothing may cross the divider).
+    const longView = mixedView.replace("<b>≥ $0.0144</b>", "<b>≥ $123456789.012345678901234567890</b>");
+    expect(longView).not.toBe(mixedView);
+    const cssRoot = resolve(import.meta.dirname, "..");
+    const css = ["tokens.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
+    // In-page probe for the key–value rows: the label's text rectangles (one
+    // per line box) against the width of its longest word, the value's ink
+    // against the left column's edge, the stack's full-width rows, and the
+    // pricing hint's font against the muted lines beside it.
+    const pageScript = [
+      "const rangeRects = (el) => { const range = document.createRange(); range.selectNodeContents(el); return [...range.getClientRects()]; };",
+      "const wordFloor = (el) => {",
+      "  const style = getComputedStyle(el);",
+      "  const word = el.textContent.split(' ').reduce((long, part) => (part.length > long.length ? part : long), '');",
+      "  const probe = document.createElement('span');",
+      "  probe.style.cssText = 'position:absolute;left:-9999px;top:0;white-space:pre';",
+      "  probe.style.fontSize = style.fontSize;",
+      "  probe.style.fontFamily = style.fontFamily;",
+      "  probe.style.fontWeight = style.fontWeight;",
+      "  probe.style.fontStyle = style.fontStyle;",
+      "  probe.style.letterSpacing = style.letterSpacing;",
+      "  probe.style.fontVariantNumeric = style.fontVariantNumeric;",
+      "  probe.textContent = word;",
+      "  document.body.appendChild(probe);",
+      "  const width = probe.getBoundingClientRect().width;",
+      "  probe.remove();",
+      "  return width;",
+      "};",
+      "const measure = (host) => {",
+      "  const pop = host.querySelector('.ctx-popover');",
+      "  const body = pop.querySelector('.ctx-popover-body');",
+      "  const col = pop.querySelector('.ctx-popover-col').getBoundingClientRect();",
+      "  const rows = [...pop.querySelectorAll('.ctx-popover-kv')].map((row) => {",
+      "    const label = row.querySelector('span');",
+      "    const value = row.querySelector('b');",
+      "    const labelRects = rangeRects(label);",
+      "    const valueRects = rangeRects(value);",
+      "    return {",
+      "      label: label.textContent, value: value.textContent,",
+      "      labelLines: labelRects.length,",
+      "      labelWidth: Math.max(...labelRects.map((rect) => rect.right)) - Math.min(...labelRects.map((rect) => rect.left)),",
+      "      floor: wordFloor(label),",
+      "      valueLines: valueRects.length,",
+      "      valueRight: Math.max(...valueRects.map((rect) => rect.right)),",
+      "      height: row.getBoundingClientRect().height,",
+      "    };",
+      "  });",
+      "  const styleOf = (selector) => { const el = pop.querySelector(selector); const style = getComputedStyle(el); return { fontSize: style.fontSize, color: style.color }; };",
+      "  return {",
+      "    width: pop.getBoundingClientRect().width,",
+      "    colLeft: col.left, colRight: col.right,",
+      "    bodyClient: body.clientWidth, bodyScroll: body.scrollWidth, bodyRight: body.getBoundingClientRect().right,",
+      "    rows,",
+      "    turnRow: rows.find((row) => row.label.indexOf('This turn') === 0) || null,",
+      "    kvWidths: [...pop.querySelectorAll('.ctx-popover-kv')].map((el) => Math.round(el.getBoundingClientRect().width)),",
+      "    hint: styleOf('.ctx-popover-footnote'),",
+      "    muted: styleOf('.ctx-popover-session:not(.ctx-popover-footnote)'),",
+      "    qualifierCount: (pop.textContent.match(/some steps price unknown/g) || []).length,",
+      "  };",
+      "};",
+      "document.documentElement.dataset.theme = 'dark';",
+      "const read = () => { const out = {}; for (const id of ['mixed', 'long', 'stack']) out[id] = measure(document.getElementById(id)); return out; };",
+      "const dark = read();",
+      "document.documentElement.dataset.theme = 'light';",
+      "const light = read();",
+      "document.querySelector('#result').textContent = JSON.stringify({ dark, light });",
+    ].join("\n");
+    const directory = mkdtempSync(resolve(tmpdir(), "anycode-ctx-kv-"));
+    try {
+      const file = resolve(directory, "fixture.html");
+      writeFileSync(file, `<style>${css}
+        .ctx-popover { position: static !important; animation: none !important; }
+        #stack .ctx-popover[data-wide] { max-width: 360px !important; }
+      </style><body style="margin:0">
+        <div id="mixed">${mixedView}</div>
+        <div id="long">${longView}</div>
+        <div id="stack">${mixedView}</div>
+        <pre id="result"></pre><script>${pageScript}</script>`);
+      type KvRow = {
+        label: string; value: string; labelLines: number; labelWidth: number; floor: number;
+        valueLines: number; valueRight: number; height: number;
+      };
+      type State = {
+        width: number; colLeft: number; colRight: number; bodyClient: number; bodyScroll: number; bodyRight: number;
+        rows: KvRow[]; turnRow: KvRow | null; kvWidths: number[];
+        hint: { fontSize: string; color: string }; muted: { fontSize: string; color: string }; qualifierCount: number;
+      };
+      const result = measurePage(file, directory) as { dark: Record<string, State>; light: Record<string, State> };
+      for (const theme of ["dark", "light"] as const) {
+        const state = result[theme]!;
+        const mixed = state.mixed!;
+        expect(mixed.width, theme).toBe(440);
+        const turn = mixed.turnRow!;
+        // The amount alone, on one line, ending inside the left column.
+        expect(turn.label, theme).toBe("This turn · 5 steps");
+        expect(turn.value, theme).toBe("≥ $0.0144");
+        expect(turn.labelLines, theme).toBe(1);
+        expect(turn.labelWidth, theme).toBeGreaterThanOrEqual(turn.floor - 0.5);
+        expect(turn.valueLines, theme).toBe(1);
+        expect(turn.valueRight, theme).toBeLessThanOrEqual(mixed.colRight + 0.5);
+        expect(turn.height, theme).toBeLessThanOrEqual(20);
+        const session = mixed.rows.find((row) => row.label === "Spent in this session")!;
+        expect(session.labelLines, theme).toBe(1);
+        expect(session.labelWidth, theme).toBeGreaterThanOrEqual(session.floor - 0.5);
+        expect(session.value, theme).toBe("≥ $5.0766");
+        expect(session.valueRight, theme).toBeLessThanOrEqual(mixed.colRight + 0.5);
+        // One phrase, once — session and turn share the muted line.
+        expect(mixed.qualifierCount, theme).toBe(1);
+        expect(mixed.bodyScroll, theme).toBeLessThanOrEqual(mixed.bodyClient);
+        // The pricing hint reads exactly like the muted lines beside it.
+        expect(mixed.hint.fontSize, theme).toBe(mixed.muted.fontSize);
+        expect(mixed.hint.color, theme).toBe(mixed.muted.color);
+
+        const long = state.long!;
+        const longTurn = long.turnRow!;
+        expect(longTurn.value, theme).toBe("≥ $123456789.012345678901234567890");
+        expect(longTurn.labelLines, theme).toBe(1);
+        expect(longTurn.labelWidth, theme).toBeGreaterThanOrEqual(longTurn.floor - 0.5);
+        // It wrapped inside the column instead of crossing the divider.
+        expect(longTurn.valueRight, theme).toBeLessThanOrEqual(long.colRight + 0.5);
+        expect(longTurn.valueLines, theme).toBeGreaterThan(1);
+        expect(long.bodyScroll, theme).toBeLessThanOrEqual(long.bodyClient);
+
+        // Stacked under the container query: full-width rows, no overflow.
+        const stack = state.stack!;
+        expect(stack.width, theme).toBe(360);
+        expect(stack.bodyScroll, theme).toBeLessThanOrEqual(stack.bodyClient);
+        expect(stack.kvWidths, theme).toEqual(new Array(stack.kvWidths.length).fill(stack.bodyClient));
+        expect(stack.turnRow!.labelLines, theme).toBe(1);
+        expect(stack.turnRow!.valueLines, theme).toBe(1);
+        expect(stack.turnRow!.valueRight, theme).toBeLessThanOrEqual(stack.bodyRight + 0.5);
+      }
     } finally { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
   }, chromeTestTimeout());
 });

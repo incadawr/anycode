@@ -43,6 +43,7 @@ import {
   formatUsageAuditStepRow,
   shouldRefreshUsageAudit,
   currentTurnSteps,
+  formatTurnStepParts,
   formatTurnStepSummary,
   hasSendableDraft,
   insertDraftText,
@@ -629,6 +630,12 @@ describe("formatUsageCostLedger (one session total, one footnote)", () => {
       totalAmount: "≈ $0.0053",
       subagentShare: null,
       subagentNote: null,
+      // Level 3's key–value values: amounts alone, qualifiers split off.
+      qualifiers: [],
+      totalValue: "≈ $0.0053",
+      totalQualifier: null,
+      subagentValue: null,
+      subagentQualifier: null,
     });
   });
 
@@ -729,7 +736,8 @@ describe("formatUsageCostLedger (one session total, one footnote)", () => {
     // label/amount pair is level 3's key–value form of the same total, added
     // with the two-column layout.
     expect(Object.keys(ledger).sort()).toEqual([
-      "footnote", "qualifier", "subagentNote", "subagentShare", "subagentSuffix", "total", "totalAmount", "totalLabel",
+      "footnote", "qualifier", "qualifiers", "subagentNote", "subagentQualifier", "subagentShare", "subagentSuffix",
+      "subagentValue", "total", "totalAmount", "totalLabel", "totalQualifier", "totalValue",
     ]);
   });
 });
@@ -809,5 +817,33 @@ describe("formatTurnStepSummary (collapsed per-turn line)", () => {
 
   it("has no summary at all when there is no current turn", () => {
     expect(formatTurnStepSummary([])).toBeNull();
+  });
+
+  it("splits a turn's amount from its qualifiers without changing the level-2 sentence", () => {
+    // Level 3's key–value value is the amount alone; the muted line below the
+    // rows owns the qualifiers. `cost` (level 2's sentence tail) stays as is.
+    expect(formatTurnStepParts([step({ costUsd: 0.002 }), step({ step: 2, costUsd: 0.002 })]))
+      .toEqual({ steps: 2, cost: "≈ $0.004", amount: "≈ $0.004", qualifiers: [], cache: null });
+    expect(formatTurnStepParts([step({ costUsd: 0.002 }), step({ step: 2, priceBasisId: "subscription" })]))
+      .toEqual({ steps: 2, cost: "≥ $0.002 · plus subscription", amount: "≥ $0.002", qualifiers: ["plus subscription"], cache: null });
+    expect(formatTurnStepParts([step({ costUsd: 0.002 }), step({ step: 2 })]))
+      .toEqual({ steps: 2, cost: "≥ $0.002 · some steps price unknown", amount: "≥ $0.002", qualifiers: ["some steps price unknown"], cache: null });
+    expect(formatTurnStepParts([step({ costUsd: 0.002 }), step({ step: 2, priceBasisId: "subscription" }), step({ step: 3 })]))
+      .toEqual({ steps: 3, cost: "≥ $0.002 · plus subscription · some steps price unknown", amount: "≥ $0.002", qualifiers: ["plus subscription", "some steps price unknown"], cache: null });
+    // Nothing priced: the em dash (the step cells' "no number"), not a fake $0.
+    // The turn's reason is SCOPED for level 3's shared line; `cost` (level 2's
+    // sentence, which already names the turn) stays unscoped.
+    expect(formatTurnStepParts([step(), step({ step: 2 })]))
+      .toEqual({ steps: 2, cost: "price unknown", amount: "—", qualifiers: ["this turn price unknown"], cache: null });
+    expect(formatTurnStepParts([step({ priceBasisId: "subscription" })]))
+      .toEqual({ steps: 1, cost: "by subscription", amount: "—", qualifiers: ["this turn by subscription"], cache: null });
+    // A partly subscription, partly unpriced turn keeps today's level-2 tail and
+    // carries both phrases, scoped, for the dedupe (so the session's own
+    // "some steps price unknown" is not swallowed by the turn's).
+    expect(formatTurnStepParts([step({ priceBasisId: "subscription" }), step({ step: 2 })]))
+      .toEqual({
+        steps: 2, cost: "by subscription · some steps price unknown", amount: "—",
+        qualifiers: ["this turn by subscription", "this turn some steps price unknown"], cache: null,
+      });
   });
 });

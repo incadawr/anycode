@@ -23,12 +23,14 @@ import { findCatalogEntry } from "@anycode/core/catalog";
 import { sessionUsageRow } from "../../../host/usage-recording.js";
 import { summarizeWithChildren } from "../../../host/usage-summary.js";
 import {
+  CtxPopover,
   UsageCostBlock,
   contextWindowSettingsTarget,
   showCustomPricingHint,
   formatTurnStepSummary,
   formatUsageAuditStepRow,
   formatUsageCostLedger,
+  type CtxPopoverProps,
 } from "./Composer.js";
 
 const rendererRoot = resolve(import.meta.dirname, "..");
@@ -254,5 +256,134 @@ describe("the popover prices DeepSeek by the step's time of day", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+
+describe("level 3 keeps amounts in the key–value rows and every qualifier on one muted line", () => {
+  const paid = (index: number, costUsd: number) => step({ step: index, costUsd, inputTokens: 1_000, cachedInputTokens: 900 });
+  const free = (index: number) => step({ step: index });
+  const level3 = (totals: WireUsageAuditTotals | null, steps: WireUsageAuditStep[]) =>
+    renderToStaticMarkup(createElement(UsageCostBlock, {
+      ledger: formatUsageCostLedger(totals, null),
+      turnSummary: formatTurnStepSummary(steps),
+      turnSteps: steps,
+      expanded: false,
+      onToggle: () => {},
+      stepsMode: "summary",
+    }));
+  // The level-3 popover as `Composer.tsx` renders it; only the audit slice and
+  // the hint flag vary between the cases below.
+  const popoverProps: Omit<CtxPopoverProps, "level"> = {
+    anchor: null,
+    tint: "",
+    percent: 9,
+    contextUsage: { estimatedTokens: 172_400, budgetTokens: 1_900_000, source: "provider" },
+    contextBreakdown: null,
+    sessionTokens: { input: 1_240_000, output: 86_200, total: 1_326_200 },
+    usageAudit: {
+      lastStep: null,
+      totals: { input: 1_240_000, output: 86_200, total: 1_326_200, stepsReported: 42, stepsWithCache: 38, costUsd: 1.482 },
+      totalSteps: 42,
+      list: [],
+    },
+    latestTurnId: null,
+    quota: null,
+    now: 1_700_000_000_000,
+    goConnection: undefined,
+    supportsContextBreakdown: true,
+    timedOut: false,
+    contextWindowAssumed: false,
+    assumedHint: "",
+    canSetContextWindow: false,
+    onSetContextWindow: () => {},
+    codexAccountLine: null,
+    customPricingHint: false,
+    ctxExpanded: false,
+    onToggleContext: () => {},
+    onToggleDetails: () => {},
+    stepsExpanded: false,
+    onToggleSteps: () => {},
+  };
+
+  it("puts the amount alone in the turn row and the qualifier once below it", () => {
+    const steps = [paid(1, 0.0091), paid(2, 0.0053), free(3), free(4)];
+    const markup = level3({ ...base, costUsd: 5.0766, unpricedSteps: 2, cacheSavingsUsd: 0.42, unknownSavingsSteps: 1, priceBasisIds: ["gpt-6.1-terra"] }, steps);
+    // The value is the sum and the lower-bound mark — no sentence tail to
+    // squeeze the 194px column.
+    expect(markup).toContain("<span>This turn · 4 steps</span><b>≥ $0.0144</b>");
+    // The session and the turn share ONE phrase, printed once, on its own row.
+    expect(textOf(markup).match(/some steps price unknown/g)).toHaveLength(1);
+    expect(markup).toContain('<div class="ctx-popover-session">some steps price unknown</div>');
+    expect(markup).not.toMatch(/<b>[^<]*(unknown|subscription)/);
+  });
+
+  it("shows a dash for both amounts and explains each, the turn's reason scoped", () => {
+    const unknown = level3({ ...base, unpricedSteps: 2 }, [free(1), free(2)]);
+    expect(unknown.match(/<b>—<\/b>/g)).toHaveLength(2);
+    // Two facts, each with its owner: the session's reason, then the turn's.
+    // A bare "price unknown" twice would read as one fact printed twice.
+    expect(unknown).toContain('<div class="ctx-popover-session">price unknown · this turn price unknown</div>');
+
+    const subscribed = level3({ ...base, subscriptionSteps: 2 }, [
+      step({ step: 1, priceBasisId: "subscription" }),
+      step({ step: 2, priceBasisId: "subscription" }),
+    ]);
+    expect(subscribed.match(/<b>—<\/b>/g)).toHaveLength(2);
+    expect(subscribed).toContain('<div class="ctx-popover-session">by subscription · this turn by subscription</div>');
+  });
+
+  it("explains a turn without an amount in its own scope when the session is priced", () => {
+    // The session is a lower bound ("≥"), the turn has no price at all: the
+    // muted line must say WHICH of the two the "price unknown" belongs to.
+    const markup = level3({ ...base, costUsd: 5.0766, unpricedSteps: 2 }, [free(1), free(2)]);
+    expect(markup).toMatch(/<span>This turn · 2 steps<\/span><b>—<\/b>/);
+    expect(markup).toContain('<div class="ctx-popover-session">some steps price unknown · this turn price unknown</div>');
+    expect(textOf(markup)).toContain("—");
+  });
+
+  it("names why the session total itself is a dash", () => {
+    const bySubscription = level3({ ...base, subscriptionSteps: 1 }, []);
+    expect(bySubscription).toMatch(/<span>Spent in this session<\/span><b>—<\/b>/);
+    expect(bySubscription).toContain('<div class="ctx-popover-session">by subscription</div>');
+
+    // A partly subscription, partly unpriced session with no amount keeps both
+    // phrases: what is priced, and why there is still no number.
+    const mixed = level3({ ...base, subscriptionSteps: 1, unpricedSteps: 1 }, []);
+    expect(mixed).toContain('<div class="ctx-popover-session">some steps price unknown · by subscription</div>');
+  });
+
+  it("prints plus subscription once when the session and the turn are both partly subscription", () => {
+    const markup = level3({ ...base, costUsd: 0.0053, subscriptionSteps: 1 }, [
+      step({ step: 1, costUsd: 0.0091 }),
+      step({ step: 2, priceBasisId: "subscription" }),
+    ]);
+    // Both halves are partly subscription; the shared line says it once.
+    expect(markup).toContain('<div class="ctx-popover-session">plus subscription</div>');
+    expect(textOf(markup).match(/plus subscription/g)).toHaveLength(1);
+  });
+
+  it("keeps the subagent row's value an amount and its reason in the muted line", () => {
+    const share = level3({ ...base, costUsd: 0.0053, subagentCostUsd: 0.004, subagentCount: 2 }, []);
+    expect(share).toContain("<span>Incl. subagents</span><b>≈ $0.0040</b>");
+
+    const subscribed = level3({ ...base, costUsd: 0.0053, subagentCount: 1, subagentSubscription: 1 }, []);
+    expect(subscribed).toContain("<span>Incl. subagents</span><b>—</b>");
+    expect(textOf(subscribed)).toContain("incl. subagents by subscription");
+    expect(subscribed).not.toMatch(/<b>[^<]*(unknown|subscription)/);
+  });
+
+  it("keeps the full sentence in the rows' titles", () => {
+    const steps = [paid(1, 0.0091), paid(2, 0.0053), free(3), free(4)];
+    const markup = level3({ ...base, costUsd: 5.0766, unpricedSteps: 2 }, steps);
+    // Hover still tells the whole story the key–value rows shortened.
+    expect(markup).toContain('title="This turn: 4 steps · ≥ $0.0144 · some steps price unknown · cache 90%"');
+    // The session row's title is its whole sentence, as before the redesign.
+    expect(markup).toContain('title="Spent in this session: ≥ $5.0766 · some steps price unknown"');
+  });
+
+  it("renders the pricing hint as a muted session line", () => {
+    const markup = renderToStaticMarkup(createElement(CtxPopover, { ...popoverProps, level: 3, customPricingHint: true }));
+    expect(markup).toContain('<div class="ctx-popover-session ctx-popover-footnote">Set prices in the connection settings</div>');
   });
 });

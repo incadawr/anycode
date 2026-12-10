@@ -5674,26 +5674,38 @@ button.environment-menu-row:hover,
   gap: 2px;
 }
 
+/* The row WRAPS instead of squeezing: a value that does not fit beside its
+   label takes its own line, and a label is never broken per character (its
+   `break-word` floor is the longest word, not one glyph). */
 .ctx-popover-kv {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: var(--sp-2);
+  gap: 0 var(--sp-2);
   font-size: var(--fs-2xs);
   color: var(--text-3);
   min-width: 0;
 }
 
 .ctx-popover-kv > span {
+  flex: 0 1 auto;
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .ctx-popover-kv > b {
+  flex: 0 1 auto;
+  min-width: 0;
+  /* Belt and braces next to `flex-shrink`: even if the row's flex setup is
+     ever changed, a long amount can never grow past the column. */
+  max-width: 100%;
+  margin-left: auto;
   font-weight: var(--w-normal);
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* Assumed window: the sentence and its "Set context window" button shared one

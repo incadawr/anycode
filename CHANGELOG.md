@@ -7,6 +7,10 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The wide "Session usage" panel (level 3) keeps a turn's cost on one line when some steps have no price. The key–value rows now carry the amount alone, every qualifier ("some steps price unknown", "plus subscription") appears once on the muted line below them instead of twice, and a long value wraps inside its ~194px column rather than crossing the divider. The "Set prices in the connection settings" hint is the same size and colour as the other muted lines (#128).
+
 ## [0.0.122] - 2026-12-08
 
 ### Added
