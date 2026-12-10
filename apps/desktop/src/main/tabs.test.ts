@@ -1530,19 +1530,40 @@ describe("TabHostManager — connection pinning (W10)", () => {
   it("records the dead-host cause for a fail-closed env miss — the 0.0.45 crash_looped shape", () => {
     const { window } = windowRig();
     const recorded: Array<{ sessionId: string; reason: string }> = [];
+    const error = vi.fn();
     const manager = new TabHostManager({
       fork: vi.fn<HostForkFn>(() => new FakeHost() as unknown as UtilityProcess),
       hostEntry: "/fake/host.js",
       createChannel: fakeChannel,
       getWindow: () => window,
       env: (id?: string) => (id === "conn-glm" ? undefined : { PATH: "/base" }),
-      logger: silentLogger,
+      logger: { ...silentLogger, error },
       recordHostFailure: (sessionId, reason) => recorded.push({ sessionId, reason }),
     });
     manager.createTab({ workspace: "/ws", sessionId: "sess-glm", resume: false, connectionId: "conn-glm" });
     // Without this call the cause lived only in an inherited-stdio log line and
     // the user saw just "Session host unavailable".
     expect(recorded).toEqual([{ sessionId: "sess-glm", reason: "connection_env_unavailable" }]);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("(deleted)"));
+  });
+
+  it("refuses a failed pinned env build and logs the build failure", async () => {
+    const { window } = windowRig();
+    const fork = vi.fn<HostForkFn>(() => new FakeHost() as unknown as UtilityProcess);
+    const error = vi.fn();
+    const recordHostFailure = vi.fn();
+    const failure = new Error("vault unavailable");
+    const manager = new TabHostManager({
+      fork, hostEntry: "/fake/host.js", createChannel: fakeChannel, getWindow: () => window,
+      env: () => undefined, waitForHostEnv: () => Promise.reject(failure),
+      logger: { ...silentLogger, error }, recordHostFailure,
+    });
+    const result = await manager.createTabAwaitingInitialSpawn({ workspace: "/ws", sessionId: "failed-env", connectionId: "live", resume: false });
+    expect(result).toMatchObject({ ok: false, reason: "not_ready" });
+    expect(fork).not.toHaveBeenCalled();
+    expect(recordHostFailure).toHaveBeenCalledWith("failed-env", "connection_env_unavailable");
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("host environment preparation failed"), failure);
+    expect(error.mock.calls.some((call) => String(call[0]).includes("deleted"))).toBe(false);
   });
 
   it("still forks a pinned tab whose connection env IS available (fail-closed is miss-only)", () => {
@@ -7841,6 +7862,26 @@ describe("A new session on a NON-active connection reaches the spawn with that e
     });
     return { manager, resolveResumePin, forkEnvs, hostExited: w.hostExited };
   }
+
+  it("primes an unbuilt inactive pin with a fresh global env before forking", async () => {
+    const { waitForPinnedHostEnv } = await import("./pinned-host-env.js");
+    const envs = new Map<string, NodeJS.ProcessEnv>();
+    const fork = vi.fn<HostForkFn>(() => new FakeHost() as unknown as UtilityProcess);
+    const waitForGlobal = vi.fn(async () => {});
+    const ensurePinnedEnv = vi.fn(async (id: string) => { envs.set(id, { ANYCODE_API_KEY: "target-key" }); });
+    const manager = childManager(fork, windowRig().window, {
+      env: (id) => id === "target" ? envs.get(id) : { ANYCODE_API_KEY: "active-key" },
+      waitForHostEnv: (id) => waitForPinnedHostEnv({
+        globalStale: () => false, waitForGlobal, connectionExists: (key) => key === "target",
+        envAvailable: (key) => envs.has(key), ensurePinnedEnv,
+      }, id),
+    });
+    const result = await manager.createTabAwaitingInitialSpawn({ workspace: "/ws", sessionId: "uncached-pin", connectionId: "target", resume: false });
+    expect(result.ok).toBe(true);
+    expect(fork).toHaveBeenCalledOnce();
+    expect(fork.mock.calls[0]?.[2]?.env).toMatchObject({ ANYCODE_CONNECTION_ID: "target", ANYCODE_API_KEY: "target-key" });
+    expect(waitForGlobal).not.toHaveBeenCalled();
+  });
 
   it("primed: the fork receives the non-active connection's env (no crash_looped)", async () => {
     const { primeNewSessionPin } = await import("./session-pin.js");

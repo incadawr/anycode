@@ -30,7 +30,7 @@ import { mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CONNECTION_CREATE_CHANNEL } from "../shared/settings.js";
+import { CONNECTION_CREATE_CHANNEL, CONNECTION_UPDATE_CHANNEL } from "../shared/settings.js";
 import type { SettingsMutationResult } from "../shared/settings.js";
 import { TAB_CREATE_CHANNEL, TAB_REBIND_CHANNEL } from "../shared/tabs.js";
 import type { CreateTabResult } from "../shared/tabs.js";
@@ -370,6 +370,46 @@ describe("main/index.ts — custom:* readiness-gate wiring (FX4)", () => {
     if (!tabResult.ok) {
       expect((tabResult as { reason: string }).reason).toBe("not_ready");
     }
+  });
+
+  it("rebinds to an inactive connection after a settings change using its own env", async () => {
+    await writeFile(join(dir, "settings.json"), JSON.stringify({
+      version: 2,
+      provider: {
+        connections: [
+          { id: "active", providerId: "custom", model: "active-model", authOptional: true },
+          { id: "target", providerId: "custom", model: "old-model", authOptional: true },
+        ],
+        activeConnectionId: "active",
+      },
+      tools: {}, permissions: { alwaysAllow: [] }, ui: { theme: "system" },
+      security: { allowWeakSecretStorage: false },
+    }));
+    const { utilityProcess } = await import("electron");
+    const fork = vi.mocked(utilityProcess.fork);
+    fork.mockClear();
+    await import("./index.js");
+    const create = await waitForHandler(TAB_CREATE_CHANNEL);
+    const created = (await create({}, { kind: "new", workspace: dir })) as CreateTabResult;
+    if (!created.ok) throw new Error(`create failed: ${JSON.stringify(created)}`);
+    const update = await waitForHandler(CONNECTION_UPDATE_CHANNEL);
+    const host = fork.mock.results[0]!.value as unknown as FakeHostProcess;
+    let mutation: Promise<unknown> | undefined;
+    host.postMessage.mockImplementation((message) => {
+      if (message.type === "shutdown") {
+        // Rebind already primed target before shutdown. Refresh while the old
+        // pin is still registered, so only the global/old envs are rebuilt.
+        mutation = Promise.resolve(update({}, { id: "active", label: "changed during shutdown" }));
+        void mutation.finally(() => host.emit("exit", 0));
+      }
+    });
+    const rebind = await waitForHandler(TAB_REBIND_CHANNEL);
+    const result = await rebind({}, { tabId: created.tabId, connectionId: "target", model: "new-model" });
+    expect(await mutation).toMatchObject({ ok: true });
+    expect(result)
+      .toEqual({ ok: true, connectionId: "target" });
+    const env = fork.mock.calls.at(-1)?.[2]?.env;
+    expect(env).toMatchObject({ ANYCODE_CONNECTION_ID: "target", ANYCODE_MODEL: "new-model" });
   });
 
   it("resume of a session pinned to a live-but-dead connection opens the tab — the rebind escape stays reachable", async () => {

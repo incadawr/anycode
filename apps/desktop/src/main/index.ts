@@ -1,3 +1,4 @@
+import { singleFlightPinnedEnv, waitForPinnedHostEnv } from "./pinned-host-env.js";
 import { registerClaudeTaskOutputIpc } from "./claude-task-output-ipc.js";
 import { registerChildWorktreeIpc } from "./child-worktree-ipc.js";
 import { ChildWorktreeResources } from "./child-worktree-resource.js";
@@ -1926,14 +1927,9 @@ async function rebuildProviderState(): Promise<void> {
  * (or none) -> the always-fresh `currentHostEnv`; a non-active pin -> its cached
  * per-connection env.
  *
- * W10-FIX F3 (layer c, fail-closed): a cache-MISS for a pinned non-active
- * id returns `undefined` — NEVER `currentHostEnv`. The only way a live-pinned
- * non-active connection is absent from the cache is that its connection was
- * deleted (`refreshProviderState` drops deleted pins), so falling back to the
- * active env would run the wrong account's credentials under this pin's
- * ANYCODE_CONNECTION_ID. The spawn path (main/tabs.ts) refuses to fork on
- * `undefined` instead. A healthy pin is always primed by `ensurePinnedEnv` /
- * `refreshProviderState` before it spawns, so this only ever bites the deleted case.
+ * A stale or missing pinned env returns undefined, never the active env. The
+ * spawn path waits for a build when the connection exists, and refuses a
+ * deleted connection or failed build rather than using another account.
  */
 function hostEnvForConnection(connectionId?: string): NodeJS.ProcessEnv | undefined {
   const current = currentSettings();
@@ -1950,7 +1946,9 @@ function hostEnvForConnection(connectionId?: string): NodeJS.ProcessEnv | undefi
  * Primes the per-connection env cache for a pinned connection before its tab
  * spawns. A missing connection has already been refused by the caller.
  */
-async function ensurePinnedEnv(connectionId: string): Promise<void> {
+const ensurePinnedEnv = singleFlightPinnedEnv(buildPinnedEnv);
+
+async function buildPinnedEnv(connectionId: string): Promise<void> {
   for (;;) {
     const current = currentSettings();
     const epoch = providerRefreshEpoch;
@@ -2913,13 +2911,16 @@ void app.whenReady().then(async () => {
     // W10: fork env resolved for the tab's PINNED connection (session
     // pinning), not merely the current active one.
     env: (connectionId) => hostEnvForConnection(connectionId),
-    waitForHostEnv: (connectionId) => (currentHostEnvSettings !== currentSettings() || currentHostEnvEpoch !== providerRefreshEpoch) ? (async () => {
-      while (currentHostEnvSettings !== currentSettings() || currentHostEnvEpoch !== providerRefreshEpoch) {
+    waitForHostEnv: (connectionId) => waitForPinnedHostEnv({
+      globalStale: () => currentHostEnvSettings !== currentSettings() || currentHostEnvEpoch !== providerRefreshEpoch,
+      waitForGlobal: async () => {
         await providerRefreshTail;
         if (currentHostEnvSettings !== currentSettings() || currentHostEnvEpoch !== providerRefreshEpoch) await refreshProviderState();
-      }
-      if (connectionId !== undefined && hostEnvForConnection(connectionId) === undefined) await ensurePinnedEnv(connectionId);
-    })() : undefined,
+      },
+      connectionExists: (id) => connectionById(currentSettings(), id) !== undefined,
+      envAvailable: (id) => hostEnvForConnection(id) !== undefined,
+      ensurePinnedEnv,
+    }, connectionId),
     // a tab whose host never ran (fail-closed fork refusal, or a
     // breaker give-up after repeated exits) still gets a safe cause recorded in
     // the same per-session diagnostics file the host writes its own into.

@@ -2120,7 +2120,7 @@ export class TabHostManager {
             return;
           }
           pendingRebind?.finish(false);
-          this.logger.error(`[main] tab ${tab.tabId} host environment refresh failed`, error);
+          this.logger.error(`[main] tab ${tab.tabId} host environment preparation failed`, error);
           tab.state = "crash_looped";
           tab.hostFailure = hostFailure("spawn_refused");
           this.deps.recordHostFailure?.(tab.sessionId, "connection_env_unavailable");
@@ -2133,7 +2133,7 @@ export class TabHostManager {
       }
       pendingRebind?.finish(false);
       this.logger.error(
-        `[main] tab ${tab.tabId} pinned to unavailable connection ${tab.connectionId ?? "?"}; refusing to spawn`,
+        `[main] tab ${tab.tabId} pinned to unavailable connection ${tab.connectionId ?? "?"} (deleted); refusing to spawn`,
       );
       // no host forks here, so nothing else can record the cause
       // (the 0.0.45 crash_looped tab left only an inherited-stdio log line).
