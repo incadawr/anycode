@@ -537,6 +537,34 @@ describe("— set_engine_preset / set_model routing", () => {
   });
 });
 
+describe("deferred Codex speed", () => {
+  it("keeps the active turn untouched, restores pending speed, and applies it at the boundary", async () => {
+    class FastEngine extends FakeEngine {
+      picks: boolean[] = [];
+      override models(): { id: string; label: string; supportsFast: boolean }[] {
+        return this.catalog.map(id => ({ id, label: id, supportsFast: true }));
+      }
+      override selectFast(fast: boolean): EngineSettingsChange {
+        this.picks.push(fast);
+        return super.selectFast(fast);
+      }
+    }
+    const engine = new FastEngine();
+    const ui = fixtureWith({ engine });
+    ui.send({ type: "ui_ready" });
+    ui.send({ type: "user_message", requestId: "a", text: "go" });
+    await ui.settle();
+    ui.send({ type: "set_engine_fast", fast: true });
+    ui.send({ type: "ui_ready" });
+    await ui.settle();
+    expect(engine.picks).toEqual([]);
+    expect(settings(ui.received).at(-1)).toMatchObject({ state: "pending", fast: true });
+    engine.finishTurn();
+    await ui.settle();
+    expect(engine.picks).toEqual([true]);
+  });
+});
+
 class EffortEngine extends FakeEngine {
   override readonly capabilities = { ...CODEX_CAPABILITIES, supportsDeferredEffortChange: true };
   selected = "medium";

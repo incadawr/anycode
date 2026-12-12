@@ -4165,6 +4165,22 @@ describe("Codex service tier", () => {
     expect(server.turnStartParams().at(-1)?.serviceTier).toBe("default");
   });
 
+  it("keeps the active turn unchanged when Fast is selected and sends it on the next turn", async () => {
+    const server = new FakeAppServer();
+    server.threadEcho.model = "gpt-5.6-sol";
+    const { engine } = await createNativeCodexSession(server, "/work");
+    const turn = drive(engine, "first", new AbortController().signal);
+    await tick();
+    expect(server.turnStartParams()).toHaveLength(1);
+    const first = structuredClone(server.turnStartParams()[0]);
+    expect(engine.selectFast(true)).toMatchObject({ ok: true, fast: true });
+    expect(server.turnStartParams()).toEqual([first]);
+    server.stream.push({ method: "turn/completed", params: { threadId: engine.threadId, turn: { id: server.turnId, status: "completed" } } });
+    await turn.done;
+    await runTurn(server, engine, "second");
+    expect(server.turnStartParams()[1]?.serviceTier).toBe("fast");
+  });
+
   it("refuses Fast on a model without priority tier", async () => {
     const server = new FakeAppServer();
     const { engine } = await createNativeCodexSession(server, "/work");

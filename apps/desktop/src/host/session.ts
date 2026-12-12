@@ -239,6 +239,8 @@ export interface EngineSettingsSeam {
   selectPresetAndWait?(id: string): Promise<EngineSettingsChange>;
   selectEffort?(effort: string): EngineSettingsChange;
   selectFast?(fast: boolean): EngineSettingsChange;
+  /** Explicit next-turn override, distinct from the server-reported effective tier. */
+  fastOverride?(): boolean | undefined;
   /**
    * Maps a caller-requested model id onto a choice this session can actually
    * run, or null when it offers nothing under that id (`set_session_model`).
@@ -1510,6 +1512,7 @@ export class Session {
   private pendingEffortRequestId: string | undefined;
   private pendingEngineEffort: { effort: string; model: string; seam: EngineSettingsSeam; engine: SessionEngine } | undefined;
   private pendingEnginePreset: { id: string; seam: EngineSettingsSeam; engine: SessionEngine } | undefined;
+  private pendingEngineFast: { fast: boolean; model: string; seam: EngineSettingsSeam; engine: SessionEngine } | undefined;
   private inFlightEngineEffort: typeof this.pendingEngineEffort;
   private settingsBarrier: Promise<void> = Promise.resolve();
   private settingsBarrierActive = false;
@@ -2154,12 +2157,16 @@ export class Session {
     if (!checked && (this.orchestrationWriteActive || this.postureBlocked())) return;
     if (!this.runtimeHistory) return;
     const applied = this.engineSettings?.snapshot();
-    const selected = this.engineSettings?.persistsOnApply ? applied : this.engineSettings?.pendingSnapshot?.() ?? applied;
+    const selectedBase = this.engineSettings?.persistsOnApply ? applied : this.engineSettings?.pendingSnapshot?.() ?? applied;
+    const deferredFast = this.pendingEngineFast;
+    const selected = deferredFast && deferredFast.engine === this.engine && deferredFast.seam === this.engineSettings && selectedBase?.model === deferredFast.model
+      ? { ...selectedBase, fast: deferredFast.fast } : selectedBase;
     const settings = (value: typeof applied) => value
       ? {model:value.model,mode:value.activePresetId,...(value.effort !== undefined ? {effort:value.effort} : {}),...(value.fast !== undefined ? {fast:value.fast} : {})}
       : {model:this.model,mode:this.engine.mode(),effort:this.selectedEffort};
     const overlay = this.orchestrate ? this.runtimeOrchestrationSettings(this.engine,this.preOrchestrateMode ?? "plan") : {};
-    try { this.runtimeHistory.settings({...settings(selected),...overlay},{...settings(applied),...overlay},this.preserveStoredCoreSelection?.()); }
+    const override = this.engine.id === "codex" ? deferredFast?.fast ?? this.engineSettings?.fastOverride?.() ?? null : undefined;
+    try { this.runtimeHistory.settings({...settings(selected),...overlay},{...settings(applied),...overlay},this.preserveStoredCoreSelection?.(),override); }
     catch (error) { if (checked) throw error; console.error("[host] runtime settings write failed",error); }
   }
 
@@ -3204,6 +3211,7 @@ export class Session {
     this.orchestrationController?.invalidate();
     this.publishActivity();
     this.pendingEngineEffort = undefined;
+    this.pendingEngineFast = undefined;
     this.inFlightEngineEffort = undefined;
     this.settingsGeneration++;
     // same disarm as shutdown() — once admissions close, the
@@ -3935,7 +3943,25 @@ export class Session {
       case "set_engine_fast": {
         if (this.postureBlocked()) { this.outbound.sendDirect({ type: "mode_change_rejected", reason: "Session posture unavailable" }); break; }
         if (this.busy) {
-          this.outbound.emit({ type: "mode_change_rejected", reason: "Cannot change speed during a turn" });
+          const seam = this.engineSettings;
+          if (this.engine.id !== "codex" || !seam?.selectFast) break;
+          const base = seam.pendingSnapshot?.() ?? seam.snapshot();
+          if (!seam.models().find(model => model.id === base.model)?.supportsFast) {
+            this.outbound.emit({ type: "mode_change_rejected", reason: "Cannot change speed during a turn" });
+            break;
+          }
+          // An unknown tier is displayed as off. Returning to that position
+          // cancels the choice instead of inventing an explicit default tier.
+          const cancelled = message.fast === (base.fast ?? false);
+          this.pendingEngineFast = cancelled ? undefined : { fast: message.fast, model: base.model, seam, engine: this.engine };
+          const override = cancelled ? seam.fastOverride?.() ?? null : message.fast;
+          if (this.runtimeHistory) {
+            try { this.runtimeHistory.codexFast(cancelled ? base.fast : message.fast, override); }
+            catch (error) { console.error("[host] runtime settings write failed", error); }
+          } else {
+            this.persistence?.touch({ codexFast: override });
+          }
+          this.publishPendingEngineSettings();
           break;
         }
         this.queueIdleEngineSetting((seam) => {
@@ -4137,6 +4163,16 @@ export class Session {
       }
     }
     this.applyPendingEngineEffort();
+    const fast = this.pendingEngineFast;
+    this.pendingEngineFast = undefined;
+    if (fast && fast.engine === this.engine && fast.seam === this.engineSettings && !this.shuttingDown) {
+      this.queueIdleEngineSetting(seam => {
+        const selected = seam.pendingSnapshot?.() ?? seam.snapshot();
+        if (selected.model === fast.model && seam.models().find(model => model.id === fast.model)?.supportsFast && seam.selectFast) {
+          this.onEngineSettingsChange(seam.selectFast(fast.fast), { fast: fast.fast });
+        }
+      });
+    }
     const model = this.pendingModel;
     const effort = this.pendingEffort;
     const modelRequestId = this.pendingModelRequestId;
@@ -5251,6 +5287,7 @@ export class Session {
       this.preOrchestrateMode = this.orchestrate ? targetBase : null;
       this.orchestrationRestore = Promise.resolve();
       this.pendingEngineEffort = undefined;
+      this.pendingEngineFast = undefined;
       this.inFlightEngineEffort = undefined;
       this.settingsGeneration++;
       this.preserveStoredCoreSelection = undefined;
@@ -7289,9 +7326,17 @@ export class Session {
     const pending = preset?.seam === seam && preset.engine === this.engine
       ? { ...(nativePending ?? seam.snapshot()), activePresetId: preset.id } : nativePending;
     const deferred = this.pendingEngineEffort ?? this.inFlightEngineEffort;
-    if (deferred === undefined || deferred.seam !== seam || deferred.engine !== this.engine) return pending;
-    const base = pending ?? seam.snapshot();
-    return base.model === deferred.model ? { ...base, effort: deferred.effort } : pending;
+    const fast = this.pendingEngineFast;
+    let merged = pending;
+    if (deferred?.seam === seam && deferred.engine === this.engine) {
+      const base = merged ?? seam.snapshot();
+      if (base.model === deferred.model) merged = { ...base, effort: deferred.effort };
+    }
+    if (fast?.seam === seam && fast.engine === this.engine) {
+      const base = merged ?? seam.snapshot();
+      if (base.model === fast.model) merged = { ...base, fast: fast.fast };
+    }
+    return merged;
   }
 
   private publishPendingEngineSettings(direct = false): void {

@@ -7,6 +7,10 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Codex Fast can be switched during a turn; the new speed applies from the next turn.
+
 ## [0.0.123] - 2026-12-12
 
 ### Fixed

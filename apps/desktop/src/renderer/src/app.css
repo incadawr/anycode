@@ -5209,7 +5209,8 @@ button.environment-menu-row:hover,
   cursor: not-allowed;
 }
 
-.speed-toggle[aria-pressed="true"] {
+.speed-toggle[aria-pressed="true"],
+.speed-toggle:has(.model-pill-midturn) {
   width: auto;
   padding: 0 7px;
   background: var(--accent-soft);

@@ -3373,12 +3373,13 @@ export function Composer() {
               className="speed-toggle"
               aria-label="Codex speed"
               aria-pressed={speedFastOn}
-              disabled={engineControlDisabled(turn.status, queueInFlight, ready)}
+              disabled={!ready}
               title={`${speedLabel}. Fast is quicker but consumes your usage limit faster. Changes apply on the next turn.`}
               onClick={() => sendToHost({ type: "set_engine_fast", fast: !(pendingEngineChange?.fast ?? engine.fast) })}
             >
               <Lightning />
               {speedFastOn && <span className="speed-toggle-mult">×1.5</span>}
+              {pendingEngineChange?.fast !== undefined && <span className="model-pill-midturn">next turn</span>}
             </button>
           )}
           {supportsImages && (

@@ -1336,6 +1336,10 @@ export class CodexEngine implements SessionEngine {
     return this.markPending();
   }
 
+  fastOverride(): boolean | undefined {
+    return this.settings?.speedOverride;
+  }
+
   selectFast(fast: boolean): CodexSettingsChange {
     if (!this.settings) return { ok: false, reason: "Codex speed control is unavailable." };
     if (fast && !this.settings.catalog.get(this.settings.model)?.supportsFast) return { ok: false, reason: `Codex Fast is not available for model "${this.settings.model}".` };

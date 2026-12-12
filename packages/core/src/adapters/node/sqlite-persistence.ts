@@ -1309,7 +1309,7 @@ export class SqlitePersistenceAdapter implements PersistencePort, CheckpointStor
   }
 
   /** Full replacements clear unsupported settings. Retired runtime writers are rejected. */
-  updateRuntimeSettings(sessionId: string, segmentId: string, selected: import("../../ports/runtime-segments.js").RuntimeSettings, applied: import("../../ports/runtime-segments.js").RuntimeSettings, preserveCoreSelection = false): void {
+  updateRuntimeSettings(sessionId: string, segmentId: string, selected: import("../../ports/runtime-segments.js").RuntimeSettings, applied: import("../../ports/runtime-segments.js").RuntimeSettings, preserveCoreSelection = false, codexFastOverride?: boolean | null): void {
     this.transaction(db => {
       const row = db.prepare("SELECT active_runtime_segment, connection_id, core_reasoning_effort_json FROM sessions WHERE id=?").get(sessionId);
       if (row?.active_runtime_segment !== segmentId) throw new Error("Stale runtime settings writer");
@@ -1334,9 +1334,26 @@ export class SqlitePersistenceAdapter implements PersistencePort, CheckpointStor
       const choice = coreReasoningEffortSchema.safeParse({ ...selected, effort: selected.effort ?? "off", connectionId: row.connection_id ?? segment.connection_id ?? saved?.connectionId });
       db.prepare(`UPDATE sessions SET model=?,mode=?,codex_fast=?,updated_at=?,
         core_reasoning_effort_json=COALESCE(?,core_reasoning_effort_json) WHERE id=?`).run(
-        selected.model, selected.mode, selected.fast === undefined ? null : selected.fast ? 1 : 0, Date.now(),
+        selected.model, selected.mode, segment.engine === "codex" && codexFastOverride !== undefined
+          ? (codexFastOverride === null ? null : codexFastOverride ? 1 : 0)
+          : selected.fast === undefined ? null : selected.fast ? 1 : 0, Date.now(),
         core && choice.success ? JSON.stringify(choice.data) : null, sessionId);
     },"immediate");
+  }
+
+  /** Persist only the deferred Codex speed; never publish other pending controls. */
+  updateRuntimeCodexFast(sessionId: string, segmentId: string, effective: boolean | undefined, override: boolean | null): void {
+    this.transaction(db => {
+      const row = db.prepare("SELECT active_runtime_segment FROM sessions WHERE id=?").get(sessionId);
+      if (row?.active_runtime_segment !== segmentId) throw new Error("Stale runtime settings writer");
+      const segment = db.prepare("SELECT engine, selected_json FROM runtime_segments WHERE session_id=? AND segment_id=?").get(sessionId, segmentId);
+      if (!segment || segment.engine !== "codex") throw new Error("Missing Codex runtime segment");
+      const selected = checkedRuntimeSettings(JSON.parse(segment.selected_json as string), "codex");
+      if (effective === undefined) delete selected.fast;
+      else selected.fast = effective;
+      db.prepare("UPDATE runtime_segments SET selected_json=? WHERE session_id=? AND segment_id=?").run(JSON.stringify(selected), sessionId, segmentId);
+      db.prepare("UPDATE sessions SET codex_fast=?,updated_at=? WHERE id=?").run(override === null ? null : override ? 1 : 0, Date.now(), sessionId);
+    }, "immediate");
   }
 
   /** Allocate a fresh native artifact without changing the logical segment or its handoff. */

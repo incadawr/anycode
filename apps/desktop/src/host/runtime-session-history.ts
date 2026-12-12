@@ -6,9 +6,13 @@ import { capImportPrompt } from "./engine-switch.js";
 export class RuntimeSessionHistory {
   constructor(readonly store: SqlitePersistenceAdapter, readonly sessionId: string) {}
   state(): RuntimeSessionSnapshot { return this.store.ensureRuntimeSession(this.sessionId); }
-  settings(selected: RuntimeSettings, applied: RuntimeSettings, preserveCoreSelection?: boolean): void {
+  settings(selected: RuntimeSettings, applied: RuntimeSettings, preserveCoreSelection?: boolean, codexFastOverride?: boolean | null): void {
     const state = this.state();
-    this.store.updateRuntimeSettings(this.sessionId,state.activeSegmentId,selected,applied,preserveCoreSelection);
+    this.store.updateRuntimeSettings(this.sessionId,state.activeSegmentId,selected,applied,preserveCoreSelection,codexFastOverride);
+  }
+  codexFast(effective: boolean | undefined, override: boolean | null): void {
+    const state = this.state();
+    this.store.updateRuntimeCodexFast(this.sessionId, state.activeSegmentId, effective, override);
   }
   snapshot(live: readonly HistoryItem[]): RuntimeSessionSnapshot {
     const state = this.state();

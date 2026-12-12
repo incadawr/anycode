@@ -162,6 +162,27 @@ describe("Composer — native effort handoff", () => {
     } finally { await act(async () => root.unmount()); }
   });
 
+  it("allows a pending speed change during a turn and clears its indicator when applied", async () => {
+    const store = nativeStore();
+    store.setState({ engine: { ...store.getState().engine!, fast: false }, turn: { status: "running", turnId: "turn-1", requestId: "r1" } });
+    const send = vi.spyOn(tabRegistry, "sendToTab").mockImplementation(() => {});
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(TabContext.Provider, { value: { tabId: "tab-1", store } }, createElement(Composer))));
+    try {
+      const speed = container.querySelector<HTMLButtonElement>('button[aria-label="Codex speed"]')!;
+      expect(speed.disabled).toBe(false);
+      await act(async () => speed.click());
+      expect(send).toHaveBeenCalledWith("tab-1", { type: "set_engine_fast", fast: true });
+      await act(async () => store.getState().applyHostMessage({ type: "engine_settings_changed", fast: true, state: "pending", appliesFrom: "next_turn" }));
+      expect(speed.textContent).toContain("next turn");
+      expect(speed.title).toContain("next turn");
+      await act(async () => store.getState().applyHostMessage({ type: "engine_settings_changed", fast: true, state: "applied", appliesFrom: "next_turn" }));
+      expect(speed.textContent).not.toContain("next turn");
+    } finally { await act(async () => root.unmount()); }
+  });
+
   it("hides Fast for a model without the tier", async () => {
     const store = nativeStore();
     const engine = store.getState().engine!;
