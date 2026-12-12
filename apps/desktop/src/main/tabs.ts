@@ -746,6 +746,10 @@ export function guardedHostForwarder(stream: NodeJS.WriteStream, usable: boolean
 }
 
 export interface TabHostManagerDeps {
+  /** Allow closing the last healthy root; defaults to false for desktop. */
+  closeLastRootAllowed?: boolean;
+  /** Persist close intent before sealing or stopping an agent-owned root. */
+  beforeRootClose?: (session: { sessionId: string; workspace: string }) => void;
   readSessionTitles?(id: string): import("../shared/tabs.js").TabTitleSnapshot;
   readSessionSelection?(id: string): Promise<{ connectionId?: string; model: string } | null>;
   clearUnmaterializedSessionUserTitle?(id: string): void;
@@ -796,6 +800,8 @@ export interface TabHostManagerDeps {
    * undefined => the var is not set.
    */
   mcpSecretsEnv?: (workspace: string) => string | undefined;
+  /** Prepare a private MCP hand-off for each root host fork. */
+  prepareHostSecrets?: (workspace: string) => Promise<string | undefined>;
   /**
    * the tab's EFFECTIVE "Full browser access" value at fork time.
    * ON stamps ANYCODE_BROWSER_FULL_ACCESS=1; OFF stamps nothing. main deletes any
@@ -1958,6 +1964,8 @@ export class TabHostManager {
       firstSpawn: boolean;
       initialSpawnAllowed?: () => boolean;
       identityRefreshed?: boolean;
+      secretsPrepared?: boolean;
+      preparedSecrets?: string;
       priorEffort?: ReasoningEffort;
       resumeForkModel?: "import" | "rebind";
       onDeferredInitialSpawn?: () => void;
@@ -2064,10 +2072,13 @@ export class TabHostManager {
     // under this pin (the custody defect). Surface it as a host-exit so the
     // renderer's replacement flow (F1) can recover; never respawn a refused fork.
     const baseEnv = this.env(tab.connectionId);
-    if (refresh || baseEnv === undefined) {
-      const pending = refresh ?? this.deps.waitForHostEnv?.(tab.connectionId);
+    const secretPreparation = tab.childOf === undefined && !opts.secretsPrepared
+      ? this.deps.prepareHostSecrets?.(tab.workspace) : undefined;
+    if (refresh || secretPreparation || baseEnv === undefined) {
+      const envPending = baseEnv === undefined && !refresh ? this.deps.waitForHostEnv?.(tab.connectionId) : undefined;
+      const pending = baseEnv === undefined && !envPending && !refresh ? undefined : Promise.all([refresh, secretPreparation, envPending]);
       if (pending) {
-        void pending.then(() => {
+        void pending.then(([, secrets]) => {
           if (this.spawnAttempts.get(tab) !== attempt || this.quitting || this.tabs.get(tab.tabId) !== tab || tab.state !== "running" || tab.proc !== null) {
             // Nothing else will ever run this fork, so an awaited new session
             // must not be left waiting on it (GitHub #6).
@@ -2075,7 +2086,9 @@ export class TabHostManager {
             opts.onDeferredFinished?.();
             return;
           }
-          const result = this.spawnTabHost(tab, {...opts,identityRefreshed:opts.identityRefreshed || refresh !== undefined});
+          const result = this.spawnTabHost(tab, {...opts,identityRefreshed:opts.identityRefreshed || refresh !== undefined,
+            secretsPrepared: opts.secretsPrepared || secretPreparation !== undefined,
+            preparedSecrets: secretPreparation !== undefined ? secrets : opts.preparedSecrets });
           if (result === false) {
             // A fork that cannot run at all leaves no tab to retry against (the
             // binding would answer `already_open`), resume included.
@@ -2213,7 +2226,7 @@ export class TabHostManager {
             ? { ANYCODE_MANAGED_CHILD_WORKTREE: tab.childWorktree ? "1" : "" } : {}),
           // The referenced MCP secret values for this workspace.
           // Consumed and deleted by the host right after its MCP config load.
-          ...mcpSecretsFork(this.deps.mcpSecretsEnv?.(tab.workspace)),
+          ...mcpSecretsFork(opts.secretsPrepared ? opts.preparedSecrets : this.deps.mcpSecretsEnv?.(tab.workspace)),
           ...(cleanup !== undefined ? { [WORKTREE_CLEANUP_ENV]: JSON.stringify(cleanup) } : {}),
           ...(resumeForkModel !== undefined || baseEnv.ANYCODE_CORE_RESUME_FORK_MODEL !== undefined
             ? { ANYCODE_CORE_RESUME_FORK_MODEL: resumeForkModel ?? "" } : {}),
@@ -4823,9 +4836,10 @@ export class TabHostManager {
     // still the application's only root and must not be closable, and
     // conversely a root's children must never inflate the denominator into
     // falsely allowing (or blocking) a close.
-    if (this.rootCount() <= 1 && tab.state !== "crash_looped") {
+    if (!this.deps.closeLastRootAllowed && this.rootCount() <= 1 && tab.state !== "crash_looped") {
       return { ok: false, reason: "last_tab" };
     }
+    this.deps.beforeRootClose?.({ sessionId: tab.sessionId, workspace: tab.workspace });
     // Seal FIRST, synchronously, before any await (cut §2.6.4/anti-facade
     // §5.8): a spawn request racing in after this line sees `state !==
     // "running"` and is rejected `closing` by `spawnChild`'s admission

@@ -7,6 +7,10 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Headless AnyCode server (`apps/server`): runs Core sessions without the desktop app, with a local token-protected API and recovery after restarts. See `docs/user/server.md`.
+
 ### Changed
 
 - Codex Fast can be switched during a turn; the new speed applies from the next turn.

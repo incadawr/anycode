@@ -64,6 +64,13 @@ export class McpSecretForkCache {
   /** Recomputes one workspace's hand-off from its configs and the vault. Never throws. */
   async prime(workspace: string): Promise<void> {
     this.workspaces.add(workspace);
+    const value = await this.prepare(workspace);
+    if (value === undefined) this.values.delete(workspace);
+    else this.values.set(workspace, value);
+  }
+
+  /** Prepare an independent hand-off without publishing it in the cache. */
+  async prepare(workspace: string): Promise<string | undefined> {
     try {
       const home = this.deps.home();
       const sources = [
@@ -75,21 +82,15 @@ export class McpSecretForkCache {
       for (const source of sources) {
         for (const name of collectSecretRefs(source)) referenced.add(name);
       }
-      if (referenced.size === 0) {
-        this.values.delete(workspace);
-        return;
-      }
+      if (referenced.size === 0) return undefined;
       const stored = new Set(await this.deps.vault.listMcpSecretNames());
       const wanted = [...referenced].filter((name) => stored.has(name)).sort();
       const resolved = wanted.length === 0 ? {} : await this.deps.vault.getMcpSecretValues(wanted);
-      if (Object.keys(resolved).length === 0) {
-        this.values.delete(workspace);
-        return;
-      }
-      this.values.set(workspace, JSON.stringify(resolved));
+      if (Object.keys(resolved).length === 0) return undefined;
+      return JSON.stringify(resolved);
     } catch {
-      this.values.delete(workspace);
       this.deps.logger?.("[mcp-secrets] could not prepare fork secrets for a workspace; its MCP secrets will be unset");
+      return undefined;
     }
   }
 
