@@ -7,9 +7,14 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.123] - 2026-12-12
+
 ### Fixed
 
 - The wide "Session usage" panel (level 3) keeps a turn's cost on one line when some steps have no price. The key–value rows now carry the amount alone, every qualifier ("some steps price unknown", "plus subscription") appears once on the muted line below them instead of twice, and a long value wraps inside its ~194px column rather than crossing the divider. The "Set prices in the connection settings" hint is the same size and colour as the other muted lines (#128).
+- Switching a tab to another connection no longer fails with "Session host could not start" when the global environment is up to date but the new connection's environment has not been prepared yet (#129).
+
+Thanks to @ecadawr for the context panel and connection switching reports (#128, #129).
 
 ## [0.0.122] - 2026-12-08
 
