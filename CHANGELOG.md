@@ -7,9 +7,11 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.124] - 2026-12-12
+
 ### Added
 
-- Headless AnyCode server (`apps/server`): runs Core sessions without the desktop app, with a local token-protected API and recovery after restarts. See `docs/user/server.md`.
+- Experimental headless AnyCode server (`apps/server`): runs Core sessions without the desktop app, with a local token-protected API and recovery after restarts. See `docs/user/server.md`.
 - A local performance journal records desktop event-loop lag, tab close and host startup timings, slow persistence and IPC calls, and periodic environment sizes and counts to help investigate slow sessions. Export a filtered diagnostics ZIP from Settings → About.
 
 ### Changed
@@ -20,6 +22,7 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - Choosing Codex on the start screen could create a Claude tab if the welcome screen closed late.
+- The "Allow agents to raise permission mode" item in the sidebar project menu now looks like the other menu items instead of a centred button.
 
 ## [0.0.123] - 2026-12-12
 
