@@ -68,7 +68,7 @@ const BASELINE: Record<string, number> = {
   "components/SessionHeader.tsx": 6,
   "components/SessionsApiPane.tsx": 1,
   "components/SettingsScreen.tsx": 22,
-  "components/Sidebar.tsx": 25,
+  "components/Sidebar.tsx": 26, // project ⋯ menu rows are plain menuitem buttons (escalation row included)
   // Task rename uses a native modal and the existing sidebar menu pattern.
   "components/TaskRenameDialog.tsx": 5,
   "components/SkillsPane.tsx": 9,
