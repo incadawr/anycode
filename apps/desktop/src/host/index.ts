@@ -1,3 +1,4 @@
+import { startPerformance } from "../main/perf-journal.js";
 import { applySessionChildToolBudget, sessionChildCeiling, sessionContextWindow } from "./session-child-budget.js";
 import { installCodexBuiltins } from "./engines/codex/builtin-skills.js";
 import { buildEngineBuiltinSkills } from "./engine-builtin-skills.js";
@@ -1525,7 +1526,7 @@ async function bootCodexSession(
   }
   const args = parseHostArgs(process.argv.slice(2));
   const dbPath = resolveCodexDbPath(process.env);
-  persistence = new SqlitePersistenceAdapter(dbPath);
+  persistence = hostPersistence(dbPath);
   // the persisted always-allow rules, seeded from the SAME
   // settings.json the core boot reads. A Codex session has no core permission
   // engine (`supportsCorePermissions` is false), so this one instance is both
@@ -2213,7 +2214,7 @@ async function bootClaudeSession(
   // duplicate: both native engines must open the one ANYCODE_DB_PATH database,
   // and two copies of this two-line rule could drift into two databases.
   const dbPath = resolveCodexDbPath(process.env);
-  persistence = new SqlitePersistenceAdapter(dbPath);
+  persistence = hostPersistence(dbPath);
   // same seed the codex boot above performs, for the same reason —
   // a Claude session's approvals never pass through core's permission engine,
   // so the broker is the only place a persisted rule can be honoured.
@@ -3228,7 +3229,7 @@ async function boot(): Promise<void> {
     const resumeForkModel = process.env.ANYCODE_CORE_RESUME_FORK_MODEL;
     const useForkModel = resumeForkModel === "import" || resumeForkModel === "rebind";
     const dbPath = envConfig.dbPath ?? join(hostProfileHome(), ".anycode", "anycode.sqlite");
-    persistence = new SqlitePersistenceAdapter(dbPath);
+    persistence = hostPersistence(dbPath);
     const goProviderId = envConfig.automaticModelRouting ? envConfig.providerId : undefined;
     const forkRoutingSettings = readConnectionModelSettingsSync(routingConnectionId, settingsPathOverride?.trim() || undefined);
     const initialGoBoot = goProviderId ? resolveGoBootModel(goProviderId, envConfig.model, forkRoutingSettings?.modelRoutes) : undefined;
@@ -5108,6 +5109,11 @@ async function boot(): Promise<void> {
   }
 }
 
+const hostPerfJournal = startPerformance(process.env.ANYCODE_PERF_DIR, "host");
+function hostPersistence(path: string) {
+  const adapter = new SqlitePersistenceAdapter(path);
+  return hostPerfJournal?.wrap(adapter) ?? adapter;
+}
 const ready = startHostWithActivity(boot, () => session, (message) => process.parentPort.postMessage(message));
 // Initial authority comes from the booted engine, including resume settings;
 // subsequent reports precede any peer request made under the changed mode.
@@ -5215,6 +5221,11 @@ async function handleShutdown(): Promise<void> {
 }
 
 process.parentPort.on("message", (event) => {
+  if (event.data?.type === "perf_stop") {
+    delete process.env.ANYCODE_PERF_DIR;
+    hostPerfJournal?.stop();
+    return;
+  }
   if (peerDrainTransport?.handle(event.data)) return;
   if (sessionPeersPort?.handle(event.data)) return;
   if (switchClient?.handle(event.data)) return;

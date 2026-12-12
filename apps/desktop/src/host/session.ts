@@ -452,6 +452,9 @@ export class Outbound {
   /** Un-buffered send, for handshake meta regenerated per connect (host_ready). */
   sendDirect(message: HostToUiMessage): void {
     this.write(message);
+    if (message.type === "host_ready") {
+      if (process.env.ANYCODE_PERF_DIR) try { process.parentPort?.postMessage({ type: "perf_host_ready" }); } catch { /* diagnostics are best effort */ }
+    }
   }
 
   /**

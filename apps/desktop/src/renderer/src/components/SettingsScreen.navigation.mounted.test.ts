@@ -318,3 +318,12 @@ it("shows the subagent turns hint only for a valid value and the error only for 
   expect(error()).toBe("Enter a positive whole number or leave blank.");
   expect(error()).not.toBe(hint());
 });
+
+it("exports performance diagnostics and displays the saved path", async () => {
+  const exportPerformance = vi.fn(async () => ({ path: "/downloads/diagnostics.zip" }));
+  vi.stubGlobal("anycode", { settings: {}, diagnostics: { exportPerformance } });
+  await mount({ initialPane: "about" });
+  await click("Export diagnostics");
+  expect(exportPerformance).toHaveBeenCalledOnce();
+  expect(container.textContent).toContain("Saved to /downloads/diagnostics.zip");
+});

@@ -270,6 +270,7 @@ export interface TelemetryRetentionTimers {
 }
 
 export interface TelemetryRetentionDeps {
+  isolatedDir?: string | undefined;
   home(): string;
   fs: ProfileFs;
   env: NodeJS.ProcessEnv;
@@ -302,7 +303,7 @@ export function startTelemetryRetention(deps: TelemetryRetentionDeps): Telemetry
     const policy = await readUserTelemetryRetention(deps.fs, deps.home());
     if (!policy.enabled) return;
     // 3. Sweep EXACTLY the directory Profile reads.
-    const resolved = await resolveProfileDir({ home: deps.home, fs: deps.fs, env: deps.env, reveal: () => {} });
+    const resolved = await resolveProfileDir({ isolatedDir: deps.isolatedDir, home: deps.home, fs: deps.fs, env: deps.env, reveal: () => {} });
     await sweepTelemetryDir({
       fs: deps.fs,
       dir: resolved.dir,

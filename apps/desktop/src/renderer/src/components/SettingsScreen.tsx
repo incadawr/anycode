@@ -1469,6 +1469,7 @@ export function SettingsScreen({
   onPaneRequestCancelled,
   registerLeaveGuard,
 }: SettingsScreenProps) {
+  const [perfExportStatus, setPerfExportStatus] = useState("");
   const snapshot = useStore(store, (s) => s.snapshot);
   const notice = useStore(store, (s) => s.notice);
   const updateStatus = useStore(store, (s) => s.updateStatus);
@@ -2383,6 +2384,15 @@ export function SettingsScreen({
 
           {activePane === "about" && (
             <>
+              <section className="settings-section">
+                <div className="settings-section-title">Diagnostics</div>
+                <p className="settings-field-hint">Export local performance data and filtered logs.</p>
+                <div className="settings-field-row"><Button size="sm" type="button" onClick={() => {
+                  setPerfExportStatus("Exporting…");
+                  void window.anycode.diagnostics.exportPerformance().then(result => setPerfExportStatus(result.path ? `Saved to ${result.path}` : result.error ?? ""), () => setPerfExportStatus("Could not export diagnostics"));
+                }}>Export diagnostics</Button></div>
+                {perfExportStatus && <p className="settings-field-hint" role="status">{perfExportStatus}</p>}
+              </section>
               <section className="settings-section">
                 <div className="settings-section-title">About</div>
                 <div className="settings-about-identity">

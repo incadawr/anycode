@@ -132,6 +132,7 @@ export interface ManagerLike {
 export type FacadeCaller = (method: string, args: readonly unknown[]) => Promise<unknown>;
 
 export interface HandlerDeps {
+  exportPerf?: () => Promise<string>;
   callFacade: FacadeCaller;
   getWindow: () => AutomationWindow | null;
   manager: ManagerLike;

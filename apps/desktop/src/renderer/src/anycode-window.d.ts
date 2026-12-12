@@ -535,6 +535,7 @@ declare global {
       // session. The request names the tree root only; preview returns the
       // already-anonymised text, save opens the native dialog.
       diagnostics: {
+        exportPerformance(): Promise<{ path?: string; canceled?: boolean; error?: string }>;
         preview(request: DiagnosticsExportRequest): Promise<DiagnosticsPreviewResult>;
         save(request: DiagnosticsExportRequest): Promise<DiagnosticsSaveResult>;
       };

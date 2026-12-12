@@ -1,3 +1,4 @@
+import { runWithPerfLabel } from "./perf-journal.js";
 /**
  * Sender/top-frame guard for every privileged `anycode:*` ipcMain
  * registration. Default deny: an IPC invoke is served only when the sender is
@@ -107,6 +108,11 @@ function isTrustedTopFrameIpcEvent(event: unknown, channel: string): boolean {
   return channels === undefined || channels === null || channels.has(channel);
 }
 
+const registeredPerfChannels = new Set<string>();
+export function registeredIpcPerfChannels(): ReadonlySet<string> { return registeredPerfChannels; }
+let ipcPerfRecord: ((record: Record<string, string | number>) => void) | undefined;
+export function setIpcPerfRecorder(recorder: typeof ipcPerfRecord): void { ipcPerfRecord = recorder; }
+
 function ipcGuardRefusal(channel: string): Error {
   return new Error(`IPC channel "${channel}" refused a call from an untrusted sender or a non-top frame`);
 }
@@ -121,6 +127,7 @@ export function guardedIpcHandle(
   handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown,
   options: { mainWindowOnly?: boolean } = {},
 ): void {
+  registeredPerfChannels.add(channel);
   ipcMain.handle(channel, (event, ...args) => {
     if (!isTrustedTopFrameIpcEvent(event, channel)) throw ipcGuardRefusal(channel);
     if (options.mainWindowOnly) {
@@ -128,7 +135,18 @@ export function guardedIpcHandle(
       try { main = mainWindowSource?.(); } catch { throw ipcGuardRefusal(channel); }
       if (event.sender !== main) throw ipcGuardRefusal(channel);
     }
-    return handler(event, ...args);
+    if (!ipcPerfRecord) return handler(event, ...args);
+    const started = performance.now();
+    const finish = () => {
+      const durationMs = performance.now() - started;
+      if (durationMs > 50) ipcPerfRecord?.({ t: "ipc", channel, durationMs: Math.round(durationMs) });
+    };
+    try {
+      const result = runWithPerfLabel(`ipc.${channel}`, () => handler(event, ...args));
+      if (result instanceof Promise) return result.finally(finish);
+      finish();
+      return result;
+    } catch (error) { finish(); throw error; }
   });
 }
 
@@ -149,5 +167,7 @@ export function guardedIpcOn(
 /** Clears the guard's module state so tests start from the default-deny baseline. */
 export function resetIpcGuardForTests(): void {
   mainWindowSource = null;
+  ipcPerfRecord = undefined;
+  registeredPerfChannels.clear();
   trustedWindows.clear();
 }

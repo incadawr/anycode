@@ -11,6 +11,8 @@ export async function buildHostEnvFor(
   const env = await buildHostEnv(options);
   applySubagentsHomeOverride(env, runtime.skillsHome);
   delete env.ANYCODE_SKILLS_IMPORT_HOME;
+  // Only the desktop tab manager can opt a host into the performance journal.
+  delete env.ANYCODE_PERF_DIR;
   applyCodexProfilesHomeOverride(env, runtime.codexProfilesHome);
   env.ANYCODE_DIAGNOSTICS_DIR = runtime.diagnosticsDir;
   env[ENV_APP_VERSION] = runtime.appVersion;

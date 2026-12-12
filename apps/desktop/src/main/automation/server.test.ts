@@ -4770,3 +4770,14 @@ describe("replay routes (§3.2/§5 S5, for scenario smoke)", () => {
     expect(calls).toHaveLength(0);
   });
 });
+
+it("exports performance diagnostics through the authenticated route", async () => {
+  const exportPerf = vi.fn(async () => "/downloads/perf.zip");
+  const h = await boot({ exportPerf });
+  const denied = await fetch(url(h, "/diagnostics/performance"), { method: "POST", body: "{}" });
+  expect(denied.status).toBe(401);
+  expect(exportPerf).not.toHaveBeenCalled();
+  const res = await fetch(url(h, "/diagnostics/performance"), { method: "POST", headers: auth(), body: "{}" });
+  expect(await res.json()).toEqual({ ok: true, path: "/downloads/perf.zip" });
+  expect(exportPerf).toHaveBeenCalledOnce();
+});

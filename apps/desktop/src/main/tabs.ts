@@ -1,3 +1,4 @@
+import { runWithPerfLabel } from "./perf-journal.js";
 import { validateActivitySnapshot } from "./activity-snapshot.js";
 import { sep } from "node:path";
 import { settleChildWorktree } from "./child-worktree-cleanup.js";
@@ -763,6 +764,8 @@ export interface TabHostManagerDeps {
    * legacy tests.
    */
   diagnosticsRing?: DiagnosticsRing;
+  perfDirectory?: () => string | undefined;
+  perfRecord?: (record: Record<string, string | number>) => void;
   /**
    * called once a tab (root or child) is registered, so main can
    * ensure its per-session Sessions API switch exists (a child inherits its
@@ -1135,6 +1138,7 @@ export interface ChildRunSummary {
 }
 
 export class TabHostManager {
+  private readonly perfSpawns = new WeakMap<TabHost, { child?: UtilityProcess; start: number; started?: number; delivered?: number; resume: number }>();
   private readonly tabs = new Map<string, TabHost>();
   private readonly pendingCoreRebinds = new WeakMap<TabHost, {
     priorEffort?: ReasoningEffort;
@@ -2193,6 +2197,10 @@ export class TabHostManager {
     const cleanup = tab.pendingWorktreeCleanup;
     delete tab.workspaceTrustPending;
     let child: UtilityProcess;
+    if (this.deps.perfRecord) {
+      this.finishStartup(tab, "replaced");
+      this.perfSpawns.set(tab, { start: performance.now(), resume: resume ? 1 : 0 });
+    }
     try {
       child = this.deps.fork(this.deps.hostEntry, args, {
         cwd: tab.workspace,
@@ -2233,10 +2241,12 @@ export class TabHostManager {
           // A main-approved "trust once" for this workspace, this app run only.
           ...this.workspaceTrustOnceEnv(tab.workspace),
           ...this.browserFullAccessEnv(tab.tabId),
+          ...(this.deps.perfDirectory ? { ANYCODE_PERF_DIR: this.deps.perfDirectory() ?? "" } : {}),
         },
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (error) {
+      this.finishStartup(tab, "fork_failed");
       tab.proc = null;
       this.deps.onFileActivityLifecycle?.(tab.tabId);
       tab.state = "crash_looped";
@@ -2247,6 +2257,8 @@ export class TabHostManager {
       this.notifyHostExited(tab.tabId);
       return false;
     }
+    const startup = this.perfSpawns.get(tab);
+    if (startup) startup.child = child;
     let startupStderr = "";
     const logStdout = this.deps.hostLogStream?.("stdout");
     const logStderr = this.deps.hostLogStream?.("stderr");
@@ -2274,7 +2286,10 @@ export class TabHostManager {
     delete tab.pendingWorktreeCleanup;
     this.stormForks += 1;
 
+
     child.on("spawn", () => {
+      const span = this.perfSpawns.get(tab);
+      if (span?.child === child) span.started = performance.now();
       this.logger.log(`[main] tab ${tab.tabId} host spawned (pid ${child.pid ?? "?"})`);
     });
     this.worktreeHosts.set(tab, child);
@@ -2290,6 +2305,17 @@ export class TabHostManager {
     });
   }
 
+  private finishStartup(tab: TabHost, outcome: "ready" | "exit" | "closed" | "replaced" | "fork_failed", child?: UtilityProcess) {
+    const span = this.perfSpawns.get(tab);
+    if (!span || (child && child !== span.child)) return;
+    this.perfSpawns.delete(tab);
+    const totalMs = Math.round(performance.now() - span.start);
+    this.deps.perfRecord?.({ t: "hostStartup", outcome, resume: span.resume, totalMs,
+      ...(span.started === undefined ? {} : { hostStartedMs: Math.round(span.started - span.start) }),
+      ...(span.delivered === undefined ? {} : { portDeliveredMs: Math.round(span.delivered - span.start) }),
+      ...(outcome === "ready" ? { hostReadyMs: totalMs } : {}) });
+  }
+
   /**
    * Answers a host's control-plane message on the parentPort channel. Only the
    * credential-request is handled (anything else is ignored); main resolves the
@@ -2302,6 +2328,10 @@ export class TabHostManager {
       return;
     }
     const data = message as { type?: unknown; requestId?: unknown };
+    if (data.type === "perf_host_ready" && tab.proc === child) {
+      this.finishStartup(tab, "ready", child);
+      return;
+    }
     // GitHub #18: record the wire SHAPE (type/kind only) for the diagnostics
     // export. Never the payload — noteWireMessage reads those two fields.
     noteWireMessage(this.deps.diagnosticsRing, "in", message);
@@ -2575,6 +2605,15 @@ export class TabHostManager {
       tab.proc.postMessage(event);
     } catch (error) {
       this.logger.warn(`[main] failed to relay child-run event to tab ${tab.tabId}`, error);
+    }
+  }
+
+  stopPerformance(): void {
+    if (!this.deps.perfRecord) return;
+    delete this.deps.perfRecord;
+    for (const tab of this.tabs.values()) {
+      this.perfSpawns.delete(tab);
+      try { tab.proc?.postMessage({ type: "perf_stop" }); } catch { /* already exiting */ }
     }
   }
 
@@ -4364,6 +4403,7 @@ export class TabHostManager {
    * respawns (with a fresh channel) unless a per-tab or global breaker tripped.
    */
   private handleExit(tab: TabHost, child: UtilityProcess, code: number, startupStderr: string): void {
+    this.finishStartup(tab, "exit", child);
     const deliberate = this.deliberateRestarts.delete(child);
     // fix-wave F2 / review T3: read the snapshot BEFORE deleting —
     // consumed once, regardless of root/child. A root never needed the F2
@@ -4692,6 +4732,8 @@ export class TabHostManager {
       },
       [channel.port2],
     );
+    const perfSpan = this.perfSpawns.get(tab);
+    if (perfSpan?.child === tab.proc && perfSpan.delivered === undefined) perfSpan.delivered = performance.now();
     this.logger.log(`[main] delivered fresh MessageChannel to tab ${tab.tabId}`);
     try {
       this.deps.onTabPortDelivered?.({ tabId: tab.tabId, sessionId: tab.sessionId, workspace: tab.workspace });
@@ -4739,6 +4781,7 @@ export class TabHostManager {
    * at the deadline cannot orphan Bash children.
    */
   shutdownTabHost(tab: TabHost): Promise<void> {
+    this.finishStartup(tab, "closed");
     const host = tab.proc;
     if (!tab.childWorktree || !host) return this.shutdownTabHostOnce(tab);
     const existing = this.hostShutdowns.get(host);
@@ -4824,6 +4867,7 @@ export class TabHostManager {
    * failed last tab can be closed. Drops the tab and its binding after shutdown.
    */
   async closeTab(tabId: string): Promise<CloseTabResult> {
+    const perfStart = performance.now();
     const tab = this.tabs.get(tabId);
     // CUT-S2 §2.6.4: a child session is not externally addressable —
     // closing one by id reads as "no such tab" to the public API, exactly
@@ -4845,26 +4889,50 @@ export class TabHostManager {
     // "running"` and is rejected `closing` by `spawnChild`'s admission
     // section. Anything admitted BEFORE this line is already registered in
     // `childrenByParentTab` and is swept by the drain below.
-    this.closingTabs.add(tabId);
-    tab.state = "closing";
-    this.pendingCoreRebinds.get(tab)?.finish(false);
-    // GitHub #6: a close while the first fork is still parked in the env wait
-    // must not leave that fork's awaiting caller hanging — report the same clean
-    // refusal a dead deferred fork gets.
-    this.settleDeferredInitialSpawn(tabId, { ok: false, reason: "not_ready" });
-    await this.drainChildren(tab);
-    await this.shutdownTabHost(tab);
-    if (tab.childWorktree) await this.settleManagedWorktree(tab.childWorktree, tab);
-    this.tabs.delete(tabId);
-    this.deferredRegistrationRollbacks.delete(tabId);
-    this.closingTabs.delete(tabId);
-    this.bindings.delete(tab.sessionId);
-    this.managedSessions.delete(tab.sessionId);
-    // Preview windows belong to the TAB, not the host proc — a respawn must
-    // never close them, but a real close (here) must always destroy them.
-    this.cleanupUserTitle(tab.sessionId);
-    this.deps.onTabClosed?.(tabId);
-    return { ok: true };
+    const stages: Record<string, number> = {};
+    let outcome = "error";
+    const stage = async (name: string, operation: () => Promise<unknown>) => {
+      const start = performance.now();
+      try { await runWithPerfLabel("closeTab." + name, operation); }
+      finally { stages[name + "Ms"] = Math.round(performance.now() - start); }
+    };
+    try {
+      this.finishStartup(tab, "closed");
+      this.closingTabs.add(tabId);
+      tab.state = "closing";
+      this.pendingCoreRebinds.get(tab)?.finish(false);
+      // GitHub #6: a close while the first fork is still parked in the env wait
+      // must not leave that fork's awaiting caller hanging — report the same clean
+      // refusal a dead deferred fork gets.
+      this.settleDeferredInitialSpawn(tabId, { ok: false, reason: "not_ready" });
+      if (this.deps.perfRecord) {
+        await stage("drainChildren", () => this.drainChildren(tab));
+        await stage("shutdownTabHost", () => this.shutdownTabHost(tab));
+        if (tab.childWorktree) await stage("settleManagedWorktree", () => this.settleManagedWorktree(tab.childWorktree!, tab));
+        else stages.settleManagedWorktreeMs = 0;
+      } else {
+        await this.drainChildren(tab);
+        await this.shutdownTabHost(tab);
+        if (tab.childWorktree) await this.settleManagedWorktree(tab.childWorktree, tab);
+      }
+      this.tabs.delete(tabId);
+      this.deferredRegistrationRollbacks.delete(tabId);
+      this.closingTabs.delete(tabId);
+      this.bindings.delete(tab.sessionId);
+      this.managedSessions.delete(tab.sessionId);
+      // Preview windows belong to the TAB, not the host proc — a respawn must
+      // never close them, but a real close (here) must always destroy them.
+      this.cleanupUserTitle(tab.sessionId);
+      if (this.deps.perfRecord) {
+        const start = performance.now();
+        try { runWithPerfLabel("closeTab.onTabClosed", () => this.deps.onTabClosed?.(tabId)); }
+        finally { stages.onTabClosedMs = Math.round(performance.now() - start); }
+      } else this.deps.onTabClosed?.(tabId);
+      outcome = "ok";
+      return { ok: true };
+    } finally {
+      this.deps.perfRecord?.({ t: "closeTab", outcome, ...stages, totalMs: Math.round(performance.now() - perfStart) });
+    }
   }
 
   /**
@@ -4929,6 +4997,7 @@ export class TabHostManager {
     if (child === null || tab.childOf !== undefined || tab.state !== "running" || this.quitting) {
       return { ok: false, reason: "not_running" };
     }
+    this.finishStartup(tab, "replaced", child);
     this.deliberateRestarts.add(child);
     // Graceful stop, `shutdownTabHost`'s exact sequence but WITHOUT marking
     // the tab `closing` (that would suppress the deliberate respawn):

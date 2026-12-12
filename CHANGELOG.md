@@ -10,6 +10,7 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 ### Added
 
 - Headless AnyCode server (`apps/server`): runs Core sessions without the desktop app, with a local token-protected API and recovery after restarts. See `docs/user/server.md`.
+- A local performance journal records desktop event-loop lag, tab close and host startup timings, slow persistence and IPC calls, and periodic environment sizes and counts to help investigate slow sessions. Export a filtered diagnostics ZIP from Settings → About.
 
 ### Changed
 

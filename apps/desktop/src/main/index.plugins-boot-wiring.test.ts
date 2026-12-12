@@ -82,7 +82,7 @@ vi.mock("electron", () => ({
     setApplicationMenu: vi.fn(),
     getApplicationMenu: vi.fn(() => null),
   },
-  dialog: { showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })), showOpenDialogSync: vi.fn(() => undefined) },
+  dialog: { showSaveDialog: vi.fn(), showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })), showOpenDialogSync: vi.fn(() => undefined) },
   nativeImage: { createFromPath: vi.fn(() => ({ isEmpty: () => true })) },
   safeStorage: {
     isEncryptionAvailable: () => true,
@@ -291,4 +291,52 @@ describe("main/index.ts — S1-B plugins boot wiring", () => {
     const snapshot = (await handler({})) as { index: { status: string }; settings: { autoUpdateOfficial: boolean } };
     expect(snapshot.settings.autoUpdateOfficial).toBe(false);
   });
+});
+
+it.each([false, true])("keeps telemetry retention running across Profile toggles (enabled at boot: %s)", async enabled => {
+  const { utimes } = await import("node:fs/promises");
+  const { PROFILE_TELEMETRY_SET_CHANNEL } = await import("../shared/profile-config.js");
+  const retention = await import("./telemetry-retention.js");
+  const start = vi.spyOn(retention, "startTelemetryRetention");
+  const profile = join(dir, "isolated");
+  const journals = join(profile, ".anycode", "telemetry");
+  vi.stubEnv("ANYCODE_PROFILE_HOME", profile);
+  vi.stubEnv("ANYCODE_TELEMETRY", undefined);
+  try {
+    await mkdir(journals, { recursive: true });
+    await writeFile(join(profile, ".anycode", "config.json"), JSON.stringify({
+      telemetry: { enabled, retention: { enabled: true, maxAgeDays: 30 } },
+    }));
+    await import("./index.js");
+    const toggle = await waitForHandler(PROFILE_TELEMETRY_SET_CHANNEL);
+    expect(start).toHaveBeenCalledOnce();
+    const handle = start.mock.results[0]!.value as import("./telemetry-retention.js").TelemetryRetentionHandle;
+    const stop = vi.spyOn(handle, "stop");
+    for (const setting of [false, true]) {
+      expect(await toggle({}, { enabled: setting })).toMatchObject({ ok: true });
+      expect(stop).not.toHaveBeenCalled();
+      const expired = join(journals, "expired.jsonl");
+      await writeFile(expired, "{}");
+      const old = new Date(Date.now() - 40 * 86400_000);
+      await utimes(expired, old, old);
+      await handle.runNow();
+      expect(await readdir(journals)).not.toContain("expired.jsonl");
+    }
+    expect(start).toHaveBeenCalledOnce();
+  } finally {
+    start.mock.results[0]?.value?.stop();
+    start.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});
+
+it("explains disabled collection before opening the export dialog", async () => {
+  vi.stubEnv("ANYCODE_TELEMETRY", "off");
+  try {
+    await import("./index.js");
+    const { dialog } = await import("electron");
+    const exportPerf = await waitForHandler("anycode:perf-export");
+    expect(await exportPerf({})).toEqual({ error: "Performance data collection is disabled." });
+    expect(dialog.showSaveDialog).not.toHaveBeenCalled();
+  } finally { vi.unstubAllEnvs(); }
 });

@@ -58,6 +58,7 @@ import {
   removeIpcGuardTrustedWindow,
   resetIpcGuardForTests,
   setIpcGuardMainWindow,
+  setIpcPerfRecorder,
 } from "./ipc-guard.js";
 import { registerWindowIpc } from "./window-ipc.js";
 import { registerPreviewPanelIpc } from "./preview/panel-ipc.js";
@@ -406,4 +407,18 @@ describe("ipc guard wrappers delegate to ipcMain", () => {
     expect(capturedOn.has("anycode:guard-test-on")).toBe(true);
     expect(invokeHandle("anycode:guard-test-handle", MAIN_EVENT)).toBe("served");
   });
+});
+
+it("records slow IPC channels without recording arguments", async () => {
+  const record = vi.fn();
+  setIpcGuardMainWindow(() => MAIN_SENDER);
+  setIpcPerfRecorder(record);
+  guardedIpcHandle("anycode:test-perf", async () => {
+    await new Promise(resolve => setTimeout(resolve, 65));
+    return "private result";
+  });
+  expect(await invokeHandle("anycode:test-perf", MAIN_EVENT, "private input")).toBe("private result");
+  expect(record).toHaveBeenCalledWith(expect.objectContaining({ t: "ipc", channel: "anycode:test-perf", durationMs: expect.any(Number) }));
+  expect(JSON.stringify(record.mock.calls)).not.toContain("private");
+  setIpcPerfRecorder(undefined);
 });

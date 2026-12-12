@@ -1,3 +1,7 @@
+import { telemetryProfile } from "./perf-profile.js";
+import { exportPerformanceDiagnostics } from "./perf-export.js";
+import { setIpcPerfRecorder, registeredIpcPerfChannels } from "./ipc-guard.js";
+import { startPerformance } from "./perf-journal.js";
 import { singleFlightPinnedEnv, waitForPinnedHostEnv } from "./pinned-host-env.js";
 import { createNativePeerRuntime } from "./runtime/native-peer-runtime.js";
 import { rebuildProviderState as rebuildRuntimeProviderState } from "./runtime/rebuild-provider-state.js";
@@ -200,7 +204,7 @@ import { registerMcpSecretsIpc } from "./mcp-secrets-ipc.js";
 // Settings → Language servers control plane (same deps-bag shape
 // as the MCP registration above; detection is existence-only, nothing spawns).
 import { NodeLspConfigFs, registerLspConfigIpc } from "./lsp-config-ipc.js";
-import { NodeProfileFs, registerProfileIpc, resolveProfileDir } from "./profile-ipc.js";
+import { userConfigPath, NodeProfileFs, registerProfileIpc, resolveProfileDir } from "./profile-ipc.js";
 import { registerDiagnosticsIpc, writeDiagnosticsFile } from "./diagnostics-ipc.js";
 import { buildDiagnosticsBundle, collectHostRingEntries } from "./diagnostics-export.js";
 import { createDiagnosticsRing } from "../shared/diagnostics-ring.js";
@@ -580,7 +584,14 @@ try {
   console.warn("[main] could not start local crash reporting", error);
 }
 
-const diagnosticLog = createDiagnosticLog(join(app.getPath("userData"), "logs"));
+const profile = telemetryProfile(homedir(), resolveProfileHome(process.env, app.isPackaged),
+  userDataRedirect.isolated ? app.getPath("userData") : null, selfCheckProfile, isolatedSmoke);
+const profileEnv = profile.telemetryDir ? { ...process.env, ANYCODE_TELEMETRY_DIR: profile.telemetryDir } : process.env;
+let perfJournal = startPerformance(profile.perfDir, "main",
+  () => readFileSync(userConfigPath(profile.home), "utf8"));
+if (perfJournal) setIpcPerfRecorder(perfJournal.write);
+const diagnosticLogDir = profile.logDir ?? join(app.getPath("userData"), "logs");
+const diagnosticLog = createDiagnosticLog(diagnosticLogDir);
 installConsoleLog(diagnosticLog);
 installProcessDiagnostics(app, (line) => diagnosticLog.write("main", line));
 console.info("AnyCode started");
@@ -1635,6 +1646,8 @@ async function buildHostEnvFor(current: AnycodeSettings): Promise<NodeJS.Process
   });
   // Keep the desktop's explicit profile handoff visible to its wiring check.
   applySubagentsHomeOverride(env, skillsHome);
+  if (profile.telemetryDir) env.ANYCODE_TELEMETRY_DIR = profile.telemetryDir;
+  if (selfCheckProfile !== undefined) env.ANYCODE_TELEMETRY = "off";
   return env;
 
 }
@@ -1984,7 +1997,8 @@ void app.whenReady().then(async () => {
   // already-migrated schema. WAL keeps main's long-lived reader from blocking
   // the host writers.
   const dbPath = resolveDbPath();
-  persistence = await openSessionPersistence(dbPath);
+  const adapter = await openSessionPersistence(dbPath);
+  persistence = perfJournal?.wrap(adapter) ?? adapter;
   console.log(`[main] persistence opened + migrated: ${dbPath}`);
 
   // age-based GC of spilled artifacts, once per app
@@ -2475,6 +2489,8 @@ void app.whenReady().then(async () => {
   const childWorktreeRunId = randomUUID();
   const childWorktrees = new ChildWorktreeResources({ userData: app.getPath("userData"), appRunId: childWorktreeRunId });
   const desktopManagerDeps: Omit<TabHostManagerDeps, "fork" | "hostEntry" | "createChannel" | "getWindow" | "closeLastRootAllowed"> = {
+    ...(perfJournal ? { perfRecord: perfJournal.write } : {}),
+    perfDirectory: () => perfJournal ? profile.perfDir : undefined,
     readSessionTitles: id => persistence!.readSessionTitles(id),
     clearUnmaterializedSessionUserTitle: id => persistence!.clearUnmaterializedSessionUserTitle(id),
     childWorktrees,
@@ -2973,6 +2989,28 @@ void app.whenReady().then(async () => {
       }
     },
   };
+  const getPerfSnapshot = async () => {
+    const size = async (path: string) => (await fsStat(path).catch(() => undefined))?.size ?? 0;
+    const [dbBytes, walBytes] = await Promise.all([size(dbPath), size(`${dbPath}-wal`)]);
+    const tabs = manager?.listTabs() ?? [];
+    return { t: "environment", dbBytes, walBytes, tabs: tabs.filter(tab => !tab.childOf).length,
+      children: tabs.filter(tab => !!tab.childOf).length, hosts: tabs.filter(tab => tab.pid !== null).length,
+      mainRss: process.memoryUsage.rss(), version: app.getVersion() };
+  };
+  const recordPerfSnapshot = async () => perfJournal?.write(await getPerfSnapshot());
+  const exportPerf = async (path: string) => {
+    if (!perfJournal || !profile.perfDir) throw new Error("Performance diagnostics disabled");
+    await perfJournal.flush();
+    return exportPerformanceDiagnostics({ perfDir: profile.perfDir, logDir: diagnosticLogDir, path, snapshot: await getPerfSnapshot(), channels: registeredIpcPerfChannels() });
+  };
+  guardedIpcHandle("anycode:perf-export", async () => {
+    if (!perfJournal) return { error: "Performance data collection is disabled." };
+    const options = { defaultPath: join(profile.exportRoot ?? app.getPath("downloads"), `anycode-performance-${Date.now()}.zip`), filters: [{ name: "ZIP archive", extensions: ["zip"] }] };
+    const result = win && !win.isDestroyed() ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
+    if (result.canceled || !result.filePath) return { canceled: true };
+    try { return { path: await exportPerf(result.filePath) }; } catch { return { error: "Could not export diagnostics" }; }
+  });
+  perfJournal?.schedule(() => { void recordPerfSnapshot(); }, 600_000);
   registerTabIpc(tabIpcDeps);
   registerChildWorktreeIpc({ userData: app.getPath("userData"), appRunId: childWorktreeRunId,
     resources: childWorktrees, getTab: id => manager?.getTab(id) });
@@ -3975,10 +4013,16 @@ void app.whenReady().then(async () => {
   // `main/profile-ipc.ts` itself stays Electron-free and unit-testable off a
   // plain deps bag.
   registerProfileIpc({
-    home: () => (selfCheckProfile ?? resolveProfileHome(process.env, app.isPackaged)) ?? homedir(),
+    onTelemetryDisabled: () => {
+      perfJournal?.stop();
+      perfJournal = undefined;
+      setIpcPerfRecorder(undefined);
+      manager?.stopPerformance();
+    },
+    home: () => profile.home,
     fs: new NodeProfileFs(),
     reveal: (path) => shell.showItemInFolder(path),
-    env: process.env,
+    isolatedDir: profile.telemetryDir, env: profileEnv,
   });
 
   // GitHub #18: Environment menu -> "Export diagnostics…" for the session the
@@ -3989,9 +4033,9 @@ void app.whenReady().then(async () => {
   // unit-tested through the production path.
   registerDiagnosticsIpc({
     build: async (sessionId) => {
-      const home = (selfCheckProfile ?? resolveProfileHome(process.env, app.isPackaged)) ?? homedir();
+      const home = profile.home;
       const fs = new NodeProfileFs();
-      const resolved = await resolveProfileDir({ home: () => home, fs, env: process.env, reveal: () => undefined });
+      const resolved = await resolveProfileDir({ home: () => home, fs, isolatedDir: profile.telemetryDir, env: profileEnv, reveal: () => undefined });
       const hostRings = manager !== null ? await collectHostRingEntries(manager) : [];
       return buildDiagnosticsBundle({
         fs,
@@ -4029,11 +4073,12 @@ void app.whenReady().then(async () => {
   // Profile reads (resolveProfileDir inside), skips self-check runs (an
   // isolated automation profile must not delete anything), protects sessions
   // open in a tab, and never touches anything modified in the last 24 h.
+  // Session journals have their own retention policy, independent of recording.
   if (selfCheckProfile === undefined) {
     telemetryRetention = startTelemetryRetention({
-      home: () => resolveProfileHome(process.env, app.isPackaged) ?? homedir(),
+      home: () => profile.home,
       fs: new NodeProfileFs(),
-      env: process.env,
+      isolatedDir: profile.telemetryDir, env: profileEnv,
       protectedSessionIds: () => (manager?.listTabs() ?? []).map((tab) => tab.sessionId),
     });
   }
@@ -4195,6 +4240,7 @@ void app.whenReady().then(async () => {
         // persistence adapter opened at boot — absent, `/child-runs` degrades
         // to `{ok:false, error:"persistence unavailable"}` rather than throwing.
         persistence: persistence ?? undefined,
+        exportPerf: () => exportPerf(join(profile.exportRoot ?? app.getPath("downloads"), `anycode-performance-${Date.now()}.zip`)),
       });
     } catch (error) {
       console.error("[main] automation server failed to start", error);

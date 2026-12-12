@@ -1799,6 +1799,25 @@ describe("TabHostManager — provider quota event binding", () => {
   });
 });
 
+it("records a host startup span through the host-ready signal", async () => {
+  const { fork, hosts } = liveForkRig();
+  const { window } = windowRig();
+  const perfRecord = vi.fn();
+  const manager = new TabHostManager({ fork, hostEntry: "/fake/host.js", createChannel: fakeChannel,
+    getWindow: () => window, env: () => ({}), logger: silentLogger, perfRecord });
+  const created = manager.createTab({ workspace: "/private", sessionId: "private-session", resume: false });
+  expect(created.ok).toBe(true);
+  if (!created.ok) return;
+  hosts[0]!.emit("spawn");
+  const tab = manager.getTab(created.tab.tabId)!;
+  manager.deliverTabPort(tab);
+  hosts[0]!.emit("message", { type: "perf_host_ready" });
+  await flush();
+  expect(perfRecord).toHaveBeenCalledWith(expect.objectContaining({ t: "hostStartup", resume: 0,
+    hostStartedMs: expect.any(Number), portDeliveredMs: expect.any(Number), hostReadyMs: expect.any(Number) }));
+  expect(JSON.stringify(perfRecord.mock.calls)).not.toContain("private");
+});
+
 describe("TabHostManager — close guards", () => {
   it("refuses to close the last remaining tab and unknown tabs", async () => {
     const { fork } = liveForkRig();
@@ -1817,6 +1836,24 @@ describe("TabHostManager — close guards", () => {
       reason: "last_tab",
     });
     expect(manager.count()).toBe(1);
+  });
+
+  it("records the stages of a successful close without session data", async () => {
+    const { fork } = liveForkRig();
+    const { window } = windowRig();
+    const perfRecord = vi.fn();
+    const manager = new TabHostManager({ fork, hostEntry: "/fake/host.js", createChannel: fakeChannel,
+      getWindow: () => window, env: () => ({}), logger: silentLogger, perfRecord });
+    const first = manager.createTab({ workspace: "/private-workspace", sessionId: "private-session", resume: false });
+    manager.createTab({ workspace: "/other", sessionId: "other", resume: false });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    await atHostExitDeadline(() => manager.closeTab(first.tab.tabId));
+    expect(perfRecord).toHaveBeenCalledTimes(2);
+    expect(perfRecord.mock.calls[0]![0]).toMatchObject({ t: "hostStartup", outcome: "closed" });
+    expect(perfRecord.mock.calls[1]![0]).toEqual(expect.objectContaining({ t: "closeTab", outcome: "ok", drainChildrenMs: expect.any(Number),
+      shutdownTabHostMs: expect.any(Number), settleManagedWorktreeMs: expect.any(Number), onTabClosedMs: expect.any(Number), totalMs: expect.any(Number) }));
+    expect(JSON.stringify(perfRecord.mock.calls)).not.toContain("private");
   });
 
   it("closes a non-last tab, unbinding its session", async () => {
@@ -10292,4 +10329,52 @@ describe("user title snapshots", () => {
     expect(hosts.length).toBeGreaterThan(1); expect(cleanup).not.toHaveBeenCalled();
     await manager.closeTab(result.tab.tabId); expect(cleanup).toHaveBeenCalledWith("s");
   });
+});
+
+it.each(["shutdown", "notification"])("preserves close timings on %s failure", async failure => {
+  const { fork } = liveForkRig();
+  const perfRecord = vi.fn();
+  const order: string[] = [];
+  let elapsed = 0;
+  const error = new Error("private");
+  const manager = new TabHostManager({ fork, hostEntry: "/fake/host.js", createChannel: fakeChannel,
+    getWindow: () => windowRig().window, env: () => ({}), logger: silentLogger, perfRecord,
+    onTabClosed: () => { order.push("notification"); elapsed += 37; throw error; } });
+  const first = manager.createTab({ workspace: "/a", sessionId: "a", resume: false });
+  manager.createTab({ workspace: "/b", sessionId: "b", resume: false });
+  if (!first.ok) throw error;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+  vi.spyOn(manager as unknown as { drainChildren(): Promise<void> }, "drainChildren").mockImplementation(async () => {
+    order.push("drain"); elapsed += 11;
+  });
+  vi.spyOn(manager, "shutdownTabHost").mockImplementation(async () => {
+    order.push("shutdown"); elapsed += 23;
+    if (failure === "shutdown") throw error;
+  });
+  try {
+    await expect(manager.closeTab(first.tab.tabId)).rejects.toBe(error);
+    expect(order).toEqual(failure === "shutdown" ? ["drain", "shutdown"] : ["drain", "shutdown", "notification"]);
+    expect(perfRecord.mock.calls.map(([r]) => r).filter(r => r.t === "closeTab")).toEqual([{
+      t: "closeTab", outcome: "error", drainChildrenMs: 11, shutdownTabHostMs: 23, totalMs: elapsed,
+      ...(failure === "shutdown" ? {} : { settleManagedWorktreeMs: 0, onTabClosedMs: 37 }),
+    }]);
+  } finally { clock.mockRestore(); }
+});
+
+it.each(["fork_failed", "exit", "replaced"])("finishes startup once on %s", async outcome => {
+  const { fork, hosts } = liveForkRig();
+  const perfRecord = vi.fn();
+  const manager = new TabHostManager({ fork: outcome === "fork_failed" ? () => { throw Error("private"); } : fork,
+    hostEntry: "/fake/host.js", createChannel: fakeChannel, getWindow: () => windowRig().window,
+    env: () => ({}), logger: silentLogger, perfRecord });
+  const created = manager.createTab({ workspace: "/a", sessionId: "a", resume: false });
+  if (outcome !== "fork_failed" && created.ok) {
+    const restart = outcome === "replaced" ? manager.restartTabHost(created.tab.tabId) : undefined;
+    hosts[0]!.emit("exit", 1);
+    hosts[0]!.emit("message", { type: "perf_host_ready" });
+    await restart;
+  }
+  expect(perfRecord).toHaveBeenCalledOnce();
+  expect(perfRecord.mock.calls[0]![0]).toMatchObject({ t: "hostStartup", outcome, totalMs: expect.any(Number) });
+  expect(JSON.stringify(perfRecord.mock.calls)).not.toContain("private");
 });

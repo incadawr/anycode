@@ -275,6 +275,8 @@ export class NodeProfileFs implements ProfileFs {
 }
 
 export interface ProfileIpcDeps {
+  onTelemetryDisabled?: () => void;
+  isolatedDir?: string | undefined;
   /** `os.homedir()` in production; overridable at the main/index.ts wiring site (dev/automation only, mirrors ANYCODE_SUBAGENTS_HOME). */
   home(): string;
   fs: ProfileFs;
@@ -372,7 +374,7 @@ export async function resolveProfileDir(deps: ProfileIpcDeps): Promise<ResolvedP
   if (loaded.telemetry !== null) {
     return { dir: loaded.telemetry.dir, telemetryEnabled: true, killSwitchActive };
   }
-  const override = await readUserTelemetryDirOverride(deps.fs, home);
+  const override = deps.isolatedDir ?? await readUserTelemetryDirOverride(deps.fs, home);
   return { dir: override ?? defaultTelemetryDir(home), telemetryEnabled: false, killSwitchActive };
 }
 
@@ -507,6 +509,7 @@ export async function handleProfileTelemetrySet(deps: ProfileIpcDeps, raw: unkno
     console.warn("[profile-ipc] setUserTelemetryEnabled failed", error);
     return { ok: false, reason: "io_error" };
   }
+  if (!parsed.data.enabled) deps.onTelemetryDisabled?.();
   return handleProfileStatsGet(deps);
 }
 

@@ -19,6 +19,7 @@ it("creates through MCP, fences old hosts and resumes only open roots", async ()
   const dbPath = join(dir, "sessions.sqlite"); const calls: string[][] = []; const forkEnvs: NodeJS.ProcessEnv[] = []; const approvalAtDelivery: boolean[] = [];
   let old = [{ pid: 123, sessionId: "old" }], now = 0, terminated = 0, exitNaturally = false;
   const oldEnv = { ...process.env };
+  process.env.ANYCODE_PERF_DIR = join(dir, "ambient-perf");
   process.env.ANYCODE_API_KEY = "test-key"; process.env.ANYCODE_MODEL = "test-model";
   const deps: SessionRuntimeDeps = {
     dataDir: dir, settingsPath: join(dir, "settings.json"), dbPath, hostEntry: "/fake.js",
@@ -67,6 +68,7 @@ it("creates through MCP, fences old hosts and resumes only open roots", async ()
     const id = calls[0]![1]!; expect(calls[0]).toContain("--session");
     expect(forkEnvs[0]).toMatchObject({ ANYCODE_DB_PATH: dbPath, ANYCODE_SETTINGS_PATH: deps.settingsPath });
     expect(forkEnvs[0]).toMatchObject({ ANYCODE_ENGINE: "core", ANYCODE_HOST_GENERATION: "1" });
+    expect(forkEnvs[0]!.ANYCODE_PERF_DIR).toBeUndefined();
     expect(forkEnvs[0]!.ANYCODE_WORKSPACE_TRUST_ONCE).toBeUndefined();
     expect(JSON.parse(await readFile(join(dir, "communication-approvals.json"), "utf8"))[id]).toBe(true);
     await client.close(); client = undefined; await runtime.shutdown();
@@ -95,6 +97,7 @@ it("uses desktop dependencies without server flags and shuts them down in order"
     postMessage(message: { type?: string }) { if (message.type === "shutdown") queueMicrotask(() => this.emit("exit", 0)); }
     kill() { this.emit("exit", 0); return true; }
   }
+  const perfRecord = vi.fn();
   const runtime = createSessionRuntime({
     dataDir: dir, settingsPath: join(dir, "settings.json"), dbPath: ":memory:", hostEntry: "/desktop-host.js",
     safeStorage: { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => "" },
@@ -102,7 +105,7 @@ it("uses desktop dependencies without server flags and shuts them down in order"
     hostLiveness: { listLiveHosts: async () => { events.push("fence"); return []; }, terminate: async () => { throw new Error("unexpected terminate"); } },
     fork: (entry, args, opts) => { calls.push({ entry, args, env: opts.env }); const host = new Host(); queueMicrotask(() => host.emit("spawn")); return host; },
     desktop: {
-      managerDeps: () => ({ env: () => ({ DESKTOP_ENV: "yes" }) }),
+      managerDeps: () => ({ env: () => ({ DESKTOP_ENV: "yes" }), perfRecord, perfDirectory: () => join(dir, "perf") }),
       communicationDeps: () => ({ logger: { error: () => {} }, env: () => undefined, isSessionExposed: () => false }),
       shutdownAdditional: async () => { events.push("additional"); },
       closePersistence: async () => { events.push("persistence"); },
@@ -115,12 +118,13 @@ it("uses desktop dependencies without server flags and shuts them down in order"
     const created = runtime.manager!.createTab({ workspace: dir, sessionId: "desktop-root", resume: false });
     expect(created.ok).toBe(true);
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ entry: "/desktop-host.js", env: { DESKTOP_ENV: "yes" } });
+    expect(calls[0]).toMatchObject({ entry: "/desktop-host.js", env: { DESKTOP_ENV: "yes", ANYCODE_PERF_DIR: join(dir, "perf") } });
     expect(calls[0]!.args).toContain("--session");
     expect(calls[0]!.args).not.toContain("--server-instance");
     if (!created.ok) throw new Error("tab creation failed");
     expect(await runtime.manager!.closeTab(created.tab.tabId)).toMatchObject({ ok: false });
     await runtime.shutdown();
+    expect(perfRecord).toHaveBeenCalledWith(expect.objectContaining({ t: "hostStartup", outcome: "closed" }));
     expect(events.slice(-2)).toEqual(["additional", "persistence"]);
   } finally { await runtime.shutdown().catch(() => {}); await rm(dir, { recursive: true, force: true }); }
 });

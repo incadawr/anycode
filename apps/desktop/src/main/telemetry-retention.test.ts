@@ -538,3 +538,20 @@ it("constants stay at the documented defaults", () => {
   expect(RETENTION_INITIAL_DELAY_MS).toBe(2 * 60 * 1000);
   expect(RETENTION_INTERVAL_MS).toBe(24 * 60 * 60 * 1000);
 });
+
+it("never sweeps the owner's files through an isolated config's directory override", async () => {
+  const { dir: owner } = await retentionHome();
+  const { home, dir } = await retentionHome();
+  const victim = await seedFile(owner, "expired.jsonl", NOW - 300 * DAY);
+  const local = await seedFile(dir, "expired.jsonl", NOW - 300 * DAY);
+  await writeFile(join(home, ".anycode", "config.json"), JSON.stringify({ telemetry: { dir: owner } }));
+  const handle = startTelemetryRetention({
+    home: () => home, fs, env: { ANYCODE_TELEMETRY_DIR: dir }, isolatedDir: dir,
+    protectedSessionIds: () => [], now: () => NOW, timers: fakeTimers().timers,
+  });
+  try {
+    await handle.runNow();
+    expect(await exists(victim)).toBe(true);
+    expect(await exists(local)).toBe(false);
+  } finally { handle.stop(); }
+});

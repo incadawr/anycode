@@ -793,6 +793,7 @@ contextBridge.exposeInMainWorld("anycode", {
   // The only thing the renderer names is the session whose TREE is exported;
   // main resolves the directory, builds, anonymises and writes it.
   diagnostics: {
+    exportPerformance: (): Promise<{ path?: string; canceled?: boolean; error?: string }> => ipcRenderer.invoke("anycode:perf-export"),
     preview: (request: DiagnosticsExportRequest): Promise<DiagnosticsPreviewResult> =>
       ipcRenderer.invoke(DIAGNOSTICS_PREVIEW_CHANNEL, request) as Promise<DiagnosticsPreviewResult>,
     save: (request: DiagnosticsExportRequest): Promise<DiagnosticsSaveResult> =>

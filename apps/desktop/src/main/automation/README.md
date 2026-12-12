@@ -81,6 +81,8 @@ curl -s "${AUTH[@]}" $B/health   # {"ok":true,"pid":…,"version":"…","tabs":1
 
 ## Routes
 
+`POST /diagnostics/performance` exports the filtered local performance diagnostics ZIP to Downloads and returns `{ok, path}`.
+
 All require `Authorization: Bearer <token>`. Non-loopback peers are dropped;
 missing/bad token → `401`.
 

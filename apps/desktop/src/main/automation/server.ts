@@ -242,6 +242,7 @@ export interface AutomationServerDeps {
    * when the renderer never settles.
    */
   facadeTimeoutMs?: number;
+  exportPerf?: () => Promise<string>;
   /** Forwarded to `HandlerDeps.activeConnectionId` (W10, `createTabNew`'s pin). */
   activeConnectionId?: () => string | undefined;
   /** Forwarded to `HandlerDeps.previewHost` (night-track wave-1 cut §2.8, 96-E preview probes/driver). */
@@ -807,6 +808,12 @@ async function route(
 ): Promise<unknown> {
   const method = req.method ?? "GET";
   const parts = pathname.split("/").filter((p) => p.length > 0);
+
+  if (method === "POST" && pathname === "/diagnostics/performance") {
+    parseBody(rawBody, emptyBody);
+    if (!deps.exportPerf) return { ok: false, error: "unavailable" };
+    return { ok: true, path: await deps.exportPerf() };
+  }
 
   // Read plane
   if (method === "GET" && pathname === "/health") {
@@ -2009,6 +2016,7 @@ export function startAutomationServer(deps: AutomationServerDeps): Promise<Autom
     previewHost: deps.previewHost,
     mdDocDeps: deps.mdDocDeps,
     persistence: deps.persistence,
+    exportPerf: deps.exportPerf,
   };
 
   const server = createServer((req, res) => {
