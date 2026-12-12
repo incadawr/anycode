@@ -1356,8 +1356,14 @@ function AppContent({ settingsOpen, setSettingsOpen }: { settingsOpen: boolean; 
     if (wasWelcomeVisible.current && !welcomeVisible && tabs.length === 0 &&
         (settingsSnapshot?.providerReady || hasExternalEngine === true)) {
       const state = useTabsStore.getState();
-      state.openDraft();
-      state.setDraftEngine(settingsSnapshot?.providerReady ? "core" : welcomeEngineRef.current);
+      // An existing draft may have been prepared while onboarding was visible.
+      // Do not replace its engine when asynchronous readiness dismisses welcome.
+      if (state.draft === null) {
+        state.openDraft();
+        state.setDraftEngine(settingsSnapshot?.providerReady ? "core" : welcomeEngineRef.current);
+      } else if (!state.draftActive) {
+        state.openDraft();
+      }
     }
     wasWelcomeVisible.current = welcomeVisible;
   }, [welcomeVisible, settingsSnapshot?.providerReady, hasExternalEngine, tabs.length]);

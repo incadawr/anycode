@@ -115,7 +115,7 @@ function skip(message) {
 // src/**/*.ts, same posture as codex-contract-extract.mjs. Raising the
 // ceiling in protocol.ts means raising it here in the same commit.)
 
-const SUPPORTED_CODEX_VERSION = "<0.173.0";
+const SUPPORTED_CODEX_VERSION = "<0.178.0";
 
 function parseCodexVersion(output) {
   const match = /^codex-cli (\d+)\.(\d+)\.(\d+)\s*$/.exec(output);
@@ -862,49 +862,100 @@ async function capturePreStopSnapshot(ctx, step) {
 
 /**
  * Holds the Stop until the slow turn is genuinely MID-turn: a non-blank
- * assistant_text after the last user_text. `turnStatus: "running"` flips the
+ * assistant_text after the last user_text. `turn.status: "running"` flips the
  * moment turn/start is accepted, before codex has even recorded the user
  * input — a Stop landing in that window (measured: aborted 63ms after
  * task_started on 0.164.0) leaves the interrupted turn with NO userMessage,
- * so step 9's fact-13 expectation (an interrupted turn persists its
- * userMessage) reds on a healthy engine. Streamed output proves the input
+ * so step 9's expectation (an interrupted turn persists its userMessage)
+ * reds on a healthy engine. Streamed output proves the input
  * was recorded first.
  */
-async function waitForStreamedReply(ctx, step) {
+async function waitForStreamedReply(ctx, step, expectedUsers) {
   const deadline = Date.now() + TURN_WAIT_TIMEOUT_MS;
   for (;;) {
     const state = await getTabState(ctx, step, ctx.codexTabId);
     const transcript = Array.isArray(state?.transcript) ? state.transcript : [];
-    let lastUser = -1;
-    transcript.forEach((b, i) => {
-      if (b?.kind === "user_text") lastUser = i;
-    });
-    if (lastUser >= 0 && transcript.slice(lastUser + 1).some((b) => b?.kind === "assistant_text" && !isBlankText(b))) {
-      return;
-    }
-    if (state?.turnStatus !== undefined && state.turnStatus !== "running") {
-      fail(step, `slow turn left "running" (now ${state.turnStatus}) before streaming any reply — nothing to Stop`);
-    }
+    if (slowTurnReady(state, expectedUsers)) return state;
     if (Date.now() >= deadline) {
-      fail(step, `slow turn streamed no assistant text within ${TURN_WAIT_TIMEOUT_MS}ms — nothing mid-turn to Stop`);
+      const userCount = transcript.filter((b) => b?.kind === "user_text").length;
+      fail(step, `slow turn not ready within ${TURN_WAIT_TIMEOUT_MS}ms — turn.status=${JSON.stringify(state?.turn?.status ?? null)}, user_text=${userCount}/${expectedUsers}, tail kinds=[${transcript.slice(-12).map((b) => b?.kind ?? "?").join(", ")}]`);
     }
     await sleep(250);
   }
 }
 
+function slowTurnReady(state, expectedUsers) {
+  const transcript = Array.isArray(state?.transcript) ? state.transcript : [];
+  const lastUser = transcript.findLastIndex((block) => block?.kind === "user_text");
+  if (transcript.filter((block) => block?.kind === "user_text").length < expectedUsers) return false;
+  if (state?.turn?.status === "idle") return lastTurnEndReason(transcript) !== undefined;
+  return state?.turn?.status === "running" && lastUser >= 0 &&
+    transcript.slice(lastUser + 1).some((block) => block?.kind === "assistant_text" && !isBlankText(block));
+}
+
 async function step7StopTurn(ctx) {
-  const preStopKindOrder = await capturePreStopSnapshot(ctx, 7);
+  await capturePreStopSnapshot(ctx, 7);
 
   const slowPrompt =
     "Count out loud from one to fifty. For EVERY single number, write a full separate paragraph of at least three sentences describing something interesting about that number before moving to the next one. Do not use any tools.";
-  await apiAction(ctx, 7, `/tabs/${ctx.codexTabId}/prompt`, { text: slowPrompt });
+  // Some models finish before the Stop request arrives. Retry only a proven
+  // completed turn, incorporating it into the exact resume baseline; all
+  // other terminal outcomes remain failures. Never count completion as Stop.
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const expectedUsers = ctx.preStopKindOrder.filter((kind) => kind === "user_text").length + 1;
+    await apiAction(ctx, 7, `/tabs/${ctx.codexTabId}/prompt`, { text: slowPrompt });
+    const observed = await waitForStreamedReply(ctx, 7, expectedUsers);
+    let stopSent = false;
+    if (observed?.turn?.status === "running") {
+      await apiAction(ctx, 7, `/tabs/${ctx.codexTabId}/stop`, {});
+      stopSent = true;
+      await waitUntilTab(ctx, 7, ctx.codexTabId, { turnStatus: "idle" }, TURN_WAIT_TIMEOUT_MS);
+    }
+    const stopped = await getTabState(ctx, 7, ctx.codexTabId);
+    const transcript = stopped?.transcript ?? [];
+    const result = classifyStopAttempt(transcript, attempt, stopSent);
+    if (result === "cancelled") {
+      ctx.stoppedAssistantTexts = lastTurnAssistantTexts(transcript);
+      assert(7, ctx.stoppedAssistantTexts.length > 0, "stopped turn has no assistant text to compare after resume");
+      pass(7, `Stop interrupted the turn on attempt ${attempt}; pre-Stop order: [${ctx.preStopKindOrder.join(", ")}]`);
+      return;
+    }
+    const reason = lastTurnEndReason(transcript);
+    assert(7, result === "retry", `Stop did not interrupt the turn (terminal reason: ${JSON.stringify(reason)}, attempt ${attempt}/3)`);
+    const updatedBaseline = extendRetryBaseline(ctx.preStopKindOrder, normalizedKindOrder(transcript));
+    assert(7, updatedBaseline !== null, "completed retry changed the prior transcript order or did not append exactly one user turn");
+    ctx.preStopKindOrder = updatedBaseline;
+    console.log(`[step 7] turn completed before Stop on attempt ${attempt}; retrying with updated resume baseline`);
+  }
+}
 
-  await waitUntilTab(ctx, 7, ctx.codexTabId, { turnStatus: "running" }, TURN_WAIT_TIMEOUT_MS);
-  await waitForStreamedReply(ctx, 7);
-  await apiAction(ctx, 7, `/tabs/${ctx.codexTabId}/stop`, {});
-  await waitUntilTab(ctx, 7, ctx.codexTabId, { turnStatus: "idle" }, TURN_WAIT_TIMEOUT_MS);
+function lastTurnEndReason(transcript) {
+  const lastUser = transcript.findLastIndex((block) => block?.kind === "user_text");
+  return lastUser < 0 ? undefined : transcript.slice(lastUser + 1).findLast((block) => block?.kind === "loop_end")?.reason;
+}
 
-  pass(7, `Stop mid-turn returned the session to idle without a tab restart (pre-Stop discriminating shape confirmed: [${preStopKindOrder.join(", ")}])`);
+function lastTurnWasCancelled(transcript) {
+  return lastTurnEndReason(transcript) === "cancelled";
+}
+
+function classifyStopAttempt(transcript, attempt, stopSent) {
+  if (stopSent && lastTurnWasCancelled(transcript)) return "cancelled";
+  return lastTurnEndReason(transcript) === "completed" && attempt < 3 ? "retry" : "fail";
+}
+
+function extendRetryBaseline(previous, current) {
+  if (!sameKindOrder(previous, current.slice(0, previous.length))) return null;
+  const added = current.slice(previous.length);
+  if (added[0] !== "user_text" || added.filter((kind) => kind === "user_text").length !== 1) return null;
+  return [...previous, ...added];
+}
+
+function lastTurnAssistantTexts(transcript) {
+  const lastUser = transcript.findLastIndex((block) => block?.kind === "user_text");
+  if (lastUser < 0) return [];
+  return transcript.slice(lastUser + 1)
+    .filter((block) => block?.kind === "assistant_text" && typeof block.text === "string" && block.text.trim().length > 0)
+    .map((block) => block.text.trim());
 }
 
 // ── step 8: quit, orphan-check #1, relaunch on the SAME profile ──
@@ -1073,6 +1124,23 @@ function sameKindOrder(a, b) {
   return a.length === b.length && a.every((k, i) => k === b[i]);
 }
 
+// 0.144.3's w1-p2-command-cancel fixture already shows an interrupted turn
+// retaining an agentMessage. 0.177.3 also exposed a trailing answer in the
+// smoke, though that particular turn completed before Stop. Keep the prior
+// transcript exact and allow only this one optional assistant block.
+function resumeKindOrderMatches(preStop, resumed) {
+  const expected = [...preStop, "user_text"];
+  return sameKindOrder(resumed, expected) || sameKindOrder(resumed, [...expected, "assistant_text"]);
+}
+
+function resumedAssistantMatches(transcript, stoppedTexts) {
+  const resumed = lastTurnAssistantTexts(transcript);
+  if (resumed.length === 0) return true;
+  if (resumed.length !== 1) return false;
+  const text = resumed[0];
+  return stoppedTexts.some((saved) => saved.length > 0 && (saved.startsWith(text) || text.startsWith(saved)));
+}
+
 /**
  * The W6/W8 discriminating shape (fact 16): an assistant reply, then a
  * command, then another assistant reply, ADJACENT in the normalized order.
@@ -1239,8 +1307,7 @@ function selfCheckTwoCommandFormGaps() {
 // The healthy shape both self-check groups below check against: the pre-Stop
 // order (ALLOW turn's 2 commands, then the DENY turn's 1) plus the trailing
 // "user_text" step 9 always expects (the interrupted step-7 turn's own
-// userMessage, fact 13) — exactly what step9ResumeAndCheckTranscript's
-// `expectedKindOrder` computes on a clean run.
+// userMessage) — one of the two allowed resume shapes.
 const HEALTHY_POST_RESUME_KIND_ORDER = [
   "user_text", "assistant_text", "tool_call", "assistant_text", "tool_call", "assistant_text",
   "user_text", "tool_call", "assistant_text", "user_text",
@@ -1338,6 +1405,66 @@ function selfCheckSameKindOrder() {
     }
   }
   console.log(`[codex-live-smoke] self-check OK: ${cases.length}/${cases.length} synthetic sameKindOrder cases matched expectations`);
+  const before = HEALTHY_POST_RESUME_KIND_ORDER.slice(0, -1);
+  const baseline = [...before, "user_text"];
+  const resumeCases = [
+    [baseline, true], [[...baseline, "assistant_text"], true],
+    [[...baseline, "assistant_text", "assistant_text"], false],
+    [[...baseline, "tool_call"], false], [SAME_KIND_ORDER_ROLLBACK, false],
+    [[...SAME_KIND_ORDER_ROLLBACK, "assistant_text"], false],
+  ];
+  for (const [order, expected] of resumeCases) {
+    if (resumeKindOrderMatches(before, order) !== expected) throw new Error(`resume order self-check failed: ${order}`);
+  }
+  console.log(`[codex-live-smoke] self-check OK: ${resumeCases.length}/${resumeCases.length} resume order cases matched expectations`);
+  const user = { kind: "user_text" };
+  const assistant = { kind: "assistant_text", text: "One is the first number." };
+  const cancelled = { kind: "loop_end", reason: "cancelled" };
+  const completed = { kind: "loop_end", reason: "completed" };
+  const liveTranscript = [user, assistant, completed, user, assistant];
+  const expectedUsers = normalizedKindOrder(liveTranscript).filter((kind) => kind === "user_text").length;
+  if (expectedUsers !== 2 || !slowTurnReady({ turn: { status: "running" }, transcript: liveTranscript }, expectedUsers) ||
+      slowTurnReady({ turn: { status: "running" }, transcript: liveTranscript }, expectedUsers + 1) ||
+      slowTurnReady({ turn: { status: "idle" }, transcript: liveTranscript }, expectedUsers) ||
+      !slowTurnReady({ turn: { status: "idle" }, transcript: [...liveTranscript, completed] }, expectedUsers)) {
+    throw new Error("slow turn snapshot readiness self-check failed");
+  }
+  console.log("[codex-live-smoke] self-check OK: nested turn.status and user counts gate running and completed turns");
+  if (!lastTurnWasCancelled([user, cancelled]) || lastTurnWasCancelled([user, cancelled, completed]) || lastTurnWasCancelled([]) || lastTurnWasCancelled([cancelled, user, assistant])) {
+    throw new Error("Stop terminal-reason self-check failed");
+  }
+  console.log("[codex-live-smoke] self-check OK: Stop requires the latest turn to be cancelled");
+  if (classifyStopAttempt([user, completed], 1, false) !== "retry" ||
+      classifyStopAttempt([user, completed], 2, true) !== "retry" ||
+      classifyStopAttempt([user, completed], 3, true) !== "fail" ||
+      classifyStopAttempt([user, { kind: "loop_end", reason: "error" }], 1, true) !== "fail" ||
+      classifyStopAttempt([cancelled, user, assistant], 1, true) !== "fail" ||
+      classifyStopAttempt([user, cancelled], 1, false) !== "fail" ||
+      classifyStopAttempt([user, cancelled], 3, true) !== "cancelled") {
+    throw new Error("Stop retry classification self-check failed");
+  }
+  const retriedBaseline = extendRetryBaseline(before, [...before, "user_text", "assistant_text"]);
+  const displaced = [...SAME_KIND_ORDER_ROLLBACK.slice(0, -1), "user_text", "assistant_text"];
+  if (retriedBaseline === null || extendRetryBaseline(before, displaced) !== null ||
+      extendRetryBaseline(before, [...before, "user_text", "user_text"]) !== null ||
+      !resumeKindOrderMatches(retriedBaseline, [...retriedBaseline, "user_text", "assistant_text"]) ||
+      resumeKindOrderMatches(retriedBaseline, [...before, "user_text", "assistant_text"])) {
+    throw new Error("Stop retry resume baseline self-check failed");
+  }
+  console.log("[codex-live-smoke] self-check OK: retries are bounded and completed attempts stay in the resume baseline");
+  const denyAnswer = { kind: "assistant_text", text: "The command was denied." };
+  const saved = [assistant.text];
+  const textCases = [
+    [[user], true], [[user, assistant], true],
+    [[user, { kind: "assistant_text", text: "One is the first" }], true],
+    [[user, { kind: "assistant_text", text: `${assistant.text} More text.` }], true],
+    [[denyAnswer, user, denyAnswer], false], [[user, assistant, assistant], false],
+    [[user, assistant], false, []],
+  ];
+  for (const [blocks, expected, savedOverride] of textCases) {
+    if (resumedAssistantMatches(blocks, savedOverride ?? saved) !== expected) throw new Error("resume assistant text self-check failed");
+  }
+  console.log(`[codex-live-smoke] self-check OK: ${textCases.length}/${textCases.length} resume text cases matched expectations`);
 }
 
 // ── step 9: resume the codex session, check the transcript ──
@@ -1376,7 +1503,7 @@ async function step9ResumeAndCheckTranscript(ctx) {
   // mid-command. (W16: the failure prose used to claim the transcript "ends
   // on a tool_call", which is false whenever a later turn appends more
   // history after that tool_call without ever adding an assistant_text of
-  // its own (fact 13) — the actual invariant this checks is narrower: no
+  // its own — the actual invariant this checks is narrower: no
   // assistant_text anywhere after the LAST tool_call.)
   assert(
     9,
@@ -1404,10 +1531,8 @@ async function step9ResumeAndCheckTranscript(ctx) {
     transcriptDoesNotOpenOnTool(transcript),
     `resumed transcript opens with a tool_call block instead of the original user/assistant history — kind order: [${kindOrder}]`,
   );
-  // W16 (facts 13+16): the post-resume normalized order must equal the
-  // pre-Stop normalized order (captured in step 7, before the Stop) PLUS a
-  // trailing "user_text" — fact 13: the interrupted step-7 turn persists
-  // ONLY its userMessage (zero agent-items). Any other delta — a shifted
+  // The post-resume normalized order must equal the pre-Stop order plus the
+  // interrupted turn's user_text and at most one assistant_text. Any other delta — a shifted
   // tool_call, a dropped assistant_text, a mismatched length anywhere but
   // the expected tail — is a live W6/W8 rollback. This is the ONE assertion
   // in this file that actually discriminates the shadow-log anchor rollback
@@ -1416,13 +1541,13 @@ async function step9ResumeAndCheckTranscript(ctx) {
   // requirement upstream is what makes it discriminating) — proven by
   // construction in selfCheckSameKindOrder above, not by prose.
   const postKindOrder = normalizedKindOrder(transcript);
-  const expectedKindOrder = [...(ctx.preStopKindOrder ?? []), "user_text"];
-  const kindOrdersMatch = sameKindOrder(postKindOrder, expectedKindOrder);
+  const kindOrdersMatch = resumeKindOrderMatches(ctx.preStopKindOrder ?? [], postKindOrder);
   assert(
     9,
     kindOrdersMatch,
-    `resumed normalized kind order != pre-Stop normalized kind order + trailing "user_text" (fact 13: an interrupted turn persists only userMessage) — pre-Stop: [${(ctx.preStopKindOrder ?? []).join(", ")}], post-resume: [${postKindOrder.join(", ")}]`,
+    `resumed normalized kind order != pre-Stop order + user_text and optional assistant_text — pre-Stop: [${(ctx.preStopKindOrder ?? []).join(", ")}], post-resume: [${postKindOrder.join(", ")}]`,
   );
+  assert(9, resumedAssistantMatches(transcript, ctx.stoppedAssistantTexts ?? []), "resumed assistant text does not match the stopped turn's captured text");
 
   const mountDeadline = Date.now() + 10_000;
   let mounted;

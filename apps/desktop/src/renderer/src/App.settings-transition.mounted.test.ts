@@ -7,6 +7,7 @@ import { cloneDefaults } from "../../settings/schema.js";
 import { useSettingsStore } from "./settings-store.js";
 import { useTabsStore } from "./tabs-store.js";
 import { ConnectionDrawerFields } from "./components/ConnectionDrawer.js";
+import { submitStartDraft } from "./start-session.js";
 
 vi.mock("@xterm/xterm", () => ({ Terminal: class {} }));
 vi.mock("./port.js", () => ({ startConnectionManager: () => () => {} }));
@@ -58,5 +59,44 @@ it.each(["before submit", "during submit"])("preserves the first connection draw
     await act(async () => finishCreate({ ok: true, createdConnectionId: "conn-1", snapshot }));
     expect(provider.disabled).toBe(true);
     expect(container.textContent).toContain("Save");
+  } finally { await act(async () => root.unmount()); container.remove(); }
+});
+
+it.each(["none", "active", "hidden"] as const)("preserves a Codex draft across welcome readiness (draft: %s)", async (draftState) => {
+  let changed = () => {};
+  let engines = ["core"];
+  Object.defineProperty(window, "anycode", { configurable: true, value: { platform: "darwin", listAvailableEngines: async () => ({ engineIds: engines }), onEnginesChanged: (fn: () => void) => { changed = fn; return () => {}; } } });
+  const snapshot = { settings: cloneDefaults(), providerReady: false, readOnly: false, catalog: [], secrets: [], envOverrides: [] };
+  useSettingsStore.setState({ snapshot: snapshot as never, load: vi.fn() });
+  useTabsStore.setState({ tabs: [], activeTabId: null, draft: null, draftActive: false });
+  const { App } = await import("./App.js");
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(createElement(App)));
+    expect(container.textContent).toContain("Open settings");
+    if (draftState !== "none") {
+      await act(async () => {
+        useTabsStore.getState().openDraft("/ws");
+        useTabsStore.getState().setDraftEngine("codex");
+        useTabsStore.getState().setDraftPrompt("hello");
+        useTabsStore.getState().setCodexModels([{ id: "model" }]);
+        if (draftState === "hidden") useTabsStore.setState({ draftActive: false });
+      });
+    }
+    await act(async () => { engines = ["claude", "codex"]; changed(); });
+    expect(container.textContent).toContain("Shell");
+    expect(container.textContent).toContain("Start");
+    expect(useTabsStore.getState().draftActive).toBe(true);
+    if (draftState === "none") {
+      expect(useTabsStore.getState().draft?.engine).toBe("claude");
+    } else {
+      expect(useTabsStore.getState().draft).toMatchObject({ engine: "codex", workspace: "/ws", prompt: "hello" });
+      const createTab = vi.fn(async () => ({ ok: true as const, tabId: "t1", workspace: "/ws" }));
+      await act(async () => {
+        expect(await submitStartDraft({ createTab, tabsStore: useTabsStore, registry: { queueInitialPrompt: vi.fn() } })).toEqual({ ok: true, tabId: "t1" });
+      });
+      expect(createTab).toHaveBeenCalledWith(expect.objectContaining({ engine: "codex", workspace: "/ws" }));
+    }
   } finally { await act(async () => root.unmount()); container.remove(); }
 });

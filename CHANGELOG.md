@@ -10,6 +10,11 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Codex Fast can be switched during a turn; the new speed applies from the next turn.
+- Codex CLI versions up to 0.177.x are supported; the recommended version is 0.177.3.
+
+### Fixed
+
+- Choosing Codex on the start screen could create a Claude tab if the welcome screen closed late.
 
 ## [0.0.123] - 2026-12-12
 

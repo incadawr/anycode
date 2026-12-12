@@ -35,10 +35,10 @@ protocol AnyCode's Codex adapter is built against.
 
 ## Supported version ceiling
 
-`<0.173.0` (mirrors `SUPPORTED_CODEX_VERSION` in
+`<0.178.0` (mirrors `SUPPORTED_CODEX_VERSION` in
 `host/engines/codex/protocol.ts`). (owner decision, 2026-08-29)
 dropped the floor this used to pair with: support is a single ceiling, not a
-closed range, so any codex-cli build below 0.173.0 is accepted by version
+closed range, so any codex-cli build below 0.178.0 is accepted by version
 number alone, however old. A build genuinely too old to speak the CONSUMED
 wire shapes fails on its own later, at whichever call first needs a shape it
 lacks, instead of being preemptively refused here. The Codex CLI's TypeScript
@@ -370,3 +370,50 @@ On macOS arm64, the real CLI passed the layer-2 contract check against the
 pinned contract. Consumed methods and approval decisions stayed compatible.
 The live desktop smoke passed all ten steps, including Allow/Deny, Stop,
 restart/resume and orphan checks.
+
+## 0.173.0 verification (2026-12-12)
+
+The real macOS arm64 binary passes layer 2, 39/39. Consumed methods and
+approval decision enums match the pin; no removals beyond the existing reviewed
+exceptions were detected. A 0.172.0 binary was unavailable for an adjacent
+schema comparison, so this check establishes compatibility against the pin.
+
+## 0.174.0 verification (2026-12-12)
+
+The real binary passes layer 2, 39/39. Compared with 0.173.0, methods and
+decision enums are identical; optional `AgentMessageModeration.promptWellbeingResults`
+and `imageGeneration.imageMetadata` and the `PromptWellbeingResult` definition
+were added. The adapter does not read these fields. No fields or variants were
+removed.
+
+## 0.175.0 verification (2026-12-12)
+
+The real binary passes layer 2, 39/39. Compared with 0.174.0, methods and
+decision enums are identical; `SpendControlLimitSnapshot.unit` and its
+`SpendControlUnit` definition were added, and the `ApprovalsReviewer`
+description changed. No fields or variants were removed.
+
+## 0.176.1 verification (2026-12-12)
+
+The real binary passes layer 2, 39/39. Compared with 0.175.0, methods and
+decision enums are identical; optional `Turn.clientTurnId` and `PlanType`
+values `hc_consumption`, `law`, and `finserv` were added, and image input
+descriptions changed. Plan type is read as a free string. No fields or
+variants were removed.
+
+## 0.177.3 verification (2026-12-12)
+
+The real binary passes layer 2, 39/39. Its extracted contract is identical to
+0.176.1 apart from the generated version. No fields or variants were removed;
+methods and decision enums remain identical. Live GUI smoke 10/10
+(Allow/Deny, Stop, restart/resume, zero orphans), 2026-12-12.
+
+In the 0.177.3 GUI smoke rerun, resume contained an additional assistant
+message after the Stop prompt. The native rollout shows that turn completed
+before Stop, so this is not evidence that 0.177.3 persisted interrupted
+streaming text. The 0.144.3 `w1-p2-command-cancel` capture already shows an
+interrupted turn retaining an `agentMessage`; the schemas allow this but do
+not promise when an interrupted message is persisted. The smoke therefore
+accepts at most one assistant message after the Stop prompt and checks that
+the live terminal reason is `cancelled`, so a completed turn cannot pass as
+an interruption. The subsequent live GUI smoke passed 10/10 on 2026-12-12.
