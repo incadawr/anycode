@@ -24,7 +24,7 @@ import { handleCreateTabResult, resolveConnectionMissingAction } from "./Session
 import { pendingResumeRowSets, resumeWithMarker, usePendingResumes } from "../pending-resumes.js";
 import { ConfirmDialog } from "./ConfirmDialog.js";
 import { highlight } from "./highlight.js";
-import { Button, CountPill } from "../ui/index.js";
+import { CountPill } from "../ui/index.js";
 import { ArrowUp, Chevron, Collapse, CommandPrompt, Cube, Dot, Ellipsis, Folder, Gear, Plus, Robot, Search, Spinner, Trash, X } from "./icons.js";
 import { AGENT_PROJECT_ESCALATION_LABEL, AGENT_PROJECT_SWITCH_LABEL } from "./project-agent-switch.js";
 import { AccountBudgetCard } from "./AccountBudgetCard.js";
@@ -1688,7 +1688,7 @@ export function Sidebar({
               </button>
             );
           })()}
-          <Button variant="ghost" type="button" role="menuitemcheckbox" aria-checked={agentEscalation}
+          <button type="button" role="menuitemcheckbox" aria-checked={agentEscalation}
             ref={(el) => { menuItemRefs.current[4] = el; }} tabIndex={menuFocusIndex === 4 ? 0 : -1}
             className="sidebar-project-menu-item" disabled={agentAllowed !== true}
             onClick={() => {
@@ -1699,7 +1699,7 @@ export function Sidebar({
                 else { setNotice("Couldn't change the agent permission setting for this project."); setNoticeAction(null); }
               }, () => { setNotice("Couldn't change the agent permission setting for this project."); setNoticeAction(null); });
             }}
-          >{agentEscalation ? "✓ " : ""}{AGENT_PROJECT_ESCALATION_LABEL}</Button>
+          >{agentEscalation ? "✓ " : ""}{AGENT_PROJECT_ESCALATION_LABEL}</button>
         </div>
       )}
 

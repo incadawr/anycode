@@ -230,6 +230,8 @@ it("enables the project escalation switch only after opening tasks is allowed an
     const item = (label: string) => Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menuitemcheckbox"]')).find(button => button.textContent?.includes(label))!;
     const escalation = item("Allow agents to raise permission mode");
     expect(escalation.disabled).toBe(true);
+    // Same plain menu-row styling as its sibling, not the shared Button (centered, padded, filled).
+    expect(escalation.className).toBe(item("Allow agents to open tasks here").className);
     await act(async () => item("Allow agents to open tasks here").click());
     expect(setOpen).toHaveBeenCalledWith("/w", true);
     expect(escalation.disabled).toBe(false);
