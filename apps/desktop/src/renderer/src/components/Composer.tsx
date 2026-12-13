@@ -2220,6 +2220,7 @@ export function Composer() {
   // the engine's live steering verdict — true means
   // a send while running becomes a mid-turn steer instead of a queued prompt.
   const steerSupported = useTabStore((s) => s.steering?.supported === true);
+  const restoredDraftDeliveryId = useTabStore((s) => s.restoredComposerDraft?.deliveryRequestId);
   const isNewSession = useTabStore((state) => state.transcript.length === 0);
   const sessionWorkspace = useTabStore((state) => state.workspace);
   // §3.7 (part B): tab-scoped orchestrate flag (part A keeps it
@@ -3448,20 +3449,28 @@ export function Composer() {
             )}
           {running ? (
             <>
-              {hasSendableDraft(text, attachedImages.length) && (
-                <button
-                  type="button"
-                  className="composer-send"
-                  aria-label="Queue message"
-                  title={attachmentsBlockedByModel ? MODEL_IMAGE_SEND_BLOCKED_TEXT : "Queue message"}
-                  disabled={loadingImages || (attachmentsBlockedByModel && !isBareCommand)}
-                  onClick={handleSend}
-                >
-                  <ArrowUp />
-                </button>
-              )}
+              {hasSendableDraft(text, attachedImages.length) && (() => {
+                // Same route test as handleSend: with live steering a text-only
+                // draft goes into the running turn, so the Enter button must
+                // say "Steer", not "Queue".
+                const enterSteers = steerSupported && attachedImages.length === 0 && !(restoredDraftDeliveryId ?? restoredDeliveryId);
+                const label = enterSteers ? "Steer" : "Queue";
+                const hint = enterSteers ? "Steer: add to the running turn now (Enter)" : "Queue: send after this turn finishes (Enter)";
+                return (
+                  <button
+                    type="button"
+                    className={`composer-send composer-send-labeled${enterSteers ? " composer-send-steer" : ""}`}
+                    aria-label={enterSteers ? "Steer message" : "Queue message"}
+                    title={attachmentsBlockedByModel ? MODEL_IMAGE_SEND_BLOCKED_TEXT : hint}
+                    disabled={loadingImages || (attachmentsBlockedByModel && !isBareCommand)}
+                    onClick={handleSend}
+                  >
+                    {label}<span className="composer-send-key" aria-hidden="true">↵</span>
+                  </button>
+                );
+              })()}
               {engine?.id === "codex" && !loadingImages && !restoredOrchestrate && !restoredPicks && text.trim() && attachedImages.length === 0 && (
-                <button type="button" className="composer-send" aria-label="Steer active Codex turn" title="Steer active turn; acknowledgement does not prove model application" onClick={() => {
+                <button type="button" className="composer-send composer-send-labeled composer-send-steer" aria-label="Steer active Codex turn" title="Steer: add to the running turn now" onClick={() => {
                   if (imagesStillLoading()) return;
                   // GitHub #14: the explicit Codex steer must not leak a known
                   // bare command to the model either — classify first.
@@ -3474,7 +3483,7 @@ export function Composer() {
                   if (restoredOwned.current) { restoredOwned.current = false; setRestoredPicks(undefined); setRestoredDeliveryId(undefined); tabStore.setState((state) => ({ restoredComposerDraft: null, completedComposerImages: [], composerImageGeneration: state.composerImageGeneration + 1 })); }
                   setText("");
                   setPasteBlocks([]);
-                }}><ArrowUp /></button>
+                }}>Steer</button>
               )}
               <button
                 type="button"

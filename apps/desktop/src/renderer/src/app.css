@@ -6211,6 +6211,36 @@ button.environment-menu-row:hover,
   transform: scale(0.96);
 }
 
+/* Running-turn actions (Queue / Steer): two identical ↑ circles were
+   indistinguishable, so these are labelled pills. Steer carries the accent
+   (it changes the running turn); ↵ marks the Enter route. */
+.composer-send-labeled {
+  width: auto;
+  min-width: 28px;
+  padding: 0 10px;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.composer-send-steer {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.composer-send-steer:hover:not(:disabled) {
+  border-color: var(--accent-hover);
+  color: var(--accent-hover);
+}
+
+.composer-send-key {
+  opacity: 0.6;
+  font-size: 11px;
+}
+
 /* R7 running state (slice-R7-cut §4.3): the composer must not read as dimmed
    while a turn runs — the textarea stays disabled (wire truth: send/set_mode
    are invalid mid-turn) but keeps full-opacity content; absence of caret +

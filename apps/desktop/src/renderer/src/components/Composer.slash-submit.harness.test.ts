@@ -542,6 +542,27 @@ describe("Composer slash-submit wiring (GitHub #14)", () => {
     expect(harness.state["composer"]?.[0]).toBe("/orchestrate task");
   });
 
+  it("running Codex turn shows distinct labelled Queue (Enter) and Steer buttons", () => {
+    seed("hello", 5, makeStoreState({ engine: CODEX_ENGINE, turn: { status: "running", turnId: "t1", requestId: "r1" } }));
+    const tree = mountComposer();
+    const queue = findByAria(tree, "Queue message")!;
+    const steer = findByAria(tree, "Steer active Codex turn")!;
+    expect(queue.props.className).not.toContain("composer-send-steer");
+    expect(queue.props.title).toBe("Queue: send after this turn finishes (Enter)");
+    expect(steer.props.className).toContain("composer-send-steer");
+    expect(steer.props.title).toBe("Steer: add to the running turn now");
+    expect(steer.props.title).not.toContain("acknowledgement");
+  });
+
+  it("with live steering the Enter button is labelled Steer, not Queue", () => {
+    seed("hello", 5, makeStoreState({ steering: { supported: true, ready: true }, turn: { status: "running", turnId: "t1", requestId: "r1" } }));
+    const tree = mountComposer();
+    expect(findByAria(tree, "Queue message")).toBeUndefined();
+    const enter = findByAria(tree, "Steer message")!;
+    expect(enter.props.className).toContain("composer-send-steer");
+    expect(enter.props.title).toBe("Steer: add to the running turn now (Enter)");
+  });
+
   it("rejects a stale Codex steer click if an attachment starts loading", () => {
     seed("keep this", 9, makeStoreState({engine:CODEX_ENGINE,turn:{status:"running",turnId:"t1",requestId:"r1"}}));
     const tree = mountComposer();
