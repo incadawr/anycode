@@ -202,8 +202,11 @@ const PRESS_ENTER_JS = `(() => {
 })()`;
 
 function clickSendJs(label) {
+  // `label` may be a list: the busy Enter button is "Queue message" or, with
+  // live core steering, "Steer message" — both run the same handleSend.
+  const labels = Array.isArray(label) ? label : [label];
   return `(() => {
-    const button = [...document.querySelectorAll('.composer-send')].find((b) => b.getAttribute('aria-label') === ${JSON.stringify(label)});
+    const button = [...document.querySelectorAll('.composer-send')].find((b) => ${JSON.stringify(labels)}.includes(b.getAttribute('aria-label')));
     if (button === undefined) return { ok: false, reason: 'no_button', label: ${JSON.stringify(label)} };
     if (button.disabled) return { ok: false, reason: 'disabled', label: ${JSON.stringify(label)} };
     button.click();
@@ -560,9 +563,10 @@ async function step5(ctx) {
   assertStep(5, state.userMessages.length === userCountWhileBusy, "the refused command became a user message");
   assertStep(5, state.assistantCount === assistantWhileBusy, "the model replied to the refused command");
 
-  // (b) the busy-mode Send button ("Queue message") — same handleSend closure.
+  // (b) the busy-mode Enter button ("Queue message", or "Steer message" when
+  // core advertises live steering) — same handleSend closure.
   await evaluate(typeDraftJs("/compact"));
-  const queued = await evaluate(clickSendJs("Queue message"));
+  const queued = await evaluate(clickSendJs(["Queue message", "Steer message"]));
   assertStep(5, queued.ok === true, `the queue button was not clickable: ${JSON.stringify(queued)}`);
   state = await readState();
   assertStep(5, state.notices.includes(BUSY_COMPACT_TEXT), `expected the busy refusal after the queue button, got ${JSON.stringify(state.notices)}`);

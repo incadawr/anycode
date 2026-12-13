@@ -111,8 +111,9 @@ export function shouldEnqueue(
   return turnStatus !== "idle" || queueInFlight !== null;
 }
 
-export function composerHintText(running: boolean): string {
-  return running ? "Enter queue · Esc stop" : "Enter send · Shift+Enter newline";
+export function composerHintText(running: boolean, enterSteers = false): string {
+  if (!running) return "Enter send · Shift+Enter newline";
+  return enterSteers ? "Enter steer · Esc stop" : "Enter queue · Esc stop";
 }
 
 /**
@@ -3090,7 +3091,10 @@ export function Composer() {
   // hides once there's a draft. Running: inverted — nothing to explain on an
   // empty draft, but a typed draft now queues on Enter instead of sending, so
   // the "queue" hint surfaces exactly then.
-  const hintText = composerHintText(running);
+  // Same route test as handleSend: with live steering a text-only draft goes
+  // into the running turn, so the Enter hint and button must say "steer".
+  const enterSteers = steerSupported && attachedImages.length === 0 && !(restoredDraftDeliveryId ?? restoredDeliveryId);
+  const hintText = composerHintText(running, enterSteers);
   const hintHidden = !ready || (running ? !hasDraft : hasDraft);
   // Capability, not a current value: the effort row is offered whenever the
   // SELECTED native model advertises levels (`engineEffortOptions`), even if
@@ -3450,10 +3454,6 @@ export function Composer() {
           {running ? (
             <>
               {hasSendableDraft(text, attachedImages.length) && (() => {
-                // Same route test as handleSend: with live steering a text-only
-                // draft goes into the running turn, so the Enter button must
-                // say "Steer", not "Queue".
-                const enterSteers = steerSupported && attachedImages.length === 0 && !(restoredDraftDeliveryId ?? restoredDeliveryId);
                 const label = enterSteers ? "Steer" : "Queue";
                 const hint = enterSteers ? "Steer: add to the running turn now (Enter)" : "Queue: send after this turn finishes (Enter)";
                 return (

@@ -58,6 +58,7 @@ describe("composerHintText", () => {
   it("names the keys in idle and running states", () => {
     expect(composerHintText(false)).toBe("Enter send · Shift+Enter newline");
     expect(composerHintText(true)).toBe("Enter queue · Esc stop");
+    expect(composerHintText(true, true)).toBe("Enter steer · Esc stop");
   });
 });
 
