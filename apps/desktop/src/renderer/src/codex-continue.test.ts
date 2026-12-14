@@ -16,6 +16,10 @@ describe("codexOtherAccounts — the banner's picker choices", () => {
     ]);
   });
 
+  it("hides another profile using the same login", () => {
+    expect(codexOtherAccounts("account-a", accounts, ["system"])).toEqual([{ id: "account-b", label: "Account B" }]);
+  });
+
   it("offers every account when the current one is not in the list", () => {
     expect(codexOtherAccounts("unknown", accounts)).toEqual(accounts);
   });

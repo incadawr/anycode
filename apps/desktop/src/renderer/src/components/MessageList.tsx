@@ -29,6 +29,7 @@ import type { WireCheckpointMeta } from "../../../shared/protocol.js";
 import type { CodexAccountOption } from "../../../shared/codex-account.js";
 import type { CodexContinueController } from "../codex-continue.js";
 import { tabRegistry } from "../tab-registry.js";
+import { takeScrollSource } from "../codex-handoff.js";
 import { TabContext } from "../tab-context.js";
 import { isReplaySurface, replayStore } from "../replay.js";
 import { matchCheckpointsToTurns } from "./checkpoint-model.js";
@@ -491,7 +492,7 @@ export function shouldShowJumpButton(follow: boolean, blockCount: number): boole
  * the middle of the history). This module-level map keeps the position of
  * every tab that was left, so the next mount can restore it.
  */
-const savedScroll = new Map<string, { follow: boolean; anchorId: string | null; anchorOffset: number }>();
+const savedScroll = new Map<string, { follow: boolean; anchorId: string | null; anchorOffset: number; progress?: number }>();
 
 export { findLaidOutAnchor, isLaidOut };
 export type { AnchorElementLike };
@@ -822,12 +823,12 @@ export function UsageLimitBlock({
     if (codexContinue === undefined) return;
     setError(null);
     setPickerOpen(true);
-    if (choices !== null) return;
+    setChoices(null);
     setLoading(true);
     try {
       const list = await codexContinue.accounts();
       setChoices(list);
-      if (list.length === 0) setError("No other Codex account is configured. Add one in Settings → Codex.");
+      if (list.length === 0) setError("No other Codex sign-in is available. Add a different account in Settings → Codex.");
     } catch {
       setError("Could not read the Codex accounts.");
     } finally {
@@ -835,15 +836,12 @@ export function UsageLimitBlock({
     }
   }
 
-  async function pick(accountId: string): Promise<void> {
+  async function pick({ id: accountId, label }: CodexAccountOption): Promise<void> {
     if (codexContinue === undefined) return;
     setError(null);
     setBusyId(accountId);
     try {
-      const result = await codexContinue.continueOn(accountId);
-      // Success opens the conversation in a NEW tab and leaves this one alone:
-      // keeping the picker armed invited a second click, i.e. a second tab
-      // resuming the same thread on the same account.
+      const result = await codexContinue.continueOn(accountId, label);
       if (result.ok) {
         setPickerOpen(false);
         // A takeover succeeded, but an earlier attempt died midway: the
@@ -858,22 +856,27 @@ export function UsageLimitBlock({
   }
 
   const resetAt = block.notice.resetAt;
+  const quota = codexContinue ? "This Codex account has reached its limit." : "Provider quota is exhausted.";
   return (
     <div className={`message message-error${enterClass}`} role="alert">
       <div className="message-label">Usage limit reached</div>
       <div className="message-text">
         {resetAt !== undefined
-          ? `Provider quota is exhausted. Resets at ${formatUsageLimitReset(resetAt)} (local time).`
-          : "Provider quota is exhausted."}
+          ? `${quota} Resets at ${formatUsageLimitReset(resetAt)} (local time).`
+          : quota}
       </div>
+      {codexContinue !== undefined && (
+        <div className="usage-limit-account-hint">
+          Your draft and queue move with you. Queued messages stay paused.
+        </div>
+      )}
       {codexContinue !== undefined && !pickerOpen && (
         <button
           type="button"
           className="usage-limit-switch-account"
-          title="Continue this conversation on another Codex account — a new tab opens there; this one keeps its account"
           onClick={() => void openPicker()}
         >
-          Continue on another account
+          Choose another account…
         </button>
       )}
       {codexContinue !== undefined && pickerOpen && (
@@ -885,12 +888,12 @@ export function UsageLimitBlock({
               type="button"
               className="usage-limit-account-choice"
               disabled={busyId !== null}
-              onClick={() => void pick(account.id)}
+              onClick={() => void pick(account)}
             >
-              {busyId === account.id ? "Opening…" : `Continue on ${account.label}`}
+              {busyId === account.id ? "Opening…" : `Go to ${account.label}`}
             </button>
           ))}
-          <button type="button" className="usage-limit-switch-account" onClick={() => setPickerOpen(false)}>
+          <button type="button" className="usage-limit-switch-account" disabled={busyId !== null} onClick={() => setPickerOpen(false)}>
             Cancel
           </button>
         </div>
@@ -946,10 +949,8 @@ export function MessageList({
   /**
    * the Codex usage-limit escape hatch. Present only on a Codex
    * session (the surface knows the engine): the `usage_limit` block then offers
-   * "Continue on another account", listing the accounts this tab does NOT run
-   * on. Picking one asks main to copy the thread's rollout into that account's
-   * home and opens a NEW tab resuming the thread there — the exhausted tab is
-   * left as it is. Absent -> no button, so a core/Claude quota error never
+   * a picker that focuses a new or existing tab on another account.
+   * The original stays in history. Absent -> no button, so a core/Claude quota error never
    * suggests a Codex-only remedy.
    */
   codexContinue?: CodexContinueController;
@@ -1180,12 +1181,24 @@ export function MessageList({
     if (readOnlyRef.current || replayingRef.current) {
       return;
     }
-    const saved = savedScroll.get(tab);
+    const source = takeScrollSource(tab);
+    const saved = savedScroll.get(source ?? tab);
+    if (source) {
+      savedScroll.delete(source);
+      savedScroll.delete(tab);
+    }
     if (!saved || saved.follow || !saved.anchorId) {
       return;
     }
     const anchor = findLaidOutAnchor(container, saved.anchorId);
     if (!anchor) {
+      // Codex can regenerate block ids when reconstructing native history.
+      if (source && saved.progress !== undefined) {
+        container.scrollTop = saved.progress * Math.max(0, container.scrollHeight - container.clientHeight);
+        lastScrollTopRef.current = container.scrollTop;
+        followRef.current = false;
+        setFollow(false);
+      }
       return;
     }
     // Put the anchor block back where it was: the saved offset is measured
@@ -1239,6 +1252,7 @@ export function MessageList({
         follow: false,
         anchorId: anchor.id,
         anchorOffset: anchor.offset,
+        progress: container.scrollTop / Math.max(1, container.scrollHeight - container.clientHeight),
       });
     };
   }, [tabId]);

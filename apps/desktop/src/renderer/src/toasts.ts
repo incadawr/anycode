@@ -16,7 +16,7 @@ import type { NoticeKind } from "./store.js";
 /** Renderer-only kind extension: App-shell create/resume errors, and the
  *  panel-track (96-P3, D14) transfer state-loss notice, join the
  *  queue without touching the frozen store NoticeKind union. */
-export type ToastKind = NoticeKind | "shell_error" | "preview_transferred";
+export type ToastKind = NoticeKind | "shell_error" | "preview_transferred" | "codex_continued";
 
 /** Color is state (design thesis): neutral = informational chrome,
  *  warning = degraded-but-self-healing or settled-without-you,
@@ -101,6 +101,7 @@ const TOAST_TONES: Readonly<Record<ToastKind, ToastTone>> = {
   slash_command_rejected: "warning",
   shell_error: "danger",
   preview_transferred: "neutral",
+  codex_continued: "neutral",
 };
 
 /** D14 (96-P3): exact copy shown once per completed panel<->window transfer. */

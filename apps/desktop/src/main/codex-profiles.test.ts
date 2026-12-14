@@ -22,6 +22,7 @@ import {
   SYSTEM_PROFILE_ID,
   applyCodexProfileEnv,
   assertCodexProfileHome,
+  codexLoginAliases,
   codexProfileArgs,
   codexProfileHome,
   codexProfilesRoot,
@@ -33,6 +34,18 @@ import {
   type CodexProfileFs,
   type ResolvedCodexProfile,
 } from "./codex-profiles.js";
+
+it("groups System with a managed auth link, keeping a distinct linked home available", () => {
+  const profiles = [
+    record({ id: "main", authLink: "~/.codex/auth.json" }),
+    record({ id: "acc2", linkedHome: "~/.codex-accounts/acc2" }),
+  ];
+  const aliases = (id: string, system = "/home/dev/.codex") => codexLoginAliases(id, profiles, system, "/home/dev");
+  expect(aliases("main")).toEqual(["system"]);
+  expect(aliases("system")).toEqual(["main"]);
+  expect(aliases("acc2")).toEqual([]);
+  expect(aliases("system", "/home/dev/.codex-accounts/acc2")).toEqual(["acc2"]);
+});
 
 const scratch = mkdtempSync(join(tmpdir(), "anycode-codex-profiles-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));

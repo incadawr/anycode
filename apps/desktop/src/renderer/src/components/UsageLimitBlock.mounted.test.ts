@@ -3,7 +3,9 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { UsageLimitBlock } from "./MessageList.js";
-import type { CodexContinueController } from "../codex-continue.js";
+import { createDesktopStore, type DesktopState } from "../store.js";
+import { useTabsStore } from "../tabs-store.js";
+import { useCodexContinue, type CodexContinueController } from "../codex-continue.js";
 import type { TranscriptBlock } from "../store.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -49,7 +51,7 @@ it.each([
     await act(async () => {root.render(createElement(UsageLimitBlock, {block,enterClass:"",codexContinue:controller}));});
     await act(async () => {container.querySelector<HTMLButtonElement>(".usage-limit-switch-account")!.click();});
     await act(async () => {container.querySelector<HTMLButtonElement>(".usage-limit-account-choice")!.click();});
-    expect(container.querySelector(".usage-limit-account-hint")?.textContent).toBe(detail);
+    expect(container.textContent).toContain(detail);
   } finally {await act(async()=>root.unmount()); container.remove();}
 });
 
@@ -68,9 +70,63 @@ it("continues on the picked account and shows the takeover warning on SUCCESS", 
     const choice = container.querySelector<HTMLButtonElement>(".usage-limit-account-choice")!;
     await act(async () => {choice.click();});
     // The pick is actually sent, with the account the user chose...
-    expect(continueOn).toHaveBeenCalledWith("account-b");
+    expect(continueOn).toHaveBeenCalledWith("account-b", "Account B");
     // ...and a succeeded takeover is not silent: the warning reaches the UI.
     expect(container.textContent).toContain("may be incomplete");
     expect(container.querySelector(".usage-limit-account-picker")).toBeNull();
   } finally {await act(async()=>root.unmount());container.remove();}
+});
+
+it.each([false, true])("replaces the source after a picker click (target already open: %s)", async existing => {
+  const source = createDesktopStore();
+  const target = createDesktopStore();
+  const engine = { id: "codex" } as DesktopState["engine"];
+  source.setState({ sessionId: "old", engine, connection: "ready", restoredComposerDraft: { text: "draft", images: [] } });
+  target.setState({ sessionId: "resumed", engine, connection: "ready", hostHistoryArrived: true });
+  const registry = {
+    getStore: (id: string) => id === "source" ? source : target,
+    disposeTab: (id: string) => useTabsStore.getState().removeTab(id),
+    listChildTabs: () => [],
+    isClosed: () => false,
+  };
+  const initial = useTabsStore.getState();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const continueOnAccount = vi.fn(async () => {
+    if (!existing) useTabsStore.getState().addTab({ tabId: "other", workspace: "/ws" });
+    return { ok: true, sessionId: "resumed", tabId: "other" };
+  });
+  const closeTab = vi.fn(async () => ({ ok: true }));
+  vi.stubGlobal("anycode", { closeTab, codex: {
+    tabAccount: async () => ({ ok: true, accountId: "main", loginAliases: ["system"] }),
+    listProfiles: async () => ({ profiles: ["main", "acc2"].map(id => ({ profile: { id, label: id } })) }),
+    continueOnAccount,
+  } });
+  const toast = vi.fn();
+  function Banner() {
+    const controller = useCodexContinue("source", true, registry, toast);
+    return createElement(UsageLimitBlock, { block, enterClass: "", codexContinue: controller! });
+  }
+  try {
+    initial.addTab({ tabId: "source", workspace: "/ws" });
+    await act(async () => { root.render(createElement(Banner)); });
+    expect(container.textContent).toContain("Queued messages stay paused");
+    if (existing) initial.addTab({ tabId: "other", workspace: "/ws" });
+    useTabsStore.getState().setActiveTab("source");
+    await act(async () => { container.querySelector<HTMLButtonElement>(".usage-limit-switch-account")!.click(); });
+    const choices = container.querySelectorAll<HTMLButtonElement>(".usage-limit-account-choice");
+    expect(choices).toHaveLength(1);
+    expect(choices[0]!.textContent).toBe("Go to acc2");
+    await act(async () => { choices[0]!.click(); });
+    expect(continueOnAccount).toHaveBeenCalledWith("source", "acc2");
+    expect(useTabsStore.getState().activeTabId).toBe("other");
+    expect(useTabsStore.getState().tabs).toHaveLength(1);
+    expect(toast).toHaveBeenCalledWith("codex_continued", expect.stringContaining("acc2"));
+    expect(closeTab).toHaveBeenCalledWith("source");
+    expect(target.getState().restoredComposerDraft?.text).toBe("draft");
+  } finally {
+    await act(async () => root.unmount());
+    useTabsStore.setState(initial, true);
+    vi.unstubAllGlobals();
+  }
 });

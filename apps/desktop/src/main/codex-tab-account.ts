@@ -18,6 +18,7 @@ export interface CodexTabAccountDeps {
   /** Live tab facts; `undefined` for an unknown/closing/child tab. */
   tab(tabId: string): { engine?: string; codexProfile?: { id?: string } | null } | undefined;
   /** Fresh read of the persisted `settings.codex` slice (main is the sole writer). */
+  loginAliases?(accountId: string): string[];
   accounts(): Promise<{ activeProfileId?: string; profiles?: Array<{ id: string; label: string }> }>;
 }
 
@@ -51,6 +52,7 @@ export async function handleCodexTabAccount(
     ok: true,
     accountId,
     label,
+    ...(deps.loginAliases ? { loginAliases: deps.loginAliases(accountId) } : {}),
     isDefault: accountId === (slice.activeProfileId ?? SYSTEM_CODEX_ACCOUNT_ID),
   };
 }

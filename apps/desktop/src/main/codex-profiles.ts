@@ -33,6 +33,24 @@ import { checkCodexHomePathTrust, type CodexHomeFs } from "./codex-home-trust.js
 /** The pseudo-profile id. Reserved: never mintable, never deletable, never persisted as a record. */
 export const SYSTEM_PROFILE_ID = "system";
 
+/** Compare declared sign-in locations only. Never open a credential or send its path to UI. */
+export function codexLoginAliases(
+  accountId: string,
+  profiles: readonly CodexProfileRecord[],
+  systemHome: string,
+  home: string = homedir(),
+): string[] {
+  const locations = new Map([[SYSTEM_PROFILE_ID, join(systemHome, "auth.json")]]);
+  for (const record of profiles) {
+    const resolved = resolveCodexProfile(record, home);
+    if (!resolved.ok || !resolved.profile.codexHome) continue;
+    const { authLink, codexHome } = resolved.profile;
+    locations.set(record.id, authLink ?? join(codexHome, "auth.json"));
+  }
+  const current = locations.get(accountId);
+  return [...locations].filter(([id, path]) => id !== accountId && path === current).map(([id]) => id);
+}
+
 /** Registry cap (cut §4.3): the doctor runs sequentially per profile, so the list is deliberately small. */
 export const MAX_CODEX_PROFILES = 8;
 

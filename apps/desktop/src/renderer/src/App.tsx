@@ -443,7 +443,7 @@ export function SessionSurface({ tabId, onToast, suppressPermissionModal = false
   const engine = useTabStore((state) => state.engine);
   // The usage-limit banner's "continue on another account": present only for a
   // Codex session, where the accounts (and their homes) exist at all.
-  const codexContinue = useCodexContinue(tabId, engine?.id === "codex");
+  const codexContinue = useCodexContinue(tabId, engine?.id === "codex", tabRegistry, onToast);
   const supportsRewind = engine?.capabilities.supportsRewind ?? true;
   const checkpoints = useTabStore((state) => state.checkpoints);
   const lastRewindResult = useTabStore((state) => state.lastRewindResult);

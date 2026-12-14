@@ -49,7 +49,7 @@ export function selectCodexAccount(query: string, accounts: readonly CodexAccoun
  * and its own registry, never from a renderer-supplied label.
  */
 export type CodexTabAccountResult =
-  | { ok: true; accountId: string; label: string; isDefault: boolean }
+  | { ok: true; accountId: string; label: string; isDefault: boolean; loginAliases?: string[] }
   | { ok: false; reason: "unknown_tab" | "not_codex" };
 
 /**

@@ -132,9 +132,16 @@ uses the normal Codex home and cannot be deleted. Choose the active profile in
 Settings → Codex → Accounts. Browser and device-code sign-in have a five-minute
 timeout. Claude uses its normal CLI account.
 
-**Continue on another account**, enabled unless
-`codexContinueOnAnotherAccount` is `"off"`, lets a Codex session continue using
-another available profile when its account runs out. For supported Codex models,
+When a Codex account reaches its limit, click **Choose another account…**
+and select a different sign-in. Once the conversation loads, AnyCode
+moves your draft, attachments and queued messages to that account and
+closes the old tab. The original session stays in history. Review queued
+messages and click **Resume** to send them. If both tabs have drafts or
+both have queued messages, AnyCode keeps both tabs open for review.
+Set `codexContinueOnAnotherAccount` to `"off"` to disable
+this action.
+
+For supported Codex models,
 the composer offers **Fast** speed. It consumes usage limits faster; changes
 apply on the next turn.
 

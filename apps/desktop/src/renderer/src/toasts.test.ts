@@ -35,6 +35,7 @@ const ALL_KINDS: ToastKind[] = [
   "slash_command_rejected",
   "shell_error",
   "preview_transferred",
+  "codex_continued",
 ];
 
 describe("enqueueToast", () => {

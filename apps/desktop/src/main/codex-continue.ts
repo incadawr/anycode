@@ -85,6 +85,7 @@ export interface CodexContinueDeps {
   tab(tabId: string): { sessionId: string; engine?: string; codexProfile?: { id?: string } | null; childOf?: unknown } | undefined;
   /** The root session row (children are refused earlier — they never resume). */
   session(sessionId: string): Promise<Pick<SessionMeta, "id" | "workspace" | "projectRoot" | "model" | "mode" | "title" | "engineId" | "externalSessionRef"> | null>;
+  loginAliases?(accountId: string): string[];
   accounts(): Promise<CodexAccountOption[]>;
   /** Absolute `sessions/` directory of an account, `null` when the account has no home. */
   sessionsDir(accountId: string): Promise<string | null>;
@@ -99,7 +100,7 @@ export interface CodexContinueDeps {
   enabled(): boolean;
   /**
    * Cross-process claim on this `(thread, account)` transfer. Required for the
-   * same reason: the in-process `isThreadOpen` check cannot see a second
+   * same reason: the in-process `findOpenThread` check cannot see a second
    * AnyCode instance, and a missing claim would be a silent hole.
    */
   claimContinuation(threadId: string, accountId: string, ttlMs: number): Promise<ContinuationClaim>;
@@ -110,12 +111,8 @@ export interface CodexContinueDeps {
   deleteSession(sessionId: string): Promise<unknown>;
   /** Opens the app's normal resume path for a freshly created session row. */
   openResumeTab(sessionId: string): Promise<{ ok: true; tabId: string } | { ok: false; reason: string }>;
-  /**
-   * True when a live ROOT tab already resumes `threadId` on `accountId` (an
-   * earlier continue, or the user opened the imported session there). Absent =
-   * no guard; refusing here keeps one rollout from feeding two app-servers.
-   */
-  isThreadOpen?(threadId: string, accountId: string): Promise<boolean>;
+  /** A repeat click can select a live root tab without copying or spawning again. */
+  findOpenThread?(threadId: string, accountId: string): Promise<{ tabId: string; sessionId: string } | undefined>;
   randomUUID(): string;
 }
 
@@ -484,15 +481,12 @@ export async function handleCodexContinueOnAccount(
       detail: `no account ${JSON.stringify(request.accountId)}; known accounts: ${accounts.map((account) => `${account.label} (${account.id})`).join(", ")}`,
     };
   }
-  if (target.id === currentAccountId) {
+  if (target.id === currentAccountId || deps.loginAliases?.(currentAccountId).includes(target.id)) {
     return { ok: false, reason: "same_account", detail: "this session already runs on that account" };
   }
-  // Idempotence: continuing a thread that is already open on the target would
-  // put two app-servers on one rollout (two live tabs resuming one thread) and
-  // leave a second session row behind.
-  if ((await deps.isThreadOpen?.(threadId, target.id)) === true) {
-    return { ok: false, reason: "already_open", detail: "this conversation is already open on that account" };
-  }
+  // A live target is safe to select. A file alone is never evidence of a live tab.
+  const existing = await deps.findOpenThread?.(threadId, target.id);
+  if (existing) return { ok: true, tabId: existing.tabId, sessionId: existing.sessionId };
   const [sourceSessionsDir, targetSessionsDir] = await Promise.all([
     deps.sessionsDir(currentAccountId),
     deps.sessionsDir(target.id),
@@ -501,14 +495,14 @@ export async function handleCodexContinueOnAccount(
     return { ok: false, reason: "unknown_account", detail: "one of the two accounts has no usable home" };
   }
 
-  // `isThreadOpen` only sees THIS process's tabs, so a second AnyCode instance
+  // `findOpenThread` only sees THIS process's tabs, so a second AnyCode instance
   // could start the same transfer at the same moment: two writers into one
   // rollout. The persisted claim is what makes that impossible.
   //
   // BOTH ends are claimed, not just the target: a second process could
   // otherwise continue FROM the same source concurrently, and whichever copy
   // landed last would be resuming a rollout the other one was reading while it
-  // grew. `isThreadOpen` cannot see that process either.
+  // grew. `findOpenThread` cannot see that process either.
   let targetClaim: ContinuationClaim;
   let sourceClaim: ContinuationClaim;
   try {

@@ -86,6 +86,6 @@ describe("Codex usage limit — production path to the banner", () => {
 
     expect(store.getState().transcript.filter((block) => block.kind === "usage_limit")).toHaveLength(0);
     expect(store.getState().transcript.some((block) => block.kind === "error")).toBe(true);
-    expect(renderTranscript(store)).not.toContain("Continue on another account");
+    expect(renderTranscript(store)).not.toContain("usage-limit-switch-account");
   });
 });

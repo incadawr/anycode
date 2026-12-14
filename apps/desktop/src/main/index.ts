@@ -306,7 +306,7 @@ import {
   type ClaudeOnboardingController,
   type ClaudeOnboardingSnapshot,
 } from "./claude-ipc.js";
-import { SYSTEM_PROFILE_ID, codexProfilesRoot, resolveCodexProfile } from "./codex-profiles.js";
+import { SYSTEM_PROFILE_ID, codexLoginAliases, codexProfilesRoot, resolveCodexProfile } from "./codex-profiles.js";
 import { SYSTEM_CODEX_ACCOUNT, type CodexAccountOption } from "../shared/codex-account.js";
 import { CODEX_TAB_ACCOUNT_CHANNEL, handleCodexTabAccount } from "./codex-tab-account.js";
 import { registerCodexContinueIpc } from "./codex-continue.js";
@@ -1771,6 +1771,14 @@ function listCodexAccounts(): CodexAccountOption[] {
   return [SYSTEM_CODEX_ACCOUNT, ...(settings?.codex?.profiles ?? []).map((profile) => ({ id: profile.id, label: profile.label }))];
 }
 
+function systemCodexHome(): string {
+  return process.env.CODEX_HOME || join(homedir(), ".codex");
+}
+
+function loginAliases(accountId: string): string[] {
+  return codexLoginAliases(accountId, settings?.codex?.profiles ?? [], systemCodexHome(), codexProfilesHome);
+}
+
 /**
  * WHERE an account keeps its native Codex state: the `sessions/` directory of
  * its `CODEX_HOME`. `system` is the ambient home (`$CODEX_HOME` when the shell
@@ -1784,9 +1792,7 @@ function listCodexAccounts(): CodexAccountOption[] {
  */
 function codexSessionsDirForAccount(accountId: string): string | null {
   if (accountId === SYSTEM_PROFILE_ID) {
-    const ambient = process.env.CODEX_HOME;
-    const systemHome = ambient !== undefined && ambient !== "" ? ambient : join(homedir(), ".codex");
-    return join(systemHome, "sessions");
+    return join(systemCodexHome(), "sessions");
   }
   const record = settings?.codex?.profiles?.find((profile) => profile.id === accountId);
   if (record === undefined) return null;
@@ -3028,6 +3034,7 @@ void app.whenReady().then(async () => {
       tab: (tabId) => manager?.getTab(tabId),
       session: (sessionId) => store.getRootSession(sessionId),
       accounts: async () => listCodexAccounts(),
+      loginAliases,
       sessionsDir: async (accountId) => codexSessionsDirForAccount(accountId),
       createSessionFromSource: (sourceId, meta) => store.createSessionFromSource(sourceId, meta),
       // The kill switch is read per request, so flipping it needs no restart.
@@ -3043,18 +3050,19 @@ void app.whenReady().then(async () => {
         const created = await handleCreate(tabIpcDeps, { kind: "resume", sessionId });
         return created.ok ? { ok: true, tabId: created.tabId } : { ok: false, reason: created.reason };
       },
-      // A thread already resumed by a live root tab on the target account is
-      // refused: a second continue would fork a second host on one rollout.
-      isThreadOpen: async (threadId, accountId) => {
+      findOpenThread: async (threadId, accountId) => {
         for (const summary of manager?.listTabs() ?? []) {
-          if (summary.childOf !== undefined) continue;
+          if (summary.childOf !== undefined || summary.state === "closing") continue;
           const host = manager?.getTab(summary.tabId);
           if (host?.engine !== "codex") continue;
           if ((host.codexProfile?.id ?? SYSTEM_CODEX_ACCOUNT.id) !== accountId) continue;
           const row = await store.getRootSession(summary.sessionId);
-          if (row?.externalSessionRef === threadId) return true;
+          // The tab may have closed or rebound while storage was being read.
+          if (row?.externalSessionRef !== threadId || manager?.getTab(summary.tabId) !== host ||
+              host.sessionId !== summary.sessionId || host.state === "closing") continue;
+          return { tabId: summary.tabId, sessionId: summary.sessionId };
         }
-        return false;
+        return undefined;
       },
       randomUUID,
     };
@@ -3410,6 +3418,7 @@ void app.whenReady().then(async () => {
     if (id === undefined) return { ok: false, reason: "unknown_tab" };
     return handleCodexTabAccount(
       {
+        loginAliases,
         tab: (tabId) => manager?.getTab(tabId),
         accounts: async () => ({ activeProfileId: settings?.codex?.activeProfileId, profiles: settings?.codex?.profiles }),
       },

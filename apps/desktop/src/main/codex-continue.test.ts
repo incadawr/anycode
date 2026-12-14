@@ -448,14 +448,16 @@ describe("handleCodexContinueOnAccount", () => {
     expect(await readFile(join(h.systemSessionsDir, ROLLOUT_RELATIVE), "utf8")).toBe(ROLLOUT_TEXT);
   });
 
-  it("refuses a thread already open on the target account, so a second click cannot fork a second host on one rollout", async () => {
-    const isThreadOpen = vi.fn(async () => true);
-    const h = await harness({ isThreadOpen });
-
+  it("returns the existing target on a repeat click without copying or starting another host", async () => {
+    const target = { tabId: "tab-b", sessionId: "session-b" };
+    const findOpenThread = vi.fn(async () => target);
+    const sessionsDir = vi.fn(async () => null);
+    const h = await harness({ findOpenThread, sessionsDir });
     const result = await handleCodexContinueOnAccount(h.deps, { tabId: "tab-1", accountId: "account-b" });
 
-    expect(result).toMatchObject({ ok: false, reason: "already_open" });
-    expect(isThreadOpen).toHaveBeenCalledWith(THREAD_ID, "account-b");
+    expect(result).toEqual({ ok: true, ...target });
+    expect(findOpenThread).toHaveBeenCalledWith(THREAD_ID, "account-b");
+    expect(sessionsDir).not.toHaveBeenCalled();
     expect(h.created).toHaveLength(0);
     expect(h.opened).toEqual([]);
   });
@@ -467,6 +469,14 @@ describe("handleCodexContinueOnAccount", () => {
     expect(result).toMatchObject({ ok: false, reason: "same_account" });
     expect(h.created).toHaveLength(0);
     expect(h.opened).toEqual([]);
+  });
+
+  it("rejects a second profile for the exhausted login before copying", async () => {
+    const sessionsDir = vi.fn(async () => null);
+    const h = await harness({ loginAliases: () => ["account-b"], sessionsDir });
+    const result = await handleCodexContinueOnAccount(h.deps, { tabId: "tab-1", accountId: "account-b" });
+    expect(result).toMatchObject({ ok: false, reason: "same_account" });
+    expect(sessionsDir).not.toHaveBeenCalled();
   });
 
   it("refuses an unknown account id, naming the accounts it knows", async () => {
