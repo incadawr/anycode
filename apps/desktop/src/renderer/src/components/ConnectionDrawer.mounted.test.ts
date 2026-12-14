@@ -955,3 +955,35 @@ it("mounts connection icons for model and group rows", async () => {
     expect(connectionIconDefaults({id:"x",providerId:"z-ai"}, "Zed AI").text).toBe("ZA");
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
+
+it("uses refreshed Go routes for the picker and saves a new Responses default", async () => {
+  const { parseOpenCodeGoSnapshot } = await import("@anycode/core/model-route");
+  const { getBuiltinCatalog } = await import("@anycode/core/catalog");
+  const provider = getBuiltinCatalog().providers.find(p => p.id === "opencode")!;
+  const catalog = [{ ...provider, authKind: "api_key" as const, catalogBaseUrl: provider.baseUrl }];
+  const connection = { id: "go", providerId: "opencode", model: "deepseek-v4.1-flash", modelsFetchedAt: "2026-11-05", visibleModels: ["deepseek-v4.1-flash"] };
+  const rig = catalogRig(connection);
+  const subq = "subq-savant-1.4-free";
+  const models = [connection.model, "hy4-flash", subq].map(id => ({ id }));
+  const data = models.map(({ id }) => ({
+    id, api: { [id === subq ? "responses" : "chat-completions"]: { base_url: "https://opencode.ai/inference/go/openai/v1" } },
+  }));
+  const parsed = parseOpenCodeGoSnapshot({ data }, "2026-12-13T00:00:00Z");
+  if (!parsed.ok) throw new Error("invalid fixture");
+  const source = { guard: "a".repeat(64), targetUrl: "https://opencode.ai/inference/go/v1/models", baseUrl: "", transport: "", modelRoutes: parsed.snapshot };
+  rig.fetchModels.mockResolvedValue({ ok: true, models, source });
+  const { container, root } = await mountEdit(connection, rig, catalog);
+  const click = async (label: string) => act(async () => {
+    [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === label)!.click();
+  });
+  try {
+    await click("Fetch models");
+    await click("Refresh");
+    await click("Refresh");
+    expect([...container.querySelectorAll(".connection-drawer-popup-row label")].map(label => label.textContent?.trim())).toEqual(models.map(m => m.id));
+    await act(async () => { container.querySelector<HTMLButtonElement>(`[aria-label="Set ${subq} as default"]`)!.click(); });
+    await click("Done");
+    await click("Save");
+    expect(rig.update.mock.calls[0]?.[0]).toMatchObject({ model: subq, visibleModels: [connection.model, subq], fetchedModels: source });
+  } finally { await act(async () => root.unmount()); container.remove(); }
+});

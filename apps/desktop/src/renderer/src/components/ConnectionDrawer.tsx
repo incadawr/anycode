@@ -1745,7 +1745,11 @@ export function ConnectionDrawerFields({
     };
   }
 
-  const targetConnection = connections.find((c) => c.id === createdConnectionId) ?? editConnection;
+  const savedConnection = connections.find((c) => c.id === createdConnectionId) ?? editConnection;
+  // Done stages the refreshed routes together with the selection until Save.
+  const targetConnection = savedConnection && commitFetchedModels && fetchedSource?.modelRoutes
+    ? { ...savedConnection, modelRoutes: fetchedSource.modelRoutes }
+    : savedConnection;
   const effectiveProviderId = createdConnectionId !== null ? (targetConnection?.providerId ?? providerId) : providerId;
   const selectedEntry: CatalogSummaryEntry | undefined = selectProviderEntry(catalog, effectiveProviderId || undefined);
   /**
@@ -1833,7 +1837,12 @@ export function ConnectionDrawerFields({
   const setupMissingKey = simplified && showKeyInCreate && !noAuth &&
     selectedEntry?.authOptional !== true && secretValue.trim() === "";
   const keyFieldDisabled = readOnly || (isNewCustomEndpoint && noAuth);
-  const filteredPickerModels = validVisibleModelIds(mergeModelIds(mergeModelIds(fetchedModels?.map(item => item.id) ?? [], modelSuggestions.map(item => item.id)), mergeModelIds(visibleModelDraft, normalizeModelId(model) ? [normalizeModelId(model)!] : []))).filter(id => (!automaticIds || automaticIds.includes(id)) && id.toLowerCase().includes(modelFilter.toLowerCase()));
+  // Refresh is a preview. The picker needs its routes before Done, even when
+  // the saved snapshot (or bundled catalog) predates the new models.
+  const pickerIds = automaticGo && fetchedSource?.modelRoutes
+    ? openCodeGoModelIds(providerId, fetchedSource.modelRoutes)
+    : automaticIds;
+  const filteredPickerModels = validVisibleModelIds(mergeModelIds(mergeModelIds(fetchedModels?.map(item => item.id) ?? [], modelSuggestions.map(item => item.id)), mergeModelIds(visibleModelDraft, normalizeModelId(model) ? [normalizeModelId(model)!] : []))).filter(id => (!pickerIds || pickerIds.includes(id)) && id.toLowerCase().includes(modelFilter.toLowerCase()));
   // hints for the Max-output-tokens field (pure logic above): whether
   // the env rung currently silences this field, and what number a blank field
   // actually resolves to. Both read only state already in hand — the drawer's
@@ -2530,9 +2539,15 @@ export function ConnectionDrawerFields({
       setIncompatibleModels(outcome.incompatibleModels ?? []);
       const validModels = outcome.models.filter(item => validVisibleModelIds([item.id]).length > 0);
       setFetchedModels(validModels);
-      if (targetConnection?.visibleModels === undefined && pendingVisibleModels === null) {
-        setVisibleModelDraft((current) => mergeModelIds(current, validModels.map(item => item.id)));
-      }
+      const available = automaticGo && outcome.source.modelRoutes
+        ? openCodeGoModelIds(providerId, outcome.source.modelRoutes)
+        : undefined;
+      setVisibleModelDraft(current => {
+        const selected = targetConnection?.visibleModels === undefined && pendingVisibleModels === null
+          ? mergeModelIds(current, validModels.map(item => item.id))
+          : current;
+        return available ? selected.filter(id => available.includes(id)) : selected;
+      });
     } catch {
       if (generation === fetchGeneration.current) setError("Could not fetch models. Your model selections are kept; try again.");
     } finally {
@@ -3173,7 +3188,7 @@ export function ConnectionDrawerFields({
               <h3>Model</h3>
               <Button type="button" className="connection-drawer-model-open" disabled={readOnly || fetchingModels} aria-expanded={modelPopupOpen} onClick={() => {
                 if (modelPopupOpen) { setModelPopupOpen(false); return; }
-                setVisibleModelDraft(validVisibleModelIds(pendingVisibleModels ?? targetConnection?.visibleModels ?? mergeModelIds(modelSuggestions.map(item => item.id), normalizeModelId(model) ? [normalizeModelId(model)!] : [])).filter(id => !automaticIds || automaticIds.includes(id)));
+                setVisibleModelDraft(validVisibleModelIds(pendingVisibleModels ?? targetConnection?.visibleModels ?? mergeModelIds(modelSuggestions.map(item => item.id), normalizeModelId(model) ? [normalizeModelId(model)!] : [])).filter(id => !pickerIds || pickerIds.includes(id)));
                 setModelFilter("");
                 setDraftDefaultModel(model.trim());
                 setModelPopupOpen(true);
