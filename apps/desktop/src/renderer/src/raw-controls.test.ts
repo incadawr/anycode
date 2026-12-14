@@ -41,7 +41,7 @@ const BASELINE: Record<string, number> = {
   "components/KeyboardShortcutsPane.tsx": 4,
   "components/LanguageServersPane.tsx": 2,
   "components/LspPanel.tsx": 3,
-  "components/Markdown.tsx": 8,
+  "components/Markdown.tsx": 7,
   "components/MarkdownPreviewView.tsx": 6,
   "components/McpServersPane.tsx": 18,
   "components/MessageList.tsx": 9,

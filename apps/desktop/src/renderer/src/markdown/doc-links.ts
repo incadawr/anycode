@@ -141,3 +141,18 @@ export function isLocalMdHref(href: string): boolean {
   const pathPart = stripFragmentAndQuery(href);
   return pathPart.length > 0 && isMarkdownPath(pathPart);
 }
+
+/** Decode a local file URL once, before routing it through the normal artifact IPC.
+ * Never turn a network authority, UNC path or encoded separator into a local file. */
+export function localFileUrlPath(href: string): string | null {
+  if (!/^file:\/\/(?:localhost)?\//i.test(href) || href.includes("\\")) return null;
+  try {
+    const url = new URL(href);
+    if (url.host || url.pathname.startsWith("//") || /%(?:2f|5c)/i.test(url.pathname)) return null;
+    const path = decodeURIComponent(url.pathname);
+    if (/[\u0000-\u001f]/.test(path)) return null;
+    return WIN_DRIVE_RE.test(path.slice(1)) ? path.slice(1) : path;
+  } catch {
+    return null;
+  }
+}

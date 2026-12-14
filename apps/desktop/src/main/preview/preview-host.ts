@@ -199,21 +199,8 @@ export interface PreviewWebContentsLike {
    * callback exactly once.
    */
   setRequestGate(gate: (req: { url: string; resourceType: string }) => Promise<boolean>): void;
-  /**
-   * D14 transfer (96-P3): snapshot of the back/forward stack, captured from
-   * the OLD contents before it is torn down. Synchronous (mirrors Electron's
-   * own `navigationHistory.getAllEntries()`/`getActiveIndex()`, which never
-   * touch the network).
-   */
+  /** Inspect the current back/forward stack for browser control. */
   getNavigationHistory(): { entries: Array<{ url: string; title: string }>; index: number };
-  /**
-   * D14 transfer (96-P3): replays a captured history onto the NEW contents —
-   * Electron's `navigationHistory.restore()` also navigates to the active
-   * entry itself, so the caller never calls `loadURL` alongside this (empty
-   * history is the caller's cue to fall back to `loadURL(record.url)`
-   * instead of calling this at all).
-   */
-  restoreNavigationHistory(state: { entries: Array<{ url: string; title: string }>; index: number }): Promise<void>;
   /**
    * Chromium DevTools protocol access for the browser-control
    * driver. The adapter reuses the single `debugger.attach("1.3")` that
@@ -233,6 +220,8 @@ export interface PreviewCdpLike {
 }
 
 export interface PreviewWindowLike {
+  /** Move this same live view. A failure leaves it in the current container. */
+  moveTo(container: PreviewContainerKind, opts: CreateWindowOpts): PreviewPanelViewLike;
   webContents: PreviewWebContentsLike;
   isDestroyed(): boolean;
   destroy(): void;
@@ -242,14 +231,7 @@ export interface PreviewWindowLike {
   onClosed(listener: () => void): void;
 }
 
-/**
- * Panel extension over the existing seam (panel-track CUT.md §2.2,
- * 96-P1). `PreviewWindowLike` above is UNCHANGED; a panel container
- * implements it plus this. `show()`/`showInactive()` map to `setVisible(true)`
- * in the adapter (panel-adapter.ts) — the host's panel paths never call them
- * (D13 handles the screenshot case explicitly via the visible-slot map +
- * `applyPanel()`).
- */
+/** The live view also exposes layout control when docked. */
 export interface PreviewPanelViewLike extends PreviewWindowLike {
   /** DIP ints; the caller (preview-host.ts's `applyPanel`) pre-clamps/rounds via `clampPanelBounds`. */
   setBounds(bounds: PreviewPanelBounds): void;
@@ -503,7 +485,7 @@ export interface PreviewHostHandle {
   closePreview(tabId: string, previewId: string): { ok: boolean; error?: string };
   /** Hydration read (P1): ALL of the tab's previews across both containers + the visible panel slot. */
   listForPanel(tabId: string): PreviewChangedPayload;
-  /** D14: recreates the preview's container (panel<->window), preserving history/console/consent (96-P3). */
+  /** Reparent live web views, or switch renderers for native Markdown. */
   setContainer(tabId: string, previewId: string, container: PreviewContainerKind): Promise<PreviewSetContainerResult>;
   /**
    * M1: current doc identity for a LIVE dom-md record — the lookup
@@ -773,25 +755,14 @@ function isUnknownVizErrorLike(error: unknown): boolean {
   return typeof error === "string" && error.includes("UnknownVizError");
 }
 
-/**
- * D14 epoch guard (the ONE guard helper `wireWindow` uses for every listener
- * it installs, not ten copies): wraps a listener body so it only ever runs
- * while `container` — captured once, at the `wireWindow` call that wired
- * it — is STILL the record's current container. A transfer
- * (`PreviewHost.setContainer`) swaps `record.window` to a fresh container and
- * re-runs `wireWindow` against it; every listener the OLD wiring installed
- * then fails this check forever (the old container is destroyed right after
- * the swap, but even a late in-flight event — did-fail-load,
- * render-process-gone, onClosed — arriving before that teardown lands must
- * not mutate or destroy a record that has already moved on).
- */
+/** Ignore delayed page events after a preview is closed or replaced. */
 function guardContainerEpoch<A extends unknown[]>(
   record: WebPreviewRecord,
   container: PreviewWindowLike,
   handler: (...args: A) => void,
 ): (...args: A) => void {
   return (...args: A) => {
-    if (record.window !== container) {
+    if (record.destroyed || record.window !== container) {
       return;
     }
     handler(...args);
@@ -1977,8 +1948,7 @@ class PreviewHost implements PreviewHostHandle {
       return;
     }
     // stage 4: disarm the live-reload watcher FIRST — runs for
-    // web close, md close, tab close, closeAll, setContainer old-container
-    // teardown, and the onClosed path alike (one copy, all teardown routes).
+    // web close, md close, tab close, closeAll and the onClosed path alike.
     this.disarmWatcher(record);
     record.destroyed = true;
     if (record.viewKind === "web") {
@@ -2140,20 +2110,8 @@ class PreviewHost implements PreviewHostHandle {
     };
   }
 
-  /**
-   * D14 transfer (96-P3): recreate-with-epoch-guard. Same-container requests
-   * are zero-churn no-ops (a "panel" one reuses D5's own select semantics; a
-   * "window" one has nothing to select). A real transfer captures the OLD
-   * contents' navigation history, creates the NEW container under the SAME
-   * previewId (D2 — same partition, cookies/localStorage survive), swaps
-   * `record.window`/`containerKind`/`panelView` to it, re-wires it (the
-   * epoch guard below is what makes this swap-before-destroy order safe),
-   * destroys the OLD container, then restores history (empty -> `loadURL`
-   * fallback) and waits for it to settle. Any failure past this point
-   * (restore/load rejects, or the new contents never reaches "ready") is
-   * honest: `{ok:false}` with the record left in status "failed" — never
-   * silently left "loading" — recoverable via another `BrowserOpen`.
-   */
+  /** Web transfers change only the native parent. The page, session,
+   * request policy, debugger and watchers stay attached to the record. */
   async setContainer(
     tabId: string,
     previewId: string,
@@ -2162,23 +2120,6 @@ class PreviewHost implements PreviewHostHandle {
     const record = this.previews.get(previewId);
     if (record === undefined || record.destroyed || record.tabId !== tabId) {
       return { ok: false, error: `no such preview: ${previewId}` };
-    }
-
-    if (record.viewKind === "dom-md") {
-      // M3 (CUT.md CONTRACTS): a same-container request is a zero-churn
-      // no-op, byte-mirroring the web record's own same-container branch
-      // below (a "panel" one reuses D5's own select semantics; a "window"
-      // one has nothing to select). A genuine transfer creates/destroys the
-      // `MdPreviewWindowLike` — no navigation-history dance (the window
-      // re-reads on boot), so it settles synchronously, unlike the web path.
-      if (record.containerKind === container) {
-        if (container === "panel") {
-          const result = this.selectPanelPreview(tabId, previewId);
-          return result.ok ? { ok: true, reloaded: false } : { ok: false, error: result.error ?? "failed to select preview" };
-        }
-        return { ok: true, reloaded: false };
-      }
-      return this.transferMdContainer(tabId, record, container);
     }
 
     if (record.containerKind === container) {
@@ -2190,72 +2131,20 @@ class PreviewHost implements PreviewHostHandle {
       return { ok: true, reloaded: false };
     }
 
-    const oldContainer = record.window;
-    const wasVisibleSlotHolder = record.containerKind === "panel" && this.visiblePanelPreviewId.get(tabId) === previewId;
+    if (record.viewKind === "dom-md") {
+      return this.transferMdContainer(tabId, record, container);
+    }
 
-    let history: { entries: Array<{ url: string; title: string }>; index: number };
+    const wasVisibleSlotHolder = this.visiblePanelPreviewId.get(tabId) === previewId;
+    const opts: CreateWindowOpts = container === "window"
+      ? { previewId, ...this.cascadePosition(), onRedock: this.redockHandler(tabId, previewId) }
+      : { previewId };
     try {
-      history = oldContainer.webContents.getNavigationHistory();
-    } catch {
-      history = { entries: [], index: 0 };
-    }
-
-    let newWindow: PreviewWindowLike;
-    let newPanelView: PreviewPanelViewLike | undefined;
-    if (container === "panel") {
-      const view = this.deps.createPanelView({ previewId });
-      newWindow = view;
-      newPanelView = view;
-    } else {
-      // Cascade position is windows-only (D4) — mirrors openForTab's own new-window path.
-      const cascade = this.cascadePosition();
-      newWindow = this.deps.createWindow({ previewId, x: cascade.x, y: cascade.y, onRedock: this.redockHandler(tabId, previewId) });
-    }
-
-    // Swap BEFORE re-wiring: `wireWindow` captures its own epoch off
-    // `record.window`, so the new listeners must see the NEW container
-    // already in place — from this line on, every listener the OLD wiring
-    // installed stops matching `record.window` and becomes a no-op (D14).
-    record.window = newWindow;
-    record.containerKind = container;
-    record.panelView = newPanelView;
-    record.status = "loading";
-    this.wireWindow(record);
-
-    // The old container's death (and any of its late in-flight events —
-    // did-fail-load, render-process-gone, onClosed) is now safely a no-op
-    // for `record`: the epoch guard on every listener it registered no
-    // longer matches `record.window`.
-    if (!oldContainer.isDestroyed()) {
-      try {
-        oldContainer.destroy();
-      } catch (error) {
-        this.deps.logger.warn(`[preview] failed to destroy old container for ${previewId} during transfer`, error);
-      }
-    }
-
-    const newWc = record.window.webContents;
-    try {
-      if (history.entries.length > 0) {
-        await newWc.restoreNavigationHistory(history);
-      } else {
-        await newWc.loadURL(record.url);
-      }
+      const view = record.window.moveTo(container, opts);
+      record.panelView = container === "panel" ? view : undefined;
+      record.containerKind = container;
     } catch (error) {
-      record.status = "failed";
-      record.errorMessage = `transfer failed to restore preview: ${String(error)}`;
-      this.pushChanged(tabId);
-      return { ok: false, error: record.errorMessage };
-    }
-
-    const settled = await this.waitForSettle(record, OPEN_TIMEOUT_MS);
-    if (settled !== "ready") {
-      // Honest terminal state either way (timeout/load_failed/crashed) —
-      // never left dangling "loading"; recoverable via another BrowserOpen.
-      record.status = "failed";
-      record.errorMessage = record.errorMessage ?? "preview failed to load after transfer";
-      this.pushChanged(tabId);
-      return { ok: false, error: record.errorMessage };
+      return { ok: false, error: `Failed to move preview: ${String(error)}` };
     }
 
     if (container === "panel") {
@@ -2272,28 +2161,11 @@ class PreviewHost implements PreviewHostHandle {
       record.window.show();
     }
 
-    // stage 4: a transferred-in preview keeps its artifact file
-    // — re-arm on the record's unchanged realpath (no-op if still armed for
-    // it; the OLD container owns no watcher of its own, so no double-watch).
-    this.armWatcher(record);
     this.pushChanged(tabId);
-    return { ok: true, reloaded: true };
+    return { ok: true, reloaded: false };
   }
 
-  /**
-   * M3 (CUT.md CONTRACTS, GAP 1): the dom-md half of D14 transfer —
-   * simpler than the web path's `setContainer` body because a dom-md record
-   * has no `webContents`/navigation history to capture-and-restore and
-   * settles synchronously (no `waitForSettle`). `panel->window` creates the
-   * `MdPreviewWindowLike` up front (mirrors `openMarkdownTarget`'s own
-   * window-open branch) and, if this record held the visible panel slot,
-   * promotes the survivor (D5, mirrors the web path's `wasVisibleSlotHolder`
-   * handling). `window->panel` clears `record.mdWindow` BEFORE destroying
-   * the old window — `wireMdWindow` installs exactly one `onClosed` guard,
-   * and clearing the field first is what makes that guard a no-op for this
-   * expected teardown (mirrors the web path's own swap-before-destroy
-   * order) — then takes the visible panel slot (D5).
-   */
+  /** Native Markdown uses separate trusted renderers and reloads on transfer. */
   private async transferMdContainer(
     tabId: string,
     record: MdDomPreviewRecord,
@@ -2728,22 +2600,8 @@ class PreviewHost implements PreviewHostHandle {
   // ── window wiring (security invariants live here) ──
 
   /**
-   * D14 (96-P3, the ONLY permitted modification to this method — it stays
-   * the single security-wiring copy, D1): every listener below is wrapped in
-   * `guardContainerEpoch`, closing over `container`/`wc` as captured AT THIS
-   * CALL — a transfer swaps `record.window` to a fresh container and calls
-   * this method again for it, which makes every listener from a PRIOR call
-   * (still attached to the now-superseded container) an early-return no-op
-   * forever after. `setWindowOpenHandler`/`setPermissionRequestHandler`/
-   * `setPermissionCheckHandler`/`setDevicePermissionHandler`/`setDisplayMediaRequestHandler`/
-   * `setRequestGate` are deliberately NOT guarded: they are stateless deny-everything policy
-   * (or read live `record` fields shared across containers) with no "stale container" hazard to
-   * guard against. `setWindowOpenHandler`/`setPermissionRequestHandler` likewise.
-   * `onWillDownload` IS guarded: the adapter maps it to
-   * `session.on("will-download")`, which ACCUMULATES listeners on the
-   * per-preview session a transfer SHARES — a stale listener left on that
-   * session must fully no-op instead of cancelling/logging into the record
-   * that moved on.
+   * Listeners follow the live view across reparenting. They must ignore
+   * callbacks delivered after the record has been destroyed.
    */
   private wireWindow(record: WebPreviewRecord): void {
     const container = record.window;

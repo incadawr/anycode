@@ -34,6 +34,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { launchSmokeElectron } from "./smoke-electron-launch.mjs";
 import {
   closeSync,
   existsSync,
@@ -367,6 +368,18 @@ function countMatchingPixels(decoded, [r, g, b], tolerance) {
 function step1Prepare() {
   const ctx = {};
   const profile = mkdtempSync(join(tmpdir(), "anycode-panel-smoke-profile-"));
+  // Tab creation needs a selected connection even though this test never sends a turn.
+  const baseUrl = "http://127.0.0.1:9/v1";
+  writeFileSync(join(profile, "settings.json"), JSON.stringify({
+    version: 2,
+    provider: {
+      activeConnectionId: "fixture",
+      custom: [{ id: "custom:fixture", name: "Fixture", baseUrl, kind: "openai-compatible", models: ["fixture"] }],
+      connections: [{ id: "fixture", providerId: "custom:fixture", label: "Fixture", model: "fixture",
+        models: ["fixture"], transport: "openai-chat-completions", baseUrl, authOptional: true }],
+    },
+    tools: {}, permissions: { alwaysAllow: [] }, ui: { theme: "dark" }, security: { allowWeakSecretStorage: false },
+  }));
   ctx.profile = profile;
   ctx.profileUserDataDir = join(profile, "user-data");
   ctx.profileDbPath = join(profile, "db.sqlite");
@@ -388,11 +401,19 @@ async function step2LaunchApp(ctx) {
     ANYCODE_USER_DATA_DIR: ctx.profileUserDataDir,
     ANYCODE_DB_PATH: ctx.profileDbPath,
     ANYCODE_AUTOMATION_INFO: ctx.profileAutomationInfo,
+    ANYCODE_SETTINGS_PATH: join(ctx.profile, "settings.json"),
+    ANYCODE_SECRETS_PATH: join(ctx.profile, "secrets.json"),
+    ANYCODE_PROFILE_HOME: ctx.profile,
+    ANYCODE_CODEX_PROFILES_HOME: ctx.profile,
+    ANYCODE_SUBAGENTS_HOME: ctx.profile,
+    ANYCODE_MCP_IMPORT_HOME: ctx.profile,
+    ANYCODE_SKILLS_IMPORT_HOME: ctx.profile,
+    ANYCODE_TELEMETRY_DIR: join(ctx.profile, "telemetry"),
   };
   delete env.ANYCODE_WORKSPACE;
 
   const logFd = openSync(ctx.logPath, "a");
-  const child = spawn("pnpm", ["--filter", "@anycode/desktop", "dev"], {
+  const child = launchSmokeElectron(spawn, {
     cwd: repoRoot,
     env,
     stdio: ["ignore", logFd, logFd],
@@ -703,18 +724,12 @@ async function step6NegativeSmoke(ctx) {
   }
 }
 
-// ── step 7: transfer (M3 added POST .../container — this leg used
-// to be a SKIPPED placeholder claiming no such route existed; that note went
-// stale the moment M3 landed (step5 above already drives the SAME route for
-// the md preview). Replaced with a REAL driven leg proving the route is
-// viewKind-agnostic: it also transfers a "web" (html) preview, not just a
-// "dom-md" one — D14's `setContainer` never branches on viewKind. ──
-
+// A live HTML page must survive both moves, including its in-memory state.
 async function step7TransferCheck(ctx) {
   const toWindow = await apiOk(ctx, 7, "POST", `/tabs/${ctx.tabId}/previews/${encodeURIComponent(ctx.htmlPreviewId)}/container`, {
     target: "window",
   });
-  if (toWindow?.ok === true) {
+  if (toWindow?.ok === true && toWindow.reloaded === false) {
     record("html preview transfers to a window container via the automation route", "PASS", JSON.stringify(toWindow));
   } else {
     record("html preview transfers to a window container via the automation route", "FAIL", `response=${JSON.stringify(toWindow)}`);
@@ -723,7 +738,7 @@ async function step7TransferCheck(ctx) {
   const toPanel = await apiOk(ctx, 7, "POST", `/tabs/${ctx.tabId}/previews/${encodeURIComponent(ctx.htmlPreviewId)}/container`, {
     target: "panel",
   });
-  if (toPanel?.ok === true) {
+  if (toPanel?.ok === true && toPanel.reloaded === false) {
     record("html preview transfers back to the panel container (tidy end state)", "PASS", JSON.stringify(toPanel));
   } else {
     record("html preview transfers back to the panel container (tidy end state)", "FAIL", `response=${JSON.stringify(toPanel)}`);

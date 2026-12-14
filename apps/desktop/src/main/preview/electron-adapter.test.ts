@@ -159,6 +159,7 @@ class FakeWebContents extends EventEmitter {
     },
   };
   debugger = fakeDebugger();
+  focus = vi.fn();
   destroyedFlag = false;
   /** what the page reports as its title / URL. */
   pageTitle = "";
@@ -173,13 +174,8 @@ class FakeWebContents extends EventEmitter {
   navigationHistory = {
     entries: [] as Array<{ url: string; title: string }>,
     activeIndex: 0,
-    restoreCalls: [] as Array<{ entries: Array<{ url: string; title: string }>; index?: number }>,
     getAllEntries: (): Array<{ url: string; title: string }> => this.navigationHistory.entries,
     getActiveIndex: (): number => this.navigationHistory.activeIndex,
-    restore: (options: { entries: Array<{ url: string; title: string }>; index?: number }): Promise<void> => {
-      this.navigationHistory.restoreCalls.push(options);
-      return Promise.resolve();
-    },
   };
 
   loadURL(url: string): Promise<void> {
@@ -233,7 +229,9 @@ const { createdWindows } = vi.hoisted(() => ({
 }));
 
 class FakeBrowserWindow extends EventEmitter {
-  readonly webContents = new FakeWebContents();
+  readonly contentView = new FakeContentView();
+  readonly webContents = latestPanelView().webContents;
+  getContentSize(): [number, number] { return [850, 610]; }
   destroyed = false;
   shown = false;
   shownInactive = false;
@@ -324,7 +322,7 @@ vi.mock("electron", () => ({
       },
     }),
   },
-  BrowserWindow: FakeBrowserWindow,
+  BaseWindow: FakeBrowserWindow,
   WebContentsView: FakeWebContentsView,
 }));
 
@@ -343,19 +341,18 @@ function latestPanelView(): FakeWebContentsView {
 describe("createElectronPreviewWindow — webPreferences literal (cut §2.5, non-negotiable)", () => {
   it("creates the window with the frozen security webPreferences and no preload", () => {
     createElectronPreviewWindow({ previewId: "p1" });
-    const win = latestWindow();
-    expect(win.opts.webPreferences).toMatchObject({
+    expect(latestPanelView().opts.webPreferences).toMatchObject({
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
     });
-    expect(win.opts.webPreferences).not.toHaveProperty("preload");
+    expect(latestPanelView().opts.webPreferences).not.toHaveProperty("preload");
   });
 
   it("gives every preview its own partition, keyed by previewId", () => {
     createElectronPreviewWindow({ previewId: "alpha" });
     createElectronPreviewWindow({ previewId: "beta" });
-    const [a, b] = createdWindows.slice(-2);
+    const [a, b] = createdPanelViews.slice(-2);
     expect(a!.opts.webPreferences?.partition).toBe("preview-alpha");
     expect(b!.opts.webPreferences?.partition).toBe("preview-beta");
     expect(a!.opts.webPreferences?.partition).not.toBe(b!.opts.webPreferences?.partition);
@@ -767,15 +764,6 @@ describe("createElectronPreviewWindow — navigation history (D14, panel-track C
     });
   });
 
-  it("restoreNavigationHistory maps to navigationHistory.restore({entries, index})", async () => {
-    const win = createElectronPreviewWindow({ previewId: "nav-b" });
-    const fake = latestWindow();
-    const state = { entries: [{ url: "https://a.example/", title: "A" }], index: 0 };
-
-    await win.webContents.restoreNavigationHistory(state);
-
-    expect(fake.webContents.navigationHistory.restoreCalls).toEqual([state]);
-  });
 });
 
 describe("createElectronPreviewWindow — console/CDP string slicing (cut §1.3/F3)", () => {
@@ -940,7 +928,7 @@ describe("createElectronPanelView — WebContentsView construction (panel-track 
     expect(panel.isDestroyed()).toBe(true);
   });
 
-  it("shares getNavigationHistory/restoreNavigationHistory via the SAME wrapWebContents mapping as the window adapter (D14, 96-P3)", async () => {
+  it("shares getNavigationHistory via the SAME wrapWebContents mapping as the window adapter (D14, 96-P3)", async () => {
     const win = new FakeMainWindow();
     const panel = createElectronPanelView({ previewId: "panel-i" }, { getWindow: () => win as unknown as BrowserWindow });
     const view = latestPanelView();
@@ -952,9 +940,6 @@ describe("createElectronPanelView — WebContentsView construction (panel-track 
       index: 0,
     });
 
-    const state = { entries: [{ url: "file:///a.html", title: "A" }], index: 0 };
-    await panel.webContents.restoreNavigationHistory(state);
-    expect(view.webContents.navigationHistory.restoreCalls).toEqual([state]);
   });
 });
 
@@ -982,14 +967,13 @@ describe("createElectronPreviewWindow — stage 4", () => {
 
   it("regression pin: the frozen triple + partition unchanged alongside alwaysOnTop", () => {
     createElectronPreviewWindow({ previewId: "aot-pin" });
-    const win = latestWindow();
-    expect(win.opts.webPreferences).toMatchObject({
+    expect(latestPanelView().opts.webPreferences).toMatchObject({
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
       partition: "preview-aot-pin",
     });
-    expect(win.opts.webPreferences).not.toHaveProperty("preload");
+    expect(latestPanelView().opts.webPreferences).not.toHaveProperty("preload");
   });
 });
 
@@ -1072,7 +1056,7 @@ describe("createElectronPreviewWindow — pop-out title and Return to AnyCode", 
     expect(fake.title).toBe("myriad-dev.incadawr.dev");
 
     const event = { preventDefault: vi.fn() };
-    fake.emit("page-title-updated", event, "Reward FX Lab");
+    fake.webContents.emit("page-title-updated", event, "Reward FX Lab");
     expect(event.preventDefault).toHaveBeenCalled();
     expect(fake.title).toBe("Reward FX Lab");
   });
@@ -1223,5 +1207,55 @@ describe("console argument formatting", () => {
     await Promise.resolve();
     fake.webContents.debugger.emit("message", "Runtime.consoleAPICalled", { type: "warning", timestamp: 11, args: [{ type: "string", value: "later" }] });
     expect(messages).toEqual(["object [object Object]", "later"]);
+  });
+});
+
+describe("live preview transfers", () => {
+  it("moves the same view twice, unwires the retired shell and closes only on native close", () => {
+    const main = new FakeMainWindow();
+    const getWindow = () => main as unknown as BrowserWindow;
+    const opts = { previewId: "moving", onRedock: vi.fn() };
+    const adapter = createElectronPanelView(opts, { getWindow });
+    const view = latestPanelView();
+    const closed = vi.fn();
+    adapter.onClosed(closed);
+    adapter.setVisible(true);
+    for (let i = 0; i < 2; i++) {
+      expect(adapter.moveTo("window", opts)).toBe(adapter);
+      const shell = latestWindow();
+      expect(main.contentView.children).toEqual([]);
+      expect(shell.contentView.children).toEqual([view]);
+      expect(view.boundsCalls.at(-1)).toEqual({ x: 0, y: 0, width: 850, height: 610 });
+      expect(view.webContents.listenerCount("before-input-event")).toBe(1);
+      expect(adapter.moveTo("panel", opts)).toBe(adapter);
+      expect(main.contentView.children).toEqual([view]);
+      expect(view.visibleCalls.at(-1)).toBe(false);
+      expect(shell.destroyed).toBe(true);
+      expect(view.webContents.listenerCount("before-input-event")).toBe(0);
+      expect(view.webContents.listenerCount("context-menu")).toBe(0);
+      expect(view.webContents.closeCalls).toBe(0);
+      expect(view.webContents.debugger.detachCalls).toBe(0);
+      expect(closed).not.toHaveBeenCalled();
+    }
+    adapter.moveTo("window", opts);
+    latestWindow().destroy();
+    expect(view.webContents.closeCalls).toBe(1);
+    expect(view.webContents.debugger.detachCalls).toBe(1);
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  it("rolls back a failed dock without destroying the live pop-out", () => {
+    const main = new FakeMainWindow();
+    main.contentView.addChildView = () => { throw new Error("busy"); };
+    const opts = { previewId: "rollback" };
+    const adapter = createElectronPreviewWindow(opts, () => main as unknown as BrowserWindow);
+    const shell = latestWindow();
+    const view = latestPanelView();
+    expect(() => adapter.moveTo("panel", opts)).toThrow("busy");
+    expect(shell.destroyed).toBe(false);
+    expect(shell.contentView.children).toEqual([view]);
+    expect(view.visibleCalls.at(-1)).toBe(true);
+    expect(view.webContents.closeCalls).toBe(0);
+    adapter.destroy();
   });
 });

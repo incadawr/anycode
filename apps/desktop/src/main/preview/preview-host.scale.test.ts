@@ -91,9 +91,6 @@ class FakeWebContents implements PreviewWebContentsLike {
   getNavigationHistory(): { entries: Array<{ url: string; title: string }>; index: number } {
     return { entries: [], index: -1 };
   }
-  restoreNavigationHistory(): Promise<void> {
-    return Promise.resolve();
-  }
 
   fireDidFinishLoad(): void {
     for (const l of this.didFinishLoad) l();
@@ -101,6 +98,7 @@ class FakeWebContents implements PreviewWebContentsLike {
 }
 
 class FakeWindow implements PreviewWindowLike {
+  moveTo(): never { throw new Error("unexpected move"); }
   readonly webContents = new FakeWebContents();
   isDestroyed(): boolean {
     return false;

@@ -278,14 +278,14 @@ describe("MdLink adornments", () => {
     const html = renderInTab("see [the notes](notes.md) please", new Set());
     expect(html).toContain('<a class="md-link" href="notes.md"');
     expect(html).toContain("Reveal in folder");
-    expect(html).toContain('class="md-link-copy"');
+    expect(html).toContain('aria-label="Copy link"');
   });
 
   it("a link MINTED from prose renders bare — no reveal button, no copy button", () => {
     const html = renderInTab("I saved it to notes.md for you", new Set(["notes.md"]));
     expect(html).toContain('<a class="md-link" href="notes.md"');
     expect(html).not.toContain("Reveal in folder");
-    expect(html).not.toContain('class="md-link-copy"');
+    expect(html).not.toContain('aria-label="Copy link"');
   });
 
   it("a link minted from a codespan puts no <button> inside the <code> element", () => {

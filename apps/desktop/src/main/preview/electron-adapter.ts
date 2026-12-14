@@ -1,10 +1,6 @@
 /**
- * Production Electron adapter for PreviewHost (night-track wave-1 cut §2.5,
- * 96-A): the ONLY file in this slice that touches real Electron
- * primitives. `preview-host.ts` never imports "electron" — every test there
- * runs against the fakes in its own test file. This module's job is narrow:
- * construct a `BrowserWindow` with the frozen security webPreferences and
- * adapt its real events/methods onto `PreviewWindowLike`/`PreviewWebContentsLike`.
+ * Electron preview adapter. Both hosts own the same sandboxed WebContentsView
+ * for the page's entire lifetime. Only the native window around it is transient.
  *
  * Console/pageerror capture: Electron's public `console-message` webContents
  * event reports BOTH `console.error()` calls AND uncaught exceptions at the
@@ -25,20 +21,9 @@
  * BEFORE they ever reach preview-host.ts (F3) — the size bound this module
  * enforces is defense-in-depth on top of preview-host.ts's own re-slice.
  *
- * panel-track CUT.md §1 D3 (96-P1): `wrapWebContents` takes a raw
- * `Electron.WebContents` + a `registerCleanup` hook instead of owning a
- * `BrowserWindow` directly, so the SAME adapter mapping (it only ever touches
- * `webContents`, never the owning window) is shared by this file's window
- * adapter AND `panel-adapter.ts`'s new `WebContentsView` adapter — one copy
- * of the event-adaptation/security-mapping logic for both containers (D1's
- * "one wiring copy" invariant lives in preview-host.ts; this is the matching
- * "one adapter mapping" invariant). `attachPageErrorCapture` generalizes its
- * `win.once("closed", ...)` detach to the same `registerCleanup` hook —
- * `createElectronPreviewWindow` passes `(fn) => win.once("closed", fn)`, so
- * window behavior is byte-identical to before this refactor.
  */
 
-import { BrowserWindow, Menu, type NativeImage, type WebContents } from "electron";
+import { BaseWindow, Menu, WebContentsView, type BrowserWindow, type NativeImage, type WebContents } from "electron";
 import { formatConsoleArguments, type RemotePreview } from "./console-format.js";
 import type { PreviewConsoleEntry } from "../../shared/preview.js";
 import { isReturnShortcut, popoutTitle, returnMenuTemplate } from "./popout.js";
@@ -47,7 +32,7 @@ import {
   type CreateWindowOpts,
   type PreviewCapturedImage,
   type PreviewWebContentsLike,
-  type PreviewWindowLike,
+  type PreviewPanelViewLike,
 } from "./preview-host.js";
 
 /** Exported: md-window-adapter.ts (M3) reuses the SAME default preview-window sizing for the md-preview window (CUT.md M3 scope: "match electron-adapter.ts's preview-window conventions"). */
@@ -403,7 +388,6 @@ export function wrapWebContents(wc: WebContents, registerCleanup: (fn: () => voi
       entries: wc.navigationHistory.getAllEntries().map((entry) => ({ url: entry.url, title: entry.title })),
       index: wc.navigationHistory.getActiveIndex(),
     }),
-    restoreNavigationHistory: (state) => wc.navigationHistory.restore({ entries: state.entries, index: state.index }),
     // CDP access for the browser-control driver (main/preview/browser-control.ts).
     cdp: {
       send: (method, params) => {
@@ -425,70 +409,167 @@ export function wrapWebContents(wc: WebContents, registerCleanup: (fn: () => voi
   };
 }
 
-/** Real `BrowserWindow`-backed `PreviewWindowLike` (§2.5's frozen security invariants). */
-export function createElectronPreviewWindow(opts: CreateWindowOpts): PreviewWindowLike {
-  const win = new BrowserWindow({
-    width: DEFAULT_WIDTH,
-    height: DEFAULT_HEIGHT,
-    // stage 4 (always-on-top for
-    // preview windows): a preview window is a passive artifact viewer the user
-    // wants beside the app — 'floating' keeps it above the main window
-    // without fighting the OS focus (macOS floating level; Windows/Linux
-    // honor the flag best-effort).
-    alwaysOnTop: true,
-    ...(opts.x !== undefined && opts.y !== undefined ? { x: opts.x, y: opts.y } : {}),
+/** A floating BaseWindow has no renderer of its own. Reparenting the child
+ * preserves its JS heap, sessionStorage, navigation history and connections. */
+export function createElectronPreviewWindow(
+  opts: CreateWindowOpts,
+  getMainWindow: () => BrowserWindow | null = () => null,
+  initial: "window" | "panel" = "window",
+): PreviewPanelViewLike {
+  const view = new WebContentsView({
     webPreferences: {
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
-      // Unique, non-persistent session per preview: isolates cookies/storage
-      // between previews and keeps `setPermissionRequestHandler` scoped away
-      // from the main app window's (default) session.
       partition: `preview-${opts.previewId}`,
     },
   });
+  const wc = view.webContents;
+  const cleanups: Array<() => void> = [];
+  const closed: Array<() => void> = [];
+  let floating: BaseWindow | null = null;
+  let parent: BaseWindow | null = null;
+  let destroyed = false;
+  let visible = false;
 
-  // the window shows the page title (or host), never the app name,
-  // and offers "Return to AnyCode" (menu bar on Windows/Linux, right-click menu and
-  // Cmd/Ctrl+Shift+D everywhere) which re-docks the preview into the pane.
-  const wc = win.webContents;
-  const refreshTitle = (pageTitle?: string): void => {
-    if (win.isDestroyed()) {
-      return;
+  function setVisible(value: boolean): void {
+    view.setVisible(value);
+    visible = value;
+  }
+
+  function destroy(): void {
+    if (destroyed) return;
+    destroyed = true;
+    const shell = floating;
+    floating = null;
+    if (parent && !parent.isDestroyed()) parent.contentView.removeChildView(view);
+    parent = null;
+    for (const cleanup of cleanups) {
+      try { cleanup(); } catch { /* The debugger may already be detached. */ }
     }
-    win.setTitle(popoutTitle(pageTitle ?? wc.getTitle(), wc.getURL()));
+    if (!wc.isDestroyed()) wc.close();
+    if (shell && !shell.isDestroyed()) shell.destroy();
+    for (const listener of closed) listener();
+  }
+
+  const refreshTitle = (title?: string): void => {
+    if (floating && !floating.isDestroyed()) {
+      floating.setTitle(popoutTitle(title ?? wc.getTitle(), wc.getURL()));
+    }
   };
-  win.on("page-title-updated", (event, title) => {
+  wc.on("page-title-updated", (event, title) => {
     event.preventDefault();
     refreshTitle(title);
   });
   wc.on("did-navigate", () => refreshTitle());
   wc.on("did-finish-load", () => refreshTitle());
-  const onRedock = opts.onRedock;
-  if (onRedock !== undefined) {
-    const template = returnMenuTemplate(onRedock);
-    if (process.platform !== "darwin") {
-      win.setMenu(Menu.buildFromTemplate(template));
-    }
-    wc.on("context-menu", () => {
-      Menu.buildFromTemplate(template).popup({ window: win });
-    });
-    wc.on("before-input-event", (event, input) => {
-      if (isReturnShortcut(input)) {
-        event.preventDefault();
-        onRedock();
-      }
-    });
+
+  function fitToShell(shell: BaseWindow): void {
+    const [width = 0, height = 0] = shell.getContentSize();
+    view.setBounds({ x: 0, y: 0, width, height });
   }
 
-  return {
-    webContents: wrapWebContents(win.webContents, (fn) => win.once("closed", fn)),
-    isDestroyed: () => win.isDestroyed(),
-    destroy: () => win.destroy(),
-    show: () => win.show(),
-    showInactive: () => win.showInactive(),
-    onClosed: (listener) => {
-      win.once("closed", listener);
+  function createShell(options: CreateWindowOpts): BaseWindow {
+    const { x, y, onRedock } = options;
+    const shell = new BaseWindow({
+      width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT, alwaysOnTop: true, show: false,
+      ...(x !== undefined && y !== undefined ? { x, y } : {}),
+    });
+    const resize = (): void => {
+      if (floating !== shell || shell.isDestroyed()) return;
+      fitToShell(shell);
+    };
+    shell.on("resize", resize);
+    shell.on("show", resize);
+    shell.once("closed", () => {
+      // Returning to the panel retires just the shell, never the active view.
+      if (floating !== shell) return;
+      floating = null;
+      parent = null;
+      destroy();
+    });
+    if (onRedock) {
+      const template = returnMenuTemplate(() => { if (floating === shell) onRedock(); });
+      if (process.platform !== "darwin") shell.setMenu(Menu.buildFromTemplate(template));
+      const contextMenu = (): void => {
+        if (floating === shell) Menu.buildFromTemplate(template).popup({ window: shell });
+      };
+      const shortcut = (event: Electron.Event, input: Electron.Input): void => {
+        if (floating === shell && isReturnShortcut(input)) {
+          event.preventDefault();
+          onRedock();
+        }
+      };
+      wc.on("context-menu", contextMenu);
+      wc.on("before-input-event", shortcut);
+      shell.once("closed", () => {
+        wc.removeListener("context-menu", contextMenu);
+        wc.removeListener("before-input-event", shortcut);
+      });
+    }
+    return shell;
+  }
+
+  function attach(next: BaseWindow, popout: boolean): void {
+    if (next.isDestroyed() || destroyed || wc.isDestroyed()) throw new Error("Preview window is unavailable");
+    const previous = parent;
+    const previousShell = floating;
+    const wasVisible = visible;
+    setVisible(false);
+    try {
+      if (previous && !previous.isDestroyed()) previous.contentView.removeChildView(view);
+      next.contentView.addChildView(view);
+    } catch (error) {
+      if (popout) next.destroy();
+      if (previous && !previous.isDestroyed()) previous.contentView.addChildView(view);
+      setVisible(wasVisible);
+      throw error;
+    }
+    parent = next;
+    floating = popout ? next : null;
+    if (previousShell && !previousShell.isDestroyed()) previousShell.destroy();
+    if (popout) {
+      fitToShell(next);
+      setVisible(true);
+      refreshTitle();
+    }
+    // Panel visibility is controlled solely by PreviewHost.applyPanel().
+  }
+
+  const adapter: PreviewPanelViewLike = {
+    webContents: wrapWebContents(wc, (fn) => cleanups.push(fn)),
+    isDestroyed: () => destroyed || wc.isDestroyed(),
+    destroy,
+    onClosed: (fn) => closed.push(fn),
+    show: () => {
+      if (floating) {
+        floating.show();
+        wc.focus();
+      } else setVisible(true);
+    },
+    showInactive: () => floating ? floating.showInactive() : setVisible(true),
+    setBounds: (bounds) => view.setBounds(bounds),
+    setVisible,
+    moveTo: (kind, options) => {
+      if (destroyed || wc.isDestroyed()) throw new Error("Preview closed");
+      const next = kind === "window" ? createShell(options) : getMainWindow();
+      if (!next) throw new Error("Main window is unavailable");
+      attach(next, kind === "window");
+      return adapter;
     },
   };
+  try {
+    if (initial === "panel") {
+      const main = getMainWindow();
+      if (main) attach(main, false);
+      else setVisible(false);
+    } else {
+      adapter.moveTo("window", opts);
+      adapter.show();
+    }
+  } catch (error) {
+    destroy();
+    throw error;
+  }
+  return adapter;
 }

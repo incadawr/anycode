@@ -313,7 +313,6 @@ function makeFakeWc(): FakeWc {
     onConsoleMessage: () => {},
     setRequestGate: () => {},
     getNavigationHistory: () => ({ entries: [], index: 0 }),
-    restoreNavigationHistory: async () => {},
     fireDidFinishLoad: () => {
       for (const listener of finishListeners) listener();
     },
@@ -328,6 +327,7 @@ function makeFakePanel(): FakePanel {
   const closedListeners: Array<() => void> = [];
   return {
     webContents: makeFakeWc(),
+    moveTo: () => { throw new Error("unexpected move"); },
     isDestroyed: () => false,
     destroy: () => {
       for (const listener of closedListeners) listener();
@@ -345,6 +345,7 @@ function makeFakePanel(): FakePanel {
 function makeFakeWindow(): PreviewWindowLike {
   return {
     webContents: makeFakeWc(),
+    moveTo: () => { throw new Error("unexpected move"); },
     isDestroyed: () => false,
     destroy: () => {},
     show: () => {},

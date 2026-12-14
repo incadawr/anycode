@@ -2174,7 +2174,7 @@ void app.whenReady().then(async () => {
   // (owner default), matching the pre-96-E hardwired-true behavior byte-for-
   // byte when the setting has never been touched.
   previewHost = registerPreviewHost({
-    createWindow: (opts) => createElectronPreviewWindow(opts),
+    createWindow: (opts) => createElectronPreviewWindow(opts, () => win),
     // panel-track CUT.md §2.2/§3 96-P1: the container abstraction's other
     // half — a real WebContentsView attached to the SAME main window,
     // byte-identical frozen webPreferences/partition scheme (D2/D3).

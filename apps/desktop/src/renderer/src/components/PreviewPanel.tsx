@@ -102,18 +102,12 @@ export function PreviewPanel({ tabId: _dockTabId, previewId, onToast, publishBou
     });
   }
 
-  // D14 (96-P3): transfer this panel preview out into a window.
-  // `reloaded:false` (a same-container no-op) never reaches here because the
-  // button only ever requests "window" from an already-panel preview.
+  // Only surface the reload notice for a renderer that actually reloaded.
   function openInWindow(target: string): void {
     window.anycode.previewPanel
       .setContainer(tabId, target, "window")
       .then((result) => {
         if (!result.ok) {
-          // M1 interim (CUT.md Gap 3): a dom-md preview's "Open in
-          // window" honestly refuses until M3 wires the second renderer
-          // window — surfaced here (not just console) so the refusal is not
-          // silent to the user.
           console.warn("[PreviewPanel] setContainer failed", result.error);
           onToast("shell_error", result.error);
           return;

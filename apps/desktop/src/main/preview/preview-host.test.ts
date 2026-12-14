@@ -95,12 +95,9 @@ class FakeWebContents implements PreviewWebContentsLike {
   captureCalls = 0;
   /** Captured by `setRequestGate` — tests drive the F2 policy directly through this. */
   requestGate?: (req: { url: string; resourceType: string }) => Promise<boolean>;
-  /** D14 (96-P3): back/forward stack a test pre-loads before triggering a transfer. */
+  /** Back/forward stack of the live page. */
   navigationHistoryEntries: Array<{ url: string; title: string }> = [];
   navigationHistoryIndex = 0;
-  restoreNavigationHistoryCalls: Array<{ entries: Array<{ url: string; title: string }>; index: number }> = [];
-  restoreNavigationHistoryImpl: (state: { entries: Array<{ url: string; title: string }>; index: number }) => Promise<void> =
-    () => Promise.resolve();
 
   private didFinishLoad: Array<() => void> = [];
   private didFailLoad: Array<(code: number, desc: string, isMainFrame: boolean) => void> = [];
@@ -185,10 +182,6 @@ class FakeWebContents implements PreviewWebContentsLike {
   getNavigationHistory(): { entries: Array<{ url: string; title: string }>; index: number } {
     return { entries: this.navigationHistoryEntries, index: this.navigationHistoryIndex };
   }
-  restoreNavigationHistory(state: { entries: Array<{ url: string; title: string }>; index: number }): Promise<void> {
-    this.restoreNavigationHistoryCalls.push(state);
-    return this.restoreNavigationHistoryImpl(state);
-  }
 
   // ── test drivers (simulate Electron firing these events) ──
   fireDidFinishLoad(): void {
@@ -230,48 +223,12 @@ class FakeWebContents implements PreviewWebContentsLike {
   }
 }
 
-class FakeWindow implements PreviewWindowLike {
-  readonly webContents = new FakeWebContents();
-  destroyed = false;
-  shown = false;
-  shownInactive = false;
-  private closedListeners: Array<() => void> = [];
-
-  constructor(public readonly previewId: string) {}
-
-  isDestroyed(): boolean {
-    return this.destroyed;
-  }
-  destroy(): void {
-    if (this.destroyed) return;
-    this.destroyed = true;
-    for (const l of this.closedListeners) l();
-  }
-  show(): void {
-    this.shown = true;
-  }
-  showInactive(): void {
-    this.shownInactive = true;
-  }
-  onClosed(listener: () => void): void {
-    this.closedListeners.push(listener);
-  }
-  /** The user closes the window via native chrome — same observable effect as `destroy()`. */
-  simulateExternalClose(): void {
-    this.destroy();
-  }
-}
-
-/**
- * Fake panel container (panel-track CUT.md §3 96-P1 test plan): records
- * ORDERED `setBounds`/`setVisible` calls (a single combined log, `calls`) so
- * the visibility-matrix tests can assert `setBounds` happens BEFORE
- * `setVisible(true)`, plus the plain `PreviewWindowLike` surface `wireWindow`
- * itself drives (webContents, destroy, onClosed) — reused unchanged from
- * `FakeWindow`'s pattern so the "same wireWindow ran against it" proof is
- * apples-to-apples with the window suite.
- */
 class FakePanelView implements PreviewPanelViewLike {
+  moves: Array<{ kind: string; opts: CreateWindowOpts }> = [];
+  moveTo(kind: "panel" | "window", opts: CreateWindowOpts): this {
+    this.moves.push({ kind, opts });
+    return this;
+  }
   readonly webContents = new FakeWebContents();
   destroyed = false;
   shown = false;
@@ -308,6 +265,10 @@ class FakePanelView implements PreviewPanelViewLike {
     const last = [...this.calls].reverse().find((c) => c.kind === "setVisible");
     return last !== undefined && last.kind === "setVisible" ? last.visible : false;
   }
+}
+
+class FakeWindow extends FakePanelView implements PreviewWindowLike {
+  simulateExternalClose(): void { this.destroy(); }
 }
 
 /**
@@ -386,16 +347,6 @@ interface Rig {
   /** Mutable so a test can flip container mode mid-scenario; default "window" keeps the entire stage-1 suite byte-untouched. */
   displayModeValue: { value: "panel" | "window" };
   resolveArtifactImpl: (tabId: string, path: string) => Promise<{ realPath: string } | { failure: string }>;
-  /**
-   * D14 (96-P3) test hooks: `setContainer` creates the NEW container
-   * synchronously (before its first `await`), so a test that needs to
-   * pre-configure the fresh fake (e.g. make its `restoreNavigationHistory`
-   * reject) has no window to reach INTO before calling `setContainer` —
-   * these fire right after construction, closing that gap.
-   */
-  onWindowCreated?: (win: FakeWindow) => void;
-  onPanelViewCreated?: (view: FakePanelView) => void;
-  /** Same "fires right after construction" rationale as `onWindowCreated`/`onPanelViewCreated`. */
   onMdWindowCreated?: (win: FakeMdWindow) => void;
   /**
    * M4: in-memory dom-md source filesystem, keyed by REALPATH —
@@ -459,13 +410,11 @@ function makeRig(overrides?: Partial<PreviewHostDeps>): Rig {
       const win = new FakeWindow(opts.previewId);
       windows.push(win);
       rig.windowOpts.push(opts);
-      rig.onWindowCreated?.(win);
       return win;
     },
     createPanelView: (opts: CreateWindowOpts) => {
       const view = new FakePanelView(opts.previewId);
       panelViews.push(view);
-      rig.onPanelViewCreated?.(view);
       return view;
     },
     createMdWindow: (opts: { previewId: string; tabId: string }) => {
@@ -607,7 +556,7 @@ describe("PreviewHost — window security invariants (cut §2.5, non-negotiable)
     expect(wc.loadedUrls.length).toBeGreaterThan(0);
   });
 
-  it("after a container transfer the live listener still cancels and the superseded one fully no-ops", async () => {
+  it("a live transfer keeps one download listener and still cancels downloads", async () => {
     const rig = makeRig();
     const openPromise = rig.host.openForTab(TAB, { path: `${WORKSPACE_ROOT}/a.html` });
     await flush();
@@ -617,10 +566,7 @@ describe("PreviewHost — window security invariants (cut §2.5, non-negotiable)
     const oldWc = rig.windows[0]!.webContents;
     expect(oldWc.fireWillDownload("https://example.com/before.pdf").cancelled).toBe(true);
 
-    const transferPromise = rig.host.setContainer(TAB, previewId, "panel");
-    await flush();
-    rig.panelViews[0]!.webContents.fireDidFinishLoad();
-    await transferPromise;
+    await rig.host.setContainer(TAB, previewId, "panel");
 
     const downloadRingCount = (): number => {
       const console_ = rig.host.getConsole(TAB, previewId);
@@ -630,13 +576,7 @@ describe("PreviewHost — window security invariants (cut §2.5, non-negotiable)
     const ringBefore = downloadRingCount();
 
     // Stale listener on the superseded container: full no-op — no cancel, no ring entry.
-    const stale = rig.windows[0]!.webContents.fireWillDownload("https://example.com/stale.pdf");
-    expect(stale.cancelled).toBe(false);
-    expect(stale.savePaths).toEqual([]);
-    expect(downloadRingCount()).toBe(ringBefore);
-
-    // Live listener on the new container: still cancels and logs.
-    const live = rig.panelViews[0]!.webContents.fireWillDownload("https://example.com/after.pdf");
+    const live = oldWc.fireWillDownload("https://example.com/after.pdf");
     expect(live.cancelled).toBe(true);
     expect(live.savePaths).toEqual([]);
     expect(downloadRingCount()).toBe(ringBefore + 1);
@@ -2637,12 +2577,8 @@ describe("PreviewHost — the loopback grant stays pinned across reuse, transfer
   it("a panel<->window transfer keeps the grant narrow (same record, same pinned origin)", async () => {
     const rig = await openedLocalRig("http://localhost:5173/");
     const previewId = rig.windows[0]!.previewId;
-    const transfer = rig.host.setContainer(TAB, previewId, "panel");
-    await flush();
-    rig.panelViews[0]!.webContents.fireDidFinishLoad();
-    await transfer;
-
-    const gate = gateOf(rig.panelViews[0]!);
+    await rig.host.setContainer(TAB, previewId, "panel");
+    const gate = gateOf(rig.windows[0]!);
     await expect(gate({ url: "http://localhost:5173/api", resourceType: "xhr" })).resolves.toBe(true);
     await expect(gate({ url: "http://localhost:9999/", resourceType: "mainFrame" })).resolves.toBe(false);
   });
@@ -3716,140 +3652,59 @@ describe("PreviewHost — setContainer: D14 transfer window -> panel (96-P3)", (
     return { rig, previewId: result.ok ? result.value.previewId : "" };
   }
 
-  it("creates a panel view with the SAME previewId (partition continuity), destroys the old window, and the record SURVIVES", async () => {
+  it("keeps the original contents, history, security callbacks and page load across a round trip", async () => {
     const { rig, previewId } = await openedWindowRig();
-    const oldWindow = rig.windows[0]!;
-
-    const transferPromise = rig.host.setContainer(TAB, previewId, "panel");
-    await flush();
-    expect(rig.panelViews).toHaveLength(1);
-    expect(rig.panelViews[0]!.previewId).toBe(previewId); // same previewId => same partition upstream (D2)
-    expect(oldWindow.destroyed).toBe(true); // old container torn down as part of the transfer
-
-    rig.panelViews[0]!.webContents.fireDidFinishLoad();
-    const result = await transferPromise;
-
-    expect(result).toEqual({ ok: true, reloaded: true });
-    // Epoch-guarded onClosed proof: the OLD window's onClosed already fired
-    // (via destroy() above) yet the record is still in the map.
-    expect(rig.host.listForPanel(TAB).previews.map((p) => p.previewId)).toContain(previewId);
+    const view = rig.windows[0]!;
+    const wc = view.webContents;
+    const gate = wc.requestGate;
+    wc.navigationHistoryEntries = [{ url: "https://a.tld/", title: "First" }];
+    for (const kind of ["panel", "window", "panel"] as const) {
+      expect(await rig.host.setContainer(TAB, previewId, kind)).toEqual({ ok: true, reloaded: false });
+      expect(rig.host.listForPanel(TAB).previews[0]).toMatchObject({ previewId, container: kind, status: "ready" });
+    }
+    expect(view.moves.map(move => move.kind)).toEqual(["panel", "window", "panel"]);
+    expect(view.destroyed).toBe(false);
+    expect(rig.windows).toHaveLength(1);
+    expect(rig.panelViews).toHaveLength(0);
+    expect(wc.loadedUrls).toHaveLength(1);
+    expect(wc.getNavigationHistory().entries).toEqual([{ url: "https://a.tld/", title: "First" }]);
+    expect(wc.requestGate).toBe(gate);
+    expect(wc.windowOpenHandler?.({ url: "https://example.com/popup" })).toEqual({ action: "deny" });
+    expect(await new Promise<boolean>(resolve => wc.permissionRequestHandler?.("camera", resolve))).toBe(false);
   });
 
-  it("re-wires the new panel contents with the SAME security wiring (no second copy)", async () => {
-    const { rig, previewId } = await openedWindowRig();
-    const transferPromise = rig.host.setContainer(TAB, previewId, "panel");
-    await flush();
-    const view = rig.panelViews[0]!;
-
-    expect(view.webContents.windowOpenHandler?.({ url: "https://evil.example/popup" })).toEqual({ action: "deny" });
-    const granted = await new Promise<boolean>((resolve) => {
-      view.webContents.permissionRequestHandler?.("camera", resolve);
-    });
-    expect(granted).toBe(false);
-    expect(view.webContents.requestGate).toBeDefined();
-
-    view.webContents.fireDidFinishLoad();
-    const result = await transferPromise;
-    expect(result.ok).toBe(true);
-  });
-
-  it("captures history from the OLD contents and calls restoreNavigationHistory with it on the NEW contents", async () => {
-    const { rig, previewId } = await openedWindowRig();
-    const history = {
-      entries: [
-        { url: pathToFileURL(`${WORKSPACE_ROOT}/a.html`).href, title: "A" },
-        { url: pathToFileURL(`${WORKSPACE_ROOT}/other.html`).href, title: "Other" },
-      ],
-      index: 1,
-    };
-    rig.windows[0]!.webContents.navigationHistoryEntries = history.entries;
-    rig.windows[0]!.webContents.navigationHistoryIndex = history.index;
-
-    const transferPromise = rig.host.setContainer(TAB, previewId, "panel");
-    await flush();
-    expect(rig.panelViews[0]!.webContents.restoreNavigationHistoryCalls).toEqual([history]);
-
-    rig.panelViews[0]!.webContents.fireDidFinishLoad();
-    await transferPromise;
-  });
-
-  it("empty history falls back to loadURL(record.url), never calling restoreNavigationHistory", async () => {
-    const { rig, previewId } = await openedWindowRig();
-    // navigationHistoryEntries defaults to [] on the fake — no history captured for this preview.
-    const transferPromise = rig.host.setContainer(TAB, previewId, "panel");
-    await flush();
-
-    expect(rig.panelViews[0]!.webContents.restoreNavigationHistoryCalls).toEqual([]);
-    expect(rig.panelViews[0]!.webContents.loadedUrls).toContain(pathToFileURL(`${WORKSPACE_ROOT}/a.html`).href);
-
-    rig.panelViews[0]!.webContents.fireDidFinishLoad();
-    const result = await transferPromise;
-    expect(result).toEqual({ ok: true, reloaded: true });
-  });
-
-  it("consoleRing and consentedOrigins survive the transfer, and the NEW contents' request gate honors prior consent (security continuity)", async () => {
+  it("console ring and scoped consent survive the transfer", async () => {
     const { rig, previewId } = await openedWindowRig({ url: "https://a.tld/app", allowRemote: true });
     rig.windows[0]!.webContents.fireConsoleMessage("log", "hello-from-old-container");
 
-    const transferPromise = rig.host.setContainer(TAB, previewId, "panel");
-    await flush();
-    rig.panelViews[0]!.webContents.fireDidFinishLoad();
-    await transferPromise;
+    await rig.host.setContainer(TAB, previewId, "panel");
 
     const console_ = rig.host.getConsole(TAB, previewId);
     const entries = "entries" in console_ ? console_.entries : [];
     expect(entries.some((e) => e.message === "hello-from-old-container")).toBe(true);
 
-    const gate = rig.panelViews[0]!.webContents.requestGate!;
+    const gate = rig.windows[0]!.webContents.requestGate!;
     await expect(gate({ url: "https://a.tld/script.js", resourceType: "script" })).resolves.toBe(true);
     await expect(gate({ url: "https://other-origin.example/", resourceType: "xhr" })).resolves.toBe(false);
   });
 
-  it("late old-contents events after the swap (did-fail-load / render-process-gone) leave record status untouched", async () => {
+  it("keeps the original slot, status and contents when attachment fails", async () => {
     const { rig, previewId } = await openedWindowRig();
-    const oldWindow = rig.windows[0]!;
-
-    const transferPromise = rig.host.setContainer(TAB, previewId, "panel");
-    await flush();
-    rig.panelViews[0]!.webContents.fireDidFinishLoad();
-    await transferPromise;
-
-    expect(rig.host.listForPanel(TAB).previews.find((p) => p.previewId === previewId)?.status).toBe("ready");
-
-    // The old window is already destroyed, but its FakeWebContents can still
-    // fire late-arriving events synchronously — the epoch guard must no-op them.
-    oldWindow.webContents.fireDidFailLoad(-6, "ERR_FILE_NOT_FOUND");
-    oldWindow.webContents.fireRenderProcessGone("crashed");
-
-    expect(rig.host.listForPanel(TAB).previews.find((p) => p.previewId === previewId)?.status).toBe("ready");
+    rig.windows[0]!.moveTo = () => { throw new Error("unavailable"); };
+    expect(await rig.host.setContainer(TAB, previewId, "panel")).toMatchObject({ ok: false });
+    expect(rig.host.listForPanel(TAB).previews[0]).toMatchObject({ container: "window", status: "ready" });
+    expect(rig.host.listForPanel(TAB).visiblePanelPreviewId).toBeNull();
+    expect(rig.windows[0]!.destroyed).toBe(false);
   });
 
-  it("restoreNavigationHistory rejecting -> honest {ok:false} + status 'failed'", async () => {
+  it("keeps the original in-flight open and propagates a renderer crash during a move", async () => {
     const rig = makeRig();
-    rig.onPanelViewCreated = (view) => {
-      view.webContents.restoreNavigationHistoryImpl = () => Promise.reject(new Error("restore exploded"));
-    };
-    const opened = rig.host.openForTab(TAB, { path: `${WORKSPACE_ROOT}/a.html` });
+    const opening = rig.host.openForTab(TAB, { path: `${WORKSPACE_ROOT}/a.html` });
     await flush();
-    rig.windows[0]!.webContents.fireDidFinishLoad();
-    const openedResult = await opened;
-    const previewId = openedResult.ok ? openedResult.value.previewId : "";
-    rig.windows[0]!.webContents.navigationHistoryEntries = [{ url: "https://x.example/", title: "x" }];
-
-    const result = await rig.host.setContainer(TAB, previewId, "panel");
-    expect(result).toEqual({ ok: false, error: expect.any(String) });
-    expect(rig.host.listForPanel(TAB).previews.find((p) => p.previewId === previewId)?.status).toBe("failed");
-  });
-
-  it("a settle failure on the new container after a successful restore -> honest {ok:false} + status 'failed'", async () => {
-    const { rig, previewId } = await openedWindowRig();
-    const transferPromise = rig.host.setContainer(TAB, previewId, "panel");
-    await flush();
-    rig.panelViews[0]!.webContents.fireDidFailLoad(-6, "ERR_FILE_NOT_FOUND");
-    const result = await transferPromise;
-
-    expect(result).toEqual({ ok: false, error: expect.any(String) });
-    expect(rig.host.listForPanel(TAB).previews.find((p) => p.previewId === previewId)?.status).toBe("failed");
+    const view = rig.windows[0]!;
+    expect(await rig.host.setContainer(TAB, view.previewId, "panel")).toEqual({ ok: true, reloaded: false });
+    view.webContents.fireRenderProcessGone("crashed");
+    expect(await opening).toMatchObject({ ok: false, errorKind: "crashed" });
   });
 });
 
@@ -3864,21 +3719,13 @@ describe("PreviewHost — setContainer: D14 transfer panel -> window (96-P3)", (
     return { rig, previewId: result.ok ? result.value.previewId : "" };
   }
 
-  it("creates a window, destroys the old panel view, clears the visible slot, and show()s the new window", async () => {
+  it("shows the live panel view in a window and clears the visible slot", async () => {
     const { rig, previewId } = await openedPanelRig();
-    const oldView = rig.panelViews[0]!;
-    expect(rig.host.listForPanel(TAB).visiblePanelPreviewId).toBe(previewId);
-
-    const transferPromise = rig.host.setContainer(TAB, previewId, "window");
-    await flush();
-    expect(rig.windows).toHaveLength(1);
-    expect(oldView.destroyed).toBe(true);
-
-    rig.windows[0]!.webContents.fireDidFinishLoad();
-    const result = await transferPromise;
-
-    expect(result).toEqual({ ok: true, reloaded: true });
-    expect(rig.windows[0]!.shown).toBe(true);
+    const view = rig.panelViews[0]!;
+    expect(await rig.host.setContainer(TAB, previewId, "window")).toEqual({ ok: true, reloaded: false });
+    expect(view.destroyed).toBe(false);
+    expect(view.shown).toBe(true);
+    expect(rig.windows).toHaveLength(0);
     expect(rig.host.listForPanel(TAB).visiblePanelPreviewId).toBeNull();
   });
 
@@ -3899,10 +3746,7 @@ describe("PreviewHost — setContainer: D14 transfer panel -> window (96-P3)", (
     const secondId = secondResult.ok ? secondResult.value.previewId : "";
     expect(rig.host.listForPanel(TAB).visiblePanelPreviewId).toBe(secondId);
 
-    const transferPromise = rig.host.setContainer(TAB, secondId, "window");
-    await flush();
-    rig.windows[0]!.webContents.fireDidFinishLoad();
-    await transferPromise;
+    await rig.host.setContainer(TAB, secondId, "window");
 
     expect(rig.host.listForPanel(TAB).visiblePanelPreviewId).toBe(firstId);
   });
@@ -3924,10 +3768,7 @@ describe("PreviewHost — setContainer: D14 transfer panel -> window (96-P3)", (
     const secondId = secondResult.ok ? secondResult.value.previewId : "";
     expect(rig.host.listForPanel(TAB).visiblePanelPreviewId).toBe(secondId); // first is hidden
 
-    const transferPromise = rig.host.setContainer(TAB, firstId, "window");
-    await flush();
-    rig.windows[0]!.webContents.fireDidFinishLoad();
-    await transferPromise;
+    await rig.host.setContainer(TAB, firstId, "window");
 
     expect(rig.host.listForPanel(TAB).visiblePanelPreviewId).toBe(secondId); // untouched
   });
@@ -4914,12 +4755,8 @@ describe("PreviewHost — hidden pane preview and pop-out re-dock", () => {
 
     rig.windowOpts[0]!.onRedock!();
     await flush();
-    rig.panelViews[0]!.webContents.fireDidFinishLoad();
-    await flush();
-
-    expect(rig.panelViews).toHaveLength(1);
     expect(rig.host.listForPanel(TAB).previews[0]).toMatchObject({ previewId, container: "panel" });
-    expect(rig.windows[0]!.destroyed).toBe(true);
+    expect(rig.windows[0]!.destroyed).toBe(false);
   });
 
   it("a window opened by 'Open in window' (panel -> window transfer) also carries the re-dock handler", async () => {
@@ -4930,11 +4767,10 @@ describe("PreviewHost — hidden pane preview and pop-out re-dock", () => {
     rig.panelViews[0]!.webContents.fireDidFinishLoad();
     const result = await opened;
     const previewId = result.ok ? result.value.previewId : "";
-    rig.onWindowCreated = (win) => queueMicrotask(() => win.webContents.fireDidFinishLoad());
 
     const moved = await rig.host.setContainer(TAB, previewId, "window");
 
     expect(moved.ok).toBe(true);
-    expect(rig.windowOpts[0]!.onRedock).toBeTypeOf("function");
+    expect(rig.panelViews[0]!.moves[0]!.opts.onRedock).toBeTypeOf("function");
   });
 });

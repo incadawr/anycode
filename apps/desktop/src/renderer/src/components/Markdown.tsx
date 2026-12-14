@@ -30,7 +30,8 @@ import type { ReactNode } from "react";
 import type { Token, Tokens } from "marked";
 import { decodeMarkedText, fenceLabel, lexMarkdown } from "../markdown/lex.js";
 import { focusExistingPreview } from "../dock/dock-store.js";
-import { isLocalMdHref, resolveDocRelative } from "../markdown/doc-links.js";
+import { IconButton } from "../ui/index.js";
+import { isLocalMdHref, localFileUrlPath, resolveDocRelative } from "../markdown/doc-links.js";
 import { classifyHtmlToken } from "../markdown/html-token.js";
 import { findPathSpans } from "../markdown/path-spans.js";
 import {
@@ -267,7 +268,7 @@ function extensionOfHref(href: string): string {
  * qualify; main resolves the relative form against the tab's workspace.
  */
 function isLocalFileHref(href: string): boolean {
-  if (href.startsWith("#")) {
+  if (!href || href.startsWith("#") || /^[\\/]{2}/.test(href)) {
     return false;
   }
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(href) && !/^[a-zA-Z]:[/\\]/.test(href)) {
@@ -625,20 +626,21 @@ export function InlineTokens({ tokens, linkify = true }: { tokens: Token[]; link
             // read). A remote/URL image keeps the honest alt-text label —
             // CSP blocks remote loads, and a broken-image glyph is worse
             // than an honest label.
-            if (isInlinePreviewHref(t.href)) {
-              return <ArtifactPreview key={index} path={t.href} alt={t.text} />;
+            const path = localFileUrlPath(t.href) ?? t.href;
+            if (isInlinePreviewHref(path)) {
+              return <ArtifactPreview key={index} path={path} alt={t.text} />;
             }
-            if (isLocalFileHref(t.href)) {
+            if (isLocalFileHref(path)) {
               return (
                 <span key={index} className="md-image-alt">
-                  Image: {t.text || t.href}
-                  <ArtifactReveal path={t.href} />
+                  Image: {t.text || path}
+                  <ArtifactReveal path={path} />
                 </span>
               );
             }
             return (
               <span key={index} className="md-image-alt">
-                Image: {t.text || t.href}
+                Image: {t.text || path}
               </span>
             );
           }
@@ -727,26 +729,9 @@ function Table({ table }: { table: Tokens.Table }) {
   );
 }
 
-/**
- * Real anchor (keyboard-focusable, Enter fires click) whose click is guarded:
- * navigation is prevented (a naked anchor would navigate this frameless window
- * away). For a local `.html`/`.htm`/`.md` artifact the click opens/reopens it
- * in the PreviewHost window instead (night-track wave-1, owner ask) — a
- * dedicated copy-icon button next to the link keeps the old copy-on-click
- * affordance reachable. Every other local/remote link keeps the original
- * copy-href behavior, with a transient "Copied" hint beside it for 1.5 s.
- * `title={href}` doubles as an honest destination preview. Opening remote
- * links in the browser is a parked main-side follow-up (`setWindowOpenHandler`
- * + `shell.openExternal`); this behavior stays correct even after that lands.
- *
- * M2: inside a native md-doc preview (`MdDocContext` set), a LOCAL
- * `.md` link REPLACES this preview's content in place (MD_PREVIEW_NAVIGATE)
- * instead of opening a NEW preview via `artifacts.preview` — every other
- * link (remote, `.html`/`.htm`, non-md local) keeps the exact chat behavior
- * below unchanged, context or not (CUT.md CONTRACTS: "other local links keep
- * chat behavior"). `mdDoc === null` (chat) makes this branch dead code, byte-
- * identical to pre-M2.
- */
+/** Local documents use PreviewHost, images go through the consent-checked
+ * artifact opener and other local files are revealed without executing them.
+ * Keep the original URL intact for the clipboard and for non-local links. */
 /**
  * `adorned` (slice 2, default `true`): whether this link carries its
  * sibling affordances — the copy-link button, the "Copied" hint, and the
@@ -766,21 +751,34 @@ function MdLink({ href, children, adorned = true }: { href: string; children: Re
   const api = typeof window !== "undefined" ? window.anycode?.artifacts : undefined;
   const copied = copy.linkTarget === href;
   const [previewError, setPreviewError] = useState<string | null>(null);
-  const previewable = isPreviewableArtifactHref(href) && tabId !== null && api !== undefined;
+  const target = localFileUrlPath(href) ?? href;
+  const local = isLocalFileHref(target);
+  const actionable = local && tabId !== null && api !== undefined;
 
-  const onClick = (event: { preventDefault: () => void }): void => {
+  const onClick = async (event: { preventDefault: () => void }): Promise<void> => {
     event.preventDefault();
-    if (mdDoc !== null && isLocalMdHref(href)) {
-      mdDoc.onOpenMdLink(href);
+    if (mdDoc !== null && isLocalMdHref(target)) {
+      mdDoc.onOpenMdLink(target);
       return;
     }
-    if (isPreviewableArtifactHref(href) && tabId !== null && api !== undefined) {
-      void api.preview(tabId, href).then((result) => {
+    if (!actionable) {
+      copy.copyLink(href);
+      return;
+    }
+    const path = mdDoc ? resolveDocRelative(mdDoc.docDir, target) ?? target : target;
+    try {
+      if (isPreviewableArtifactHref(path)) {
+        const result = await api.preview(tabId, path);
         if (result.ok) focusExistingPreview(tabId, result.value.previewId);
         setPreviewError(result.ok ? null : result.error);
-      });
-    } else {
-      copy.copyLink(href);
+      } else {
+        const result = OPENABLE_IMAGE_EXTENSIONS.has(extensionOfHref(path))
+          ? await api.open(tabId, path)
+          : await api.reveal(tabId, path);
+        setPreviewError(result.ok ? null : artifactActionFailureMessage(result.reason));
+      }
+    } catch {
+      setPreviewError(artifactActionFailureMessage("io_error"));
     }
   };
 
@@ -789,20 +787,17 @@ function MdLink({ href, children, adorned = true }: { href: string; children: Re
       <a className="md-link" href={href} title={href} onClick={onClick}>
         {children}
       </a>
-      {adorned && previewable && (
-        <button
-          type="button"
+      {adorned && actionable && (
+        <IconButton
           className="md-link-copy"
-          aria-label="Copy link"
-          title="Copy link"
+          label="Copy link"
           onClick={() => copy.copyLink(href)}
-        >
-          {copied ? <Check /> : <Copy />}
-        </button>
+          icon={copied ? <Check /> : <Copy />}
+        />
       )}
       {adorned && copied && <span className="md-copied-hint">Copied</span>}
       {previewError !== null && <span className="md-artifact-error">{previewError}</span>}
-      {adorned ? (isInlinePreviewHref(href) ? <ArtifactPreview path={href} /> : isLocalFileHref(href) ? <ArtifactReveal path={href} /> : null) : null}
+      {adorned ? (isInlinePreviewHref(target) ? <ArtifactPreview path={target} /> : local ? <ArtifactReveal path={target} /> : null) : null}
     </>
   );
 }

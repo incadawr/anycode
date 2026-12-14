@@ -51,7 +51,7 @@ export const PREVIEW_SET_CONTAINER_CHANNEL = "anycode:preview-set-container";
 export type PreviewContainerKind = "panel" | "window";
 // payload: { tabId: string; previewId: string; container: PreviewContainerKind }
 export type PreviewSetContainerResult =
-  | { ok: true; reloaded: boolean } // reloaded=false for a same-container select no-op
+  | { ok: true; reloaded: boolean } // Live web transfers and same-container selections never reload.
   | { ok: false; error: string };
 
 // push (main→renderer), per affected tab, on every record-set mutation (open-settle, status
