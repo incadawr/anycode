@@ -1,5 +1,5 @@
 import { isValidWriteMask } from "@anycode/core/permissions/write-mask";
-import { Button } from "../ui/index.js";
+import { IconButton, SelectControl, InputControl, Switch, Button, EmptyState } from "../ui/index.js";
 /**
  * Grouped always-allow rules editor (Settings "Permissions" pane, slice
  * P7.16 §4.1/§5 W3, design/slice-P7.16-cut.md). Replaces the flat
@@ -188,6 +188,7 @@ export function PermissionsEditor({ store = useSettingsStore }: PermissionsEdito
   // classifier control state — initialized from the stored
   // record, kept as plain strings, submitted through setPatch on Save.
   const storedClassifier = snapshot?.settings.permissions.classifier;
+  const [savingClassifier, setSavingClassifier] = useState(false);
   const [classifierEnabled, setClassifierEnabled] = useState(storedClassifier?.enabled ?? false);
   const [classifierKind, setClassifierKind] = useState<"command" | "model">(
     storedClassifier?.kind === "model" ? "model" : "command",
@@ -216,6 +217,27 @@ export function PermissionsEditor({ store = useSettingsStore }: PermissionsEdito
   const invalidWriteMask = ["Write", "Edit", "MultiEdit"].includes(toolInput.trim()) && patternInput.trim() !== "" && !isValidWriteMask(patternInput.trim(), home);
   const canAdd = !readOnly && canSubmitPermissionAdd(toolInput) && !invalidWriteMask;
 
+  const classifierDraft = buildClassifierRecord(classifierKind, {
+    command: classifierCommand,
+    connectionId: classifierConnectionId,
+    model: classifierModel,
+  });
+  async function saveClassifier(record: PermissionClassifierSettings | null) {
+    setSavingClassifier(true);
+    try {
+      // null clears a stored classifier across the bridge, undefined is skipped.
+      const result = await store.getState().setPatch({
+        permissions: { alwaysAllow: rules, classifier: record as PermissionClassifierSettings },
+      });
+      return result.ok;
+    } catch {
+      store.getState().setNotice("Could not save classifier settings. Try again.");
+      return false;
+    } finally {
+      setSavingClassifier(false);
+    }
+  }
+
   async function handleAdd(): Promise<void> {
     const result = await submitPermissionAdd(store, toolInput, patternInput, home);
     if (result?.ok) {
@@ -233,9 +255,7 @@ export function PermissionsEditor({ store = useSettingsStore }: PermissionsEdito
       <div className="settings-section-title">Always-allow rules</div>
 
       {groups.length === 0 && (
-        <div className="settings-rule-empty">
-          No rules yet — use "Always allow" on a permission prompt to add one.
-        </div>
+        <EmptyState inline title={`No rules yet — use "Always allow" on a permission prompt to add one.`} />
       )}
 
       {groups.length > 0 && (
@@ -258,15 +278,12 @@ export function PermissionsEditor({ store = useSettingsStore }: PermissionsEdito
                           <span className="settings-rule-allpill">all uses</span>
                         )}
                       </span>
-                      <button
+                      <IconButton
                         type="button"
                         className="settings-rule-remove"
-                        aria-label={ruleRemoveAriaLabel(rule)}
+                        label={ruleRemoveAriaLabel(rule)}
                         disabled={readOnly}
-                        onClick={() => void handleRemove(rule)}
-                      >
-                        <X />
-                      </button>
+                        onClick={() => void handleRemove(rule)} icon={<X />} />
                     </div>
                   ))}
                 </div>
@@ -277,7 +294,7 @@ export function PermissionsEditor({ store = useSettingsStore }: PermissionsEdito
       )}
 
       <div className="settings-rule-add">
-        <input
+        <InputControl
           type="text"
           list={RULE_ADD_DATALIST_ID}
           className="settings-field-input settings-rule-add-tool"
@@ -292,9 +309,9 @@ export function PermissionsEditor({ store = useSettingsStore }: PermissionsEdito
             <option key={name} value={name} />
           ))}
         </datalist>
-        <input
+        <InputControl
           type="text"
-          className="settings-field-input settings-mcp-name settings-rule-add-pattern"
+          className="settings-field-input settings-rule-add-pattern"
           placeholder="Pattern (optional)"
           aria-label="Pattern"
           value={patternInput}
@@ -317,22 +334,27 @@ export function PermissionsEditor({ store = useSettingsStore }: PermissionsEdito
         can only turn an "ask" into an "allow"; it never denies, and a failing
         or slow classifier always falls back to asking.
       */}
-      <div className="settings-section-title">Ask-zone classifier</div>
-      <label className="settings-toggle-row">
-        <input
-          type="checkbox"
-          checked={classifierEnabled}
-          disabled={readOnly}
-          onChange={(e) => setClassifierEnabled(e.target.checked)}
-        />
-        <span>Classify ask-zone Bash commands (default off)</span>
-      </label>
+      <div className="settings-section-title">Bash commands</div>
+      <Switch
+        label="Let a classifier approve commands"
+        description="Shares pending commands and recent messages."
+        checked={classifierEnabled}
+        disabled={readOnly || savingClassifier}
+        onCheckedChange={async (enabled) => {
+          if (!enabled && storedClassifier?.enabled) {
+            const saved = await saveClassifier({ ...storedClassifier, enabled: false });
+            if (!saved) return;
+          }
+          setClassifierEnabled(enabled);
+        }}
+      />
       {classifierEnabled && (
-        <div className="settings-classifier-kind">
-          <select
+        <div className="settings-field-row settings-field-row--wrap">
+          <SelectControl
+            className="settings-field-input settings-rule-add-tool"
             aria-label="Classifier kind"
             value={classifierKind}
-            disabled={readOnly}
+            disabled={readOnly || savingClassifier}
             onChange={(e) => setClassifierKind(e.target.value === "model" ? "model" : "command")}
           >
             {CLASSIFIER_KIND_OPTIONS.map((option) => (
@@ -340,82 +362,63 @@ export function PermissionsEditor({ store = useSettingsStore }: PermissionsEdito
                 {option.label}
               </option>
             ))}
-          </select>
+          </SelectControl>
           {classifierKind === "command" ? (
-            <input
+            <InputControl
               type="text"
-              className="settings-field-input settings-mcp-name"
-              placeholder="Command (e.g. /opt/da --json)"
+              className="settings-field-input"
+              placeholder="/opt/da --json"
               aria-label="Classifier command"
               value={classifierCommand}
-              disabled={readOnly}
+              disabled={readOnly || savingClassifier}
               onChange={(e) => setClassifierCommand(e.target.value)}
             />
           ) : (
             <>
-              <input
+              <InputControl
                 type="text"
-                className="settings-field-input settings-mcp-name"
-                placeholder="Connection (optional — the model must live on it; other connections: classifier off)"
+                className="settings-field-input"
+                placeholder="Connection ID (optional)"
                 aria-label="Classifier connection"
                 value={classifierConnectionId}
-                disabled={readOnly}
+                disabled={readOnly || savingClassifier}
                 onChange={(e) => setClassifierConnectionId(e.target.value)}
               />
-              <input
+              <InputControl
                 type="text"
-                className="settings-field-input settings-mcp-name"
-                placeholder="Model (optional — default: this session's)"
+                className="settings-field-input"
+                placeholder="Session model (default)"
                 aria-label="Classifier model"
                 value={classifierModel}
-                disabled={readOnly}
+                disabled={readOnly || savingClassifier}
                 onChange={(e) => setClassifierModel(e.target.value)}
               />
             </>
           )}
-          <Button size="sm" variant="primary"
-            type="button"
-            disabled={readOnly || buildClassifierRecord(classifierKind, {
-              command: classifierCommand,
-              connectionId: classifierConnectionId,
-              model: classifierModel,
-            }) === undefined}
-            onClick={() => {
-              const record = buildClassifierRecord(classifierKind, {
-                command: classifierCommand,
-                connectionId: classifierConnectionId,
-                model: classifierModel,
-              });
-              if (record !== undefined) {
-                void store.getState().setPatch({ permissions: { alwaysAllow: rules, classifier: record } });
-              }
-            }}
-          >
-            Save
-          </Button>
-          <Button size="sm" variant="secondary"
-            type="button"
-            disabled={readOnly || storedClassifier === undefined}
-            onClick={() => {
-              // null crosses the bridge (deepMerge skips undefined), and the
-              // schema's .catch(undefined) drops the record: classifier off.
-              void store.getState().setPatch({
-                permissions: { alwaysAllow: rules, classifier: null as unknown as PermissionClassifierSettings },
-              });
-              setClassifierEnabled(false);
-              setClassifierCommand("");
-              setClassifierConnectionId("");
-              setClassifierModel("");
-            }}
-          >
-            Remove
-          </Button>
-        </div>
-      )}
-      {classifierEnabled && (
-        <div className="settings-hint">
-          Privacy: the classifier receives every ask-zone shell command and your last
-          messages; a failing or slow classifier just falls back to asking.
+          <div className="settings-field-row">
+            <Button size="sm" variant="primary"
+              type="button"
+              disabled={readOnly || savingClassifier || !classifierDraft}
+              onClick={() => { if (classifierDraft) void saveClassifier(classifierDraft); }}
+            >
+              {storedClassifier?.enabled ? "Save" : "Save & enable"}
+            </Button>
+            {storedClassifier && (
+              <Button size="sm" variant="secondary"
+                type="button"
+                disabled={readOnly || savingClassifier}
+                onClick={async () => {
+                  if (!await saveClassifier(null)) return;
+                  setClassifierEnabled(false);
+                  setClassifierCommand("");
+                  setClassifierConnectionId("");
+                  setClassifierModel("");
+                }}
+              >
+                Remove
+              </Button>
+            )}
+          </div>
         </div>
       )}
     </section>

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { IconAuto, IconBuild } from "../components/icons.js";
+import { IconAuto, IconBuild, IconChevron } from "../components/icons.js";
 import {
   AnchoredPanel,
   Badge,
   Banner,
   Button,
+  ToolbarButton,
   Chip,
   ContextRing,
   CountPill,
@@ -12,19 +13,27 @@ import {
   EmptyState,
   IconButton,
   Input,
+  InputControl,
   Modal,
   RunningStack,
   Popover,
   Menu,
   MenuItem,
+  MenuRow,
+  MenuSurface,
   MenuSeparator,
   SearchInput,
   SegmentedControl,
+  SegmentGroup,
+  SegmentButton,
   Select,
+  SelectControl,
   Checkbox,
+  ChoiceControl,
   RadioGroup,
   Switch,
   Textarea,
+  TextareaControl,
   Toast,
   ToastStack,
   ToolCard,
@@ -180,6 +189,13 @@ export function Gallery(): React.ReactElement {
         </header>
 
         <Section title="Button">
+          <Row label="Toolbar">
+            <ToolbarButton aria-label="Build" aria-pressed={true}><IconBuild /></ToolbarButton>
+            <ToolbarButton variant="selector">Model <IconChevron /></ToolbarButton>
+            <ToolbarButton variant="send" disabled aria-label="Send"><IconAuto /></ToolbarButton>
+            <ToolbarButton variant="stop" aria-label="Stop"><IconClose /></ToolbarButton>
+            <TextareaControl embedded aria-label="Draft" placeholder="Draft" />
+          </Row>
           <Row label="variants">
             <Button variant="primary">Primary</Button>
             <Button variant="secondary">Secondary</Button>
@@ -224,6 +240,14 @@ export function Gallery(): React.ReactElement {
             <Chip label="selected" selected />
             <Chip label="disabled" disabled />
             <Chip mode="yolo" selected />
+          </Row>
+          <Row label="compact mode chip">
+            {(["plan", "build", "auto", "yolo"] as AccessMode[]).map((m) => (
+              <Chip key={m} mode={m} compact>
+                <span>{m}</span>
+                <IconChevron size={12} />
+              </Chip>
+            ))}
           </Row>
         </Section>
 
@@ -301,12 +325,49 @@ export function Gallery(): React.ReactElement {
               placeholder="Describe the change…"
             />
             <SearchInput label="Search sessions" value={search} onValueChange={setSearch} />
+            <div className="ak-field">
+              <label className="ak-field__label" htmlFor="gallery-control-input">
+                External label · InputControl
+              </label>
+              <InputControl id="gallery-control-input" placeholder="Labelled outside the control" />
+            </div>
+            <div className="ak-field">
+              <label className="ak-field__label" htmlFor="gallery-control-select">
+                External label · SelectControl
+              </label>
+              <SelectControl id="gallery-control-select" defaultValue="auto">
+                <optgroup label="Automatic">
+                  <option value="auto">Auto</option>
+                </optgroup>
+                <optgroup label="Manual">
+                  <option value="input">Per input token</option>
+                  <option value="output">Per output token</option>
+                </optgroup>
+              </SelectControl>
+            </div>
+            <div className="ak-field">
+              <label className="ak-field__label" htmlFor="gallery-control-textarea">
+                External label · TextareaControl
+              </label>
+              <TextareaControl
+                id="gallery-control-textarea"
+                mono
+                tall
+                placeholder="Labelled outside the control"
+              />
+            </div>
           </div>
         </Section>
 
         <Section title="Switch / SegmentedControl">
+          <Row label="Controlled">
+            <SegmentGroup aria-label="View mode">
+              <SegmentButton aria-pressed={true}>Rendered</SegmentButton>
+              <SegmentButton aria-pressed={false} disabled>Source</SegmentButton>
+            </SegmentGroup>
+          </Row>
           <Row label="switch">
-            <Switch checked={switchOn} onCheckedChange={setSwitchOn} label="Auto-update" />
+            <Switch checked={switchOn} onCheckedChange={setSwitchOn} label="Auto-update" description="Check for updates automatically." />
             <Switch checked={false} onCheckedChange={() => undefined} label="Off" />
             <Switch checked={false} onCheckedChange={() => undefined} label="Disabled" disabled />
           </Row>
@@ -344,6 +405,16 @@ export function Gallery(): React.ReactElement {
             <Checkbox label="Indeterminate" indeterminate checked={checkboxMixed} onCheckedChange={setCheckboxMixed} />
             <Checkbox label="Disabled" disabled />
           </Row>
+          <Row label="control">
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "var(--sp-1)" }}>
+              <ChoiceControl type="checkbox" checked={checkboxOn} onChange={event => setCheckboxOn(event.target.checked)} />
+              External label
+            </label>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "var(--sp-1)" }}>
+              <ChoiceControl type="radio" name="gallery-choice-control" value="light" checked={radioValue === "light"} onChange={() => setRadioValue("light")} />
+              External radio
+            </label>
+          </Row>
           <RadioGroup
             label="Theme"
             options={[
@@ -380,6 +451,22 @@ export function Gallery(): React.ReactElement {
             <ContextRing value={0.78} tone="warn" label="78% of context used" />
             <ContextRing value={0.95} tone="bad" label="95% of context used" />
           </Row>
+          <Row label="ring sizes">
+            <ContextRing value={0.42} size={14} label="42% of context used, 14px" />
+            <ContextRing value={0.42} label="42% of context used, 20px" />
+            <ContextRing value={0.42} size={28} label="42% of context used, 28px" />
+          </Row>
+          <Row label="ring · inline decorative">
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "var(--text-3)" }}>
+              <ContextRing value={0.42} size={14} tone="inherit" decorative />42% ctx
+            </span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "var(--warning)" }}>
+              <ContextRing value={0.78} size={14} tone="inherit" decorative />78% ctx
+            </span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "var(--danger)" }}>
+              <ContextRing value={0.95} size={14} tone="inherit" decorative />95% ctx
+            </span>
+          </Row>
           <EmptyState
             title="No sessions yet"
             description="Start a session to see your conversations here."
@@ -390,6 +477,10 @@ export function Gallery(): React.ReactElement {
             title="No MCP servers configured yet"
             description="Add a server to see it here."
           />
+          <Row label="inline">
+            <EmptyState inline title="No MCP servers configured yet." />
+            <EmptyState inline title="No matching shortcuts." description="Try another query." />
+          </Row>
         </Section>
 
         <Section title="Overlays">
@@ -404,6 +495,12 @@ export function Gallery(): React.ReactElement {
               <MenuSeparator />
               <MenuItem label="yolo" description="no prompts" disabled onSelect={() => undefined} />
             </Menu>
+          </Row>
+          <Row label="Controlled rows">
+            <MenuSurface aria-label="View options">
+              <MenuRow role="menuitemradio" aria-checked={true}>Current view</MenuRow>
+              <MenuRow role="menuitemcheckbox" aria-checked={false} disabled>Show details</MenuRow>
+            </MenuSurface>
           </Row>
           <AnchoredPanel open={panelOpen} onClose={() => setPanelOpen(false)} anchorRef={panelAnchor} title="Background tasks" align="start">
             <p style={{ margin: 0 }}>Anchored panel: a non-modal dialog attached to its trigger.</p>
@@ -435,6 +532,15 @@ export function Gallery(): React.ReactElement {
             <Toast status="error" message="Connection lost (error alias)" onDismiss={() => undefined} />
             <Toast status="info" message="Update available" action={{ label: "Reload", onClick: () => undefined }} />
             <Toast status="info" message="Auto-closing in 4s" duration={4000} onAutoHide={() => undefined} />
+            {/* Notice stacks keep their own a11y name and unmount on the exit
+                keyframe: the root reports its animation name. */}
+            <Toast
+              status="warn"
+              message="Cannot compact while this session is busy"
+              dismissLabel="Dismiss notice"
+              onDismiss={() => undefined}
+              onAnimationEnd={() => undefined}
+            />
           </Row>
         </Section>
       </div>

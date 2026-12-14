@@ -81,7 +81,7 @@ import {
   type ProfilePhase,
 } from "./profile-loader.js";
 import "../profile-pane.css";
-import { Button } from "../ui/index.js";
+import { Button, EmptyState, Switch, SegmentGroup, SegmentButton } from "../ui/index.js";
 
 // ── bridge (DI, same ethic as SkillsPane's SkillsBridge) ──
 
@@ -832,7 +832,7 @@ function ProfileRebuildRow({ busy, onRebuild }: { busy: boolean; onRebuild: () =
           <span className="profile-rebuild-hint">
             Rebuild re-reads every telemetry file from scratch — on a large folder this takes a while.
           </span>
-          <button
+          <Button variant="danger" size="sm"
             type="button"
             className="profile-rebuild-action profile-rebuild-confirm"
             disabled={busy}
@@ -842,22 +842,22 @@ function ProfileRebuildRow({ busy, onRebuild }: { busy: boolean; onRebuild: () =
             }}
           >
             Rebuild now
-          </button>
-          <button type="button" className="profile-rebuild-action" onClick={() => setArmed(false)}>
+          </Button>
+          <Button variant="ghost" size="sm" type="button" className="profile-rebuild-action" onClick={() => setArmed(false)}>
             Cancel
-          </button>
+          </Button>
         </>
       ) : (
         <>
           <span className="profile-rebuild-hint">Numbers look wrong?</span>
-          <button
+          <Button variant="ghost" size="sm"
             type="button"
             className="profile-rebuild-action"
             disabled={busy}
             onClick={() => setArmed(true)}
           >
             Rebuild the stats cache
-          </button>
+          </Button>
         </>
       )}
     </div>
@@ -972,19 +972,17 @@ function ProfileBody({ result, now, onToggle, onReveal, telemetryBusy, backlogPr
 /** Segmented Today / 7 days / 30 days / All control (design §S7 item 4) — a pure client-side re-render, never an IPC call. */
 function PeriodControl({ period, onChange }: { period: ProfilePeriod; onChange: (period: ProfilePeriod) => void }) {
   return (
-    <div className="profile-period-control" role="group" aria-label="Stats period">
+    <SegmentGroup className="profile-period-control" aria-label="Stats period">
       {PROFILE_PERIODS.map((p) => (
-        <button
+        <SegmentButton
           key={p.period}
-          type="button"
-          className={`profile-period-button${p.period === period ? " profile-period-button-active" : ""}`}
           aria-pressed={p.period === period}
           onClick={() => onChange(p.period)}
         >
           {p.label}
-        </button>
+        </SegmentButton>
       ))}
-    </div>
+    </SegmentGroup>
   );
 }
 
@@ -1099,7 +1097,7 @@ function ToolsAndModelsColumn({
     <div className="profile-top-tools">
       <div className="settings-section-title">Tools</div>
       {summary.tools.length === 0 ? (
-        <div className="settings-mcp-empty">No tool calls recorded yet.</div>
+        <EmptyState inline title="No tool calls recorded yet." />
       ) : (
         <ul className="profile-top-list">
           {summary.tools.map((t) => (
@@ -1115,7 +1113,7 @@ function ToolsAndModelsColumn({
 
       <div className="settings-section-title profile-models-title">Models</div>
       {summary.models.length === 0 ? (
-        <div className="settings-mcp-empty">No model usage recorded yet.</div>
+        <EmptyState inline title="No model usage recorded yet." />
       ) : (
         <>
           <ul className="profile-models-list">
@@ -1150,36 +1148,24 @@ function TelemetryToggleBlock({
 }) {
   const disabled = isTelemetryToggleHeld(view, telemetryBusy);
   return (
-    <div className="profile-telemetry-block settings-field-row">
-      <button
-        type="button"
-        role="switch"
-        aria-checked={view.telemetryEnabled}
-        aria-label={view.telemetryEnabled ? "Disable telemetry" : "Enable telemetry"}
-        className={`settings-switch${view.telemetryEnabled ? " settings-switch-on" : ""}`}
+    <div className="profile-telemetry-block settings-field">
+      <Switch
+        label="Telemetry for newly started tasks"
+        description="A project .anycode/config.json telemetry section overrides this per workspace."
+        checked={view.telemetryEnabled}
         disabled={disabled}
-        onClick={onToggle}
-      >
-        <span className="settings-switch-thumb" />
-      </button>
-      <div className="profile-telemetry-copy">
-        <span className="settings-switch-caption">
-          Telemetry {view.telemetryEnabled ? "on" : "off"} — applies to newly started tasks.
+        onCheckedChange={() => onToggle()}
+      />
+      {view.killSwitchActive && (
+        <span className="profile-telemetry-killswitch">
+          Disabled by ANYCODE_TELEMETRY env kill-switch.
         </span>
-        <span className="profile-telemetry-note">
-          A project .anycode/config.json telemetry section overrides this per workspace.
-        </span>
-        {view.killSwitchActive && (
-          <span className="profile-telemetry-note profile-telemetry-killswitch">
-            Disabled by ANYCODE_TELEMETRY env kill-switch.
-          </span>
-        )}
-        <div className="profile-telemetry-reveal-row">
-          <Button size="sm" className="profile-reveal-button" onClick={onReveal}>
-            Reveal telemetry folder
-          </Button>
-          <span className="profile-telemetry-dir">{view.dir}</span>
-        </div>
+      )}
+      <div className="profile-telemetry-reveal-row">
+        <Button size="sm" className="profile-reveal-button" onClick={onReveal}>
+          Reveal telemetry folder
+        </Button>
+        <span className="profile-telemetry-dir">{view.dir}</span>
       </div>
     </div>
   );

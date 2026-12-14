@@ -15,7 +15,7 @@
 import { OpenCodeGoQuota } from "./OpenCodeGoQuota.js";
 import { isOpenCodeGoConnection } from "../../../shared/opencode-go-quota.js";
 import { ProviderIcon } from "./ProviderIcon.js";
-import { Button } from "../ui/index.js";
+import { MenuSurface, MenuRow, Button, IconButton } from "../ui/index.js";
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { CatalogSummaryEntry, ProviderConnection, ProviderHealthStatus, SecretKey, SecretStatus } from "../../../shared/settings.js";
@@ -476,22 +476,19 @@ export function ConnectionTile({
       </button>
 
       <div className="connection-tile-menu" ref={menuRootRef} onKeyDown={onMenuKeyDown}>
-        <button
-          type="button"
+        <IconButton
           ref={menuTriggerRef}
           className="connection-tile-menu-trigger"
           aria-haspopup="menu"
           aria-expanded={menuOpen}
-          aria-label={`${displayName} actions`}
+          label={`${displayName} actions`}
           disabled={readOnly}
           onClick={() => setMenuOpen((o) => !o)}
-        >
-          <Ellipsis aria-hidden="true" />
-        </button>
+          icon={<Ellipsis aria-hidden="true" />}
+        />
         {menuOpen && !confirmingDelete && (
-          <div className="connection-tile-menu-popover" role="menu" aria-label={`${displayName} actions`}>
-            <button
-              type="button"
+          <MenuSurface className="connection-tile-menu-popover" aria-label={`${displayName} actions`}>
+            <MenuRow
               ref={firstMenuItemRef}
               role="menuitem"
               className="connection-tile-menu-item"
@@ -501,9 +498,8 @@ export function ConnectionTile({
               }}
             >
               <Pencil aria-hidden="true" /> Edit
-            </button>
-            <button
-              type="button"
+            </MenuRow>
+            <MenuRow
               role="menuitem"
               className="connection-tile-menu-item"
               onClick={() => {
@@ -512,9 +508,8 @@ export function ConnectionTile({
               }}
             >
               {replaceKeyLabel}
-            </button>
-            <button
-              type="button"
+            </MenuRow>
+            <MenuRow
               role="menuitem"
               className="connection-tile-menu-item"
               disabled={checking || !credentialStatus?.set || checkHint !== undefined}
@@ -525,25 +520,24 @@ export function ConnectionTile({
               }}
             >
               Check
-            </button>
+            </MenuRow>
             {checkHint && <p className="connection-tile-check-hint connection-tile-confirm-text">{checkHint}</p>}
-            <button
-              type="button"
+            <MenuRow
               role="menuitem"
               className="connection-tile-menu-item connection-tile-menu-danger"
               onClick={() => setConfirmingDelete(true)}
             >
               <Trash aria-hidden="true" /> Delete
-            </button>
-          </div>
+            </MenuRow>
+          </MenuSurface>
         )}
         {menuOpen && confirmingDelete && (
-          <div className="connection-tile-menu-popover connection-tile-confirm" role="menu" aria-label={`Confirm delete ${displayName}`}>
+          <MenuSurface className="connection-tile-menu-popover connection-tile-confirm" aria-label={`Confirm delete ${displayName}`}>
             <p className="connection-tile-confirm-text">Delete this connection?</p>
             <div className="connection-tile-confirm-actions">
-              <button type="button" ref={confirmCancelRef} className="settings-button" onClick={() => setConfirmingDelete(false)}>
+              <Button type="button" ref={confirmCancelRef} onClick={() => setConfirmingDelete(false)}>
                 Cancel
-              </button>
+              </Button>
               <Button variant="danger"
                 type="button"
 
@@ -555,7 +549,7 @@ export function ConnectionTile({
                 Delete
               </Button>
             </div>
-          </div>
+          </MenuSurface>
         )}
       </div>
     </div>

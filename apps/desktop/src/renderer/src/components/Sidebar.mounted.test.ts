@@ -17,7 +17,7 @@ import type { SessionSummary } from "../../../shared/tabs.js";
 import { usePendingResumes } from "../pending-resumes.js";
 import { useTabsStore } from "../tabs-store.js";
 import { useTabStatusStore } from "../tab-status-store.js";
-import { Sidebar } from "./Sidebar.js";
+import { Sidebar, SIDEBAR_SEARCH_EVENT } from "./Sidebar.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -241,5 +241,54 @@ it("enables the project escalation switch only after opening tasks is allowed an
     await act(async () => item("Allow agents to open tasks here").click());
     expect(escalation.disabled).toBe(true);
     expect(escalation.getAttribute("aria-checked")).toBe("false");
+  } finally { await act(async () => root.unmount()); container.remove(); }
+});
+
+it("keeps the filter field's hooks on the kit SearchInput: legacy class, ⌘F focus, clear-to-focus", async () => {
+  (window as unknown as { anycode: unknown }).anycode = { listSessions: async () => [session("sA"), session("sB")] };
+  const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
+  const noop = () => {};
+  try {
+    await act(async () => root.render(createElement(Sidebar, { tabs: [], activeTabId: null, onRenameRequest: noop, onSelectTab: noop, onCloseTab: noop, onTabCreated: noop, onFocusTab: noop, onOpenSettings: noop, collapsed: false, onToggleCollapsed: noop })));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const input = container.querySelector<HTMLInputElement>(".sidebar-search-input")!;
+    // The kit field, with the automation/TaskRenameDialog hook on the input itself.
+    expect(input).not.toBeNull();
+    expect(input.classList.contains("ak-control")).toBe(true);
+    expect(input.closest(".ak-search")).not.toBeNull();
+    expect(input.getAttribute("aria-label")).toBe("Filter tasks");
+    // ⌘F / palette seam still reaches the real input through the kit ref.
+    window.dispatchEvent(new Event(SIDEBAR_SEARCH_EVENT));
+    expect(document.activeElement).toBe(input);
+    // Typing filters; the kit clear affordance replaces the hand-rolled × and keeps focus.
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => { setValue.call(input, "sA"); input.dispatchEvent(new Event("input", { bubbles: true })); });
+    expect(Array.from(container.querySelectorAll<HTMLButtonElement>(".sidebar-row")).map((row) => row.querySelector(".sidebar-row-title")?.textContent)).toEqual(["sA"]);
+    const clear = container.querySelector<HTMLButtonElement>('[aria-label="Clear filter"]')!;
+    expect(clear.classList.contains("ak-iconbtn")).toBe(true);
+    await act(async () => clear.click());
+    expect(input.value).toBe("");
+    expect(document.activeElement).toBe(input);
+  } finally { await act(async () => root.unmount()); container.remove(); }
+});
+
+it("renders the sidebar's panel icon controls through the kit IconButton, keeping their layout hooks", async () => {
+  (window as unknown as { anycode: unknown }).anycode = { listSessions: async () => [session("history")] };
+  useTabsStore.getState().addTab({ tabId: "t", workspace: "/w" });
+  const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
+  const noop = () => {};
+  try {
+    await act(async () => root.render(createElement(Sidebar, { tabs: useTabsStore.getState().tabs, activeTabId: "t", onRenameRequest: noop, onSelectTab: noop, onCloseTab: noop, onTabCreated: noop, onFocusTab: noop, onOpenSettings: noop, collapsed: false, onToggleCollapsed: noop })));
+    const kitControl = (selector: string) => {
+      const button = container.querySelector<HTMLButtonElement>(selector);
+      expect(button, selector).not.toBeNull();
+      expect(button!.classList.contains("ak-iconbtn"), selector).toBe(true);
+      expect(button!.getAttribute("aria-label"), selector).toBeTruthy();
+    };
+    kitControl(".sidebar-group-menu-button");
+    kitControl(".sidebar-row-menu-button");
+    kitControl(".sidebar-row-close");
+    kitControl(".sidebar-row-delete");
+    kitControl(".sidebar-collapse");
   } finally { await act(async () => root.unmount()); container.remove(); }
 });

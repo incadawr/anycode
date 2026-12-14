@@ -64,7 +64,7 @@ try {
     } finally { db.close(); }
   };
   async function verify(engine,boundaries) {
-    await poll(() => evaluate(`document.querySelector('button[aria-label="Switch engine"]')?.textContent === ${JSON.stringify(`${engine} ▾`)}`));
+    await poll(() => evaluate(`document.querySelector('button[aria-label="Switch engine"]')?.textContent === ${JSON.stringify(engine)}`));
     await poll(async () => (await evaluate("document.querySelectorAll('[data-block-id^=\"engine-boundary:\"]').length")) === boundaries);
     const runtime = readRuntime();
     assert.equal(runtime.row.engine_id,engine);
@@ -142,7 +142,7 @@ try {
     }
     await evaluate(`(() => { const select = document.querySelector('select[aria-label="Target engine and model"]'); const option = [...select.options].find(option => option.textContent.startsWith(${JSON.stringify(engine === "core" ? "Core ·" : engine === "codex" ? "Codex ·" : "Claude ·")})); select.value = option.value; select.dispatchEvent(new Event('change', {bubbles:true})); })()`);
     await evaluate("[...document.querySelectorAll('[role=dialog] button')].find(button => button.textContent === 'Switch engine').click()");
-    await poll(() => evaluate(`document.querySelector('button[aria-label="Switch engine"]')?.textContent === ${JSON.stringify(`${engine} ▾`)}`));
+    await poll(() => evaluate(`document.querySelector('button[aria-label="Switch engine"]')?.textContent === ${JSON.stringify(engine)}`));
     boundaries++;
     assert.equal(await evaluate("document.querySelectorAll('[data-block-id^=\"engine-boundary:\"]').length"), boundaries);
     const db = new DatabaseSync(join(profile, "db.sqlite"), { readOnly: true });

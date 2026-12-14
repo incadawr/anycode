@@ -108,6 +108,11 @@ function buttonByText(text: string): HTMLButtonElement {
   return button as HTMLButtonElement;
 }
 
+/** The kit confirm modal, identified by its visible title (dialogs are named by `aria-labelledby`). */
+function confirmDialog(title = "Discard unsaved roles?"): HTMLDialogElement | null {
+  return [...container.querySelectorAll("dialog")].find((dialog) => dialog.textContent?.includes(title)) ?? null;
+}
+
 /** The `…` popover trigger; menu items only exist while it is open. */
 function menuTrigger(): HTMLButtonElement {
   const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Profile actions"]');
@@ -323,7 +328,7 @@ describe("Profile actions menu", () => {
     try {
       await openMenu();
       await click(buttonByText("Delete"));
-      expect(document.activeElement).toBe(container.querySelector(".git-confirm-cancel"));
+      expect(document.activeElement).toBe(container.querySelector("dialog .ak-modal__foot button"));
       await act(async () => {
         container.querySelector("dialog")!.dispatchEvent(new Event("cancel", { bubbles: false, cancelable: true }));
       });
@@ -676,7 +681,7 @@ describe("One save clears the unsaved-changes guard", () => {
     expect(container.textContent).toContain("Roles saved.");
     guard!(() => { actions.push("left"); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    expect(container.querySelector('[aria-label="Discard unsaved roles?"]')).toBeNull();
+    expect(confirmDialog()).toBeNull();
     expect(actions).toEqual(["left"]);
   });
 });
@@ -792,7 +797,7 @@ describe("Discard and navigation regressions", () => {
       await act(async () => { requestPane(); });
       await click(buttonByText("Cancel"));
       await act(async () => { requestPane(); });
-      expect(container.querySelector('[aria-label="Discard unsaved roles?"]')).not.toBeNull();
+      expect(confirmDialog()).not.toBeNull();
       await click(buttonByText("Cancel"));
       await act(async () => { window.dispatchEvent(new CustomEvent(SETTINGS_ADD_CONNECTION_EVENT)); });
       await click(buttonByText("Cancel"));
@@ -802,7 +807,7 @@ describe("Discard and navigation regressions", () => {
       await click(container.querySelector<HTMLButtonElement>('#settings-tab-roles')!);
       await act(async () => type(container.querySelector<HTMLInputElement>('[aria-label="Max parallel children"]')!, "5"));
       await act(async () => { window.dispatchEvent(new CustomEvent(SETTINGS_ADD_CONNECTION_EVENT)); });
-      expect(container.querySelector('[aria-label="Discard unsaved roles?"]')).not.toBeNull();
+      expect(confirmDialog()).not.toBeNull();
       await click(buttonByText("Discard changes"));
       expect(container.querySelector('[aria-label="Add connection"]')).not.toBeNull();
     } finally {
@@ -822,7 +827,7 @@ describe("Discard and navigation regressions", () => {
       const cap = container.querySelector<HTMLInputElement>('[aria-label="Max parallel children"]')!;
       await act(async () => type(cap, "5"));
       await click(container.querySelector<HTMLButtonElement>('#settings-tab-tools')!);
-      expect(container.querySelector('[aria-label="Discard unsaved roles?"]')).not.toBeNull();
+      expect(confirmDialog()).not.toBeNull();
       await click(buttonByText("Cancel"));
       expect(cap.value).toBe("5");
       await click(container.querySelector<HTMLButtonElement>('#settings-tab-tools')!);

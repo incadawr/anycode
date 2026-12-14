@@ -20,7 +20,8 @@ import type { ReactNode } from "react";
 import type { SubagentSubStatus } from "../store.js";
 import { buildChildStackHead, type ChildBadgeKind } from "../child-layout.js";
 import { formatSubagentCounters } from "./ToolCallCard.js";
-import { Maximize, X } from "./icons.js";
+import { Check, Dot, Maximize, Pause, Stop, X } from "./icons.js";
+import { IconButton } from "../ui/index.js";
 
 /** One stack row: the child's own Agent-card snapshot (§3.3: agentType/model/counters come straight off it) plus its collapsed `childBadgeKind` badge. */
 export interface ChildSplitRow {
@@ -44,12 +45,12 @@ export interface ChildSplitPaneProps {
   children: ReactNode;
 }
 
-const BADGE_GLYPH: Record<ChildBadgeKind, string> = {
-  waiting_permission: "⏸",
-  running: "●",
-  error: "✕",
-  done: "✓",
-  cancelled: "■",
+const BADGE_GLYPH: Record<ChildBadgeKind, ReactNode> = {
+  waiting_permission: <Pause />,
+  running: <Dot />,
+  error: <X />,
+  done: <Check />,
+  cancelled: <Stop />,
   unknown: "?",
 };
 
@@ -118,12 +119,8 @@ export function ChildSplitPane({ rows, expandedId, onExpandRow, onExitSplit, onC
         ) : (
           <ChildSplitHeadRoster total={head.total} running={head.running} />
         )}
-        <button type="button" className="child-split-head-expand" aria-label="Expand to full screen" onClick={onExitSplit}>
-          <Maximize />
-        </button>
-        <button type="button" className="child-split-head-close" aria-label="Close subagents panel" onClick={onClose}>
-          <X />
-        </button>
+        <IconButton label="Expand to full screen" className="child-split-head-expand" icon={<Maximize />} onClick={onExitSplit} />
+        <IconButton label="Close subagents panel" className="child-split-head-close" icon={<X />} onClick={onClose} />
       </div>
 
       {head.kind === "roster" && (

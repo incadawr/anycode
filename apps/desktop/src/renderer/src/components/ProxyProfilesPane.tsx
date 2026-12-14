@@ -17,7 +17,7 @@
  * Tests are `.test.ts` (node, no jsdom — see ProxySection's docstring), so the
  * pane's rules live in exported pure helpers.
  */
-import { Button } from "../ui/index.js";
+import { Button, EmptyState } from "../ui/index.js";
 import { useState } from "react";
 import { useStore } from "zustand";
 import type { AnycodeSettings } from "../../../shared/settings.js";
@@ -121,9 +121,7 @@ export function ProxyProfilesPane({ store = useSettingsStore }: ProxyProfilesPan
         <div className="settings-section-title">Proxy profiles</div>
 
         {profiles.length === 0 ? (
-          <div className="settings-mcp-empty">
-            No proxy profiles yet. Create one here, then pick it on a connection or an engine.
-          </div>
+          <EmptyState inline title="No proxy profiles yet. Create one here, then pick it on a connection or an engine." />
         ) : (
           <div className="settings-mcp-list">
             {profiles.map((profile) => {

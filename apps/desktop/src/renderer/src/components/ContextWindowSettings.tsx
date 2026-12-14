@@ -1,4 +1,4 @@
-import { Button, IconButton } from "../ui/index.js";
+import { InputControl, Button, IconButton } from "../ui/index.js";
 import { useEffect, useRef, useState } from "react";
 import type { ProviderConnection, SettingsSnapshot } from "../../../shared/settings.js";
 import { contextWindowTokensField, modelOverrideFor } from "../../../shared/model-overrides.js";
@@ -53,13 +53,13 @@ export default function ContextWindowSettings({ snapshot, connection, model, ini
     onCancel={(event) => { event.preventDefault(); onClose(); }}>
     <div className="connection-drawer-header">
       <span className="connection-drawer-title">Context window</span>
-      <IconButton className="connection-drawer-close" label="Close" onClick={onClose} icon={<X aria-hidden="true" />} />
+      <IconButton className="connection-drawer-close" label="Close" onClick={onClose} icon={<X size={14} />} />
     </div>
     <form className="connection-drawer-body" onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <p className="settings-field-hint">Model: {model}</p>
       <label className="settings-field">
         <span className="settings-field-label">Context window (tokens)</span>
-        <input ref={inputRef} className="settings-field-input" aria-label="Context window (tokens)"
+        <InputControl ref={inputRef} className="settings-field-input" aria-label="Context window (tokens)"
           type="number" min={1024} max={1000000} step={1} value={raw} disabled={snapshot.readOnly || saving}
           placeholder="Default" onChange={(event) => { setRaw(event.target.value); onRawChange?.(event.target.value); setError(null); }} />
       </label>

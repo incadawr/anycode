@@ -102,7 +102,7 @@ it.each(["on", "off"] as const)("creates and reloads image input %s through the 
     await changeInput(container.querySelector('input[placeholder="e.g. LM Studio"]')!, "Fixture");
     await changeInput(container.querySelector('input[placeholder="http://localhost:1234/v1"]')!, "http://127.0.0.1:1234/v1");
     await changeInput(container.querySelector('input[placeholder="Enter a model ID"]')!, "vision");
-    const noAuth = [...container.querySelectorAll("input[type=checkbox]")].find(x => x.parentElement?.textContent?.includes("doesn't need")) as HTMLInputElement;
+    const noAuth = [...container.querySelectorAll("button[role=switch]")].find(x => x.parentElement?.textContent?.includes("doesn't need")) as HTMLButtonElement;
     await act(async () => noAuth.click());
     // By its own label: several Advanced selects (usage policy included) offer
     // on/off options, so matching on the option set alone picks the wrong one.
@@ -170,7 +170,7 @@ it("persists the record's name and base URL, and the entered model, on the custo
     await typeInto(container.querySelector('input[placeholder="e.g. LM Studio"]')!, "Int D Conn");
     await typeInto(container.querySelector('input[placeholder="http://localhost:1234/v1"]')!, "http://127.0.0.1:1234/v1");
     await typeInto(container.querySelector('input[placeholder="Enter a model ID"]')!, "gpt-x");
-    const noAuth = [...container.querySelectorAll("input[type=checkbox]")].find(x => x.parentElement?.textContent?.includes("doesn't need")) as HTMLInputElement;
+    const noAuth = [...container.querySelectorAll("button[role=switch]")].find(x => x.parentElement?.textContent?.includes("doesn't need")) as HTMLButtonElement;
     await act(async () => noAuth.click());
     await clickCreate(container);
     await act(async () => { await vi.waitFor(() => expect(rig.create).toHaveBeenCalledOnce()); });
@@ -190,7 +190,7 @@ it("requires a model before creating a custom connection", async () => {
     await pickCustomTemplate(container);
     await typeInto(container.querySelector('input[placeholder="e.g. LM Studio"]')!, "Local");
     await typeInto(container.querySelector('input[placeholder="http://localhost:1234/v1"]')!, "http://127.0.0.1:1234/v1");
-    const noAuth = [...container.querySelectorAll("input[type=checkbox]")].find(x => x.parentElement?.textContent?.includes("doesn't need")) as HTMLInputElement;
+    const noAuth = [...container.querySelectorAll("button[role=switch]")].find(x => x.parentElement?.textContent?.includes("doesn't need")) as HTMLButtonElement;
     await act(async () => noAuth.click());
     const button = [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === "Create connection")!;
     expect(button.disabled).toBe(true);
@@ -216,7 +216,7 @@ it("reports the connection it created so the dialog header stops saying Add, and
     await typeInto(container.querySelector('input[placeholder="Enter a model ID"]')!, "m1");
     // Base URL deliberately LEFT BLANK: buildCustomProviderCreateRequest refuses,
     // no record and no connection are written.
-    const noAuth = [...container.querySelectorAll("input[type=checkbox]")].find(x => x.parentElement?.textContent?.includes("doesn't need")) as HTMLInputElement;
+    const noAuth = [...container.querySelectorAll("button[role=switch]")].find(x => x.parentElement?.textContent?.includes("doesn't need")) as HTMLButtonElement;
     await act(async () => noAuth.click());
     await clickCreate(container);
     await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain("Enter a name and base URL")); });
@@ -296,7 +296,7 @@ it.each(["on", "off", "auto"] as const)("persists reasoning replay %s through th
     await typeInto(container.querySelector('input[placeholder="e.g. LM Studio"]')!, "Replay Fixture");
     await typeInto(container.querySelector('input[placeholder="http://localhost:1234/v1"]')!, "http://127.0.0.1:9/v1");
     await typeInto(container.querySelector('input[placeholder="Enter a model ID"]')!, "m1");
-    const noAuth = [...container.querySelectorAll("input[type=checkbox]")].find(x => x.parentElement?.textContent?.includes("doesn't need")) as HTMLInputElement;
+    const noAuth = [...container.querySelectorAll("button[role=switch]")].find(x => x.parentElement?.textContent?.includes("doesn't need")) as HTMLButtonElement;
     await act(async () => noAuth.click());
     const replay = replayField(container)!;
     await act(async () => { replay.value = setting; replay.dispatchEvent(new Event("change", {bubbles:true})); });
@@ -411,7 +411,7 @@ it.each([
     await act(async () => root.render(createElement(ConnectionDrawerFields, {mode:"edit", editConnection:connection, catalog:[], connections:[connection], secrets:[], readOnly:false, store})));
     expect(container.textContent).toContain(`Recognized as ${name}`);
     expect(container.textContent).toContain(`Catalog reference for ${name}: input $${input}, cached input $${cached}, cache write $${write}, output $${output} per million tokens.`);
-    const check = [...container.querySelectorAll("input[type=checkbox]")].find(c => c.parentElement?.textContent?.includes("Recognized as")) as HTMLInputElement;
+    const check = [...container.querySelectorAll("button[role=switch]")].find(c => c.parentElement?.textContent?.includes("Recognized as")) as HTMLButtonElement;
     await act(async () => check.click());
     expect(container.textContent).not.toContain(`Catalog reference for ${name}`);
     await act(async () => { [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === "Save")!.click(); });
@@ -663,10 +663,14 @@ it("prevents Cancel and Escape from declining consent while the key is being sav
   const root = createRoot(container);
   try {
     await act(async () => root.render(createElement(ConsentDialog, {open:true, busy:true, onAccept, onDecline})));
-    const buttons = [...container.querySelectorAll<HTMLButtonElement>("button")];
+    // The kit Modal adds its own header Close; the answer controls are the
+    // footer actions, and the Close affordance is inert while busy.
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>(".ak-modal__foot button")];
+    expect(buttons.length).toBeGreaterThan(1);
     expect(buttons.every(button => button.disabled)).toBe(true);
     expect(container.textContent).toContain("Saving…");
     await act(async () => { container.querySelector("dialog")!.dispatchEvent(new Event("cancel", {cancelable:true})); });
+    await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click(); });
     expect(onDecline).not.toHaveBeenCalled();
   } finally { await act(async () => root.unmount()); container.remove(); }
 });

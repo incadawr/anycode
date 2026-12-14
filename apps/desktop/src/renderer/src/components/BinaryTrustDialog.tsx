@@ -4,18 +4,20 @@
  * either engine pane's status card once its doctor report carries a
  * structured `trustRefusal` — never inferred from string-matching `error`.
  *
- * Deliberately the `ConsentDialog.tsx` skeleton byte-for-byte (fully
- * controlled native `<dialog>`, `useOverlayFlag(open)`, pre-open focus
- * capture/restore, Cancel focused on open, Esc/`onCancel` treated as an
- * explicit decline that writes nothing) — reusing its `consent-dialog*`
- * classes wholesale so `app.css` (S2's file) is never touched by this slice.
+ * Deliberately the `ConsentDialog.tsx` skeleton: fully controlled kit `Modal`
+ * (`md`), `useOverlayFlag(open)`, Cancel focused on open, Esc treated as an
+ * explicit decline that writes nothing, and no backdrop-click close. The
+ * `.consent-*-button` classes stay stable automation hooks, and
+ * `data-binary-trust-dialog`/`data-trust-*` ride on the Modal's own `<dialog>`
+ * root through its `data` prop — the facade reads them exactly as before.
  *
  * CUSTODY: the fingerprint pinned by an accepted grant is computed entirely
  * main-side (`handleBinaryTrustGrant`, settings-ipc.ts) — this component and
  * its caller never construct, see, or transmit one; `onAccept` only signals
  * "the user agreed", the caller's IPC call carries nothing but the path.
  */
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
+import { Button, Modal } from "../ui/index.js";
 import { useOverlayFlag } from "../preview/overlay-flag.js";
 
 export interface BinaryTrustDialogProps {
@@ -81,39 +83,8 @@ export function describeBinaryTrustGrant(binaryPath: string, reason: string, sta
 }
 
 export function BinaryTrustDialog({ open, binaryPath, reason, staleConsent, onAccept, onDecline }: BinaryTrustDialogProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
   const declineRef = useRef<HTMLButtonElement>(null);
   useOverlayFlag(open);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const previouslyFocused = document.activeElement as HTMLElement | null;
-    return () => {
-      if (previouslyFocused && previouslyFocused.isConnected) {
-        previouslyFocused.focus();
-      }
-    };
-  }, [open]);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) {
-      return;
-    }
-    if (open && !dialog.open) {
-      dialog.showModal();
-    } else if (!open && dialog.open) {
-      dialog.close();
-    }
-  }, [open]);
-
-  useEffect(() => {
-    if (open) {
-      declineRef.current?.focus();
-    }
-  }, [open]);
 
   if (!open) {
     return null;
@@ -122,44 +93,38 @@ export function BinaryTrustDialog({ open, binaryPath, reason, staleConsent, onAc
   const copy = describeBinaryTrustGrant(binaryPath, reason, staleConsent);
 
   return (
-    <dialog
-      ref={dialogRef}
-      className="consent-dialog"
-      aria-label={copy.title}
-      // `data-binary-trust-dialog` disambiguates this dialog from
-      // ConsentDialog.tsx's (weak-storage) OWN `.consent-dialog` node — the
-      // automation facade (`realBinaryTrustDialogDom`) queries on this
-      // attribute, never on class name alone. `data-trust-binary-path`/
-      // `data-trust-reason` carry the structured facts (never a string-match
-      // on the rendered copy — same discipline as the pane's Trust button).
-      data-binary-trust-dialog="true"
-      data-trust-binary-path={binaryPath}
-      data-trust-reason={reason}
-      data-trust-stale-consent={String(staleConsent)}
-      onCancel={(event) => {
-        event.preventDefault();
-        onDecline();
+    <Modal
+      open
+      onClose={onDecline}
+      title={copy.title}
+      size="md"
+      // Disambiguates this dialog from ConsentDialog.tsx's own modal for any
+      // class-based probe.
+      className="consent-dialog binary-trust-dialog"
+      // The facade keys off these attributes on the real <dialog> root.
+      data={{
+        "binary-trust-dialog": true,
+        "trust-binary-path": binaryPath,
+        "trust-reason": reason,
+        "trust-stale-consent": staleConsent,
       }}
+      initialFocusRef={declineRef}
+      closeOnScrimClick={false}
+      footer={
+        <>
+          <Button ref={declineRef} className="consent-decline-button" onClick={onDecline}>
+            {copy.declineLabel}
+          </Button>
+          <Button className="consent-accept-button" variant="primary" onClick={onAccept}>
+            {copy.acceptLabel}
+          </Button>
+        </>
+      }
     >
-      <div className="consent-dialog-header">
-        <span className="consent-dialog-title">{copy.title}</span>
-      </div>
-
-      <div className="consent-dialog-body">
-        <p>{copy.refusalLine}</p>
-        {copy.changedLine !== null && <p>{copy.changedLine}</p>}
-        <p>{copy.attackerLine}</p>
-        <p>{copy.pinLine}</p>
-      </div>
-
-      <div className="consent-dialog-actions">
-        <button type="button" ref={declineRef} className="consent-decline-button" onClick={onDecline}>
-          {copy.declineLabel}
-        </button>
-        <button type="button" className="consent-accept-button" onClick={onAccept}>
-          {copy.acceptLabel}
-        </button>
-      </div>
-    </dialog>
+      <p>{copy.refusalLine}</p>
+      {copy.changedLine !== null && <p>{copy.changedLine}</p>}
+      <p>{copy.attackerLine}</p>
+      <p>{copy.pinLine}</p>
+    </Modal>
   );
 }

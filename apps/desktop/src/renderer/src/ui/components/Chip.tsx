@@ -1,10 +1,10 @@
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ComponentPropsWithRef, ReactNode } from "react";
 import { IconAuto, IconBuild, IconEdit, IconPlan, IconYolo } from "./icons.js";
 
 /** Access mode. Color escalation: plan (neutral) → build/edit (accent) → auto (warning) → yolo (danger). */
 export type AccessMode = "plan" | "build" | "edit" | "auto" | "yolo";
 
-export interface ChipProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+export interface ChipProps extends ComponentPropsWithRef<"button"> {
   /** Access mode — sets both the color and the icon. */
   mode?: AccessMode;
   /** Plain neutral chip (no mode). */
@@ -14,6 +14,12 @@ export interface ChipProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   /** Selected state: `aria-pressed="true"` + accent highlight. */
   selected?: boolean;
   disabled?: boolean;
+  /**
+   * Compact presentation: no mode icon. The mode still sets the color; the
+   * caller supplies the label — and any trailing affordance such as a chevron
+   * — through `children`.
+   */
+  compact?: boolean;
   children?: ReactNode;
 }
 
@@ -35,7 +41,9 @@ export const ACCESS_MODE_LABEL: Record<AccessMode, string> = {
 
 /**
  * Chip. If `mode` is set, the chip shows the access mode: its own color AND its own icon
- * (the rule "status = color + icon + word"). Otherwise — a neutral chip.
+ * (the rule "status = color + icon + word"). `compact` keeps the color but drops
+ * the icon, so the chip can host its own label and trailing affordance. Otherwise —
+ * a neutral chip. `ref` reaches the native button (React 19 passes it as a prop).
  */
 export function Chip({
   mode,
@@ -43,6 +51,7 @@ export function Chip({
   icon,
   selected,
   disabled = false,
+  compact = false,
   className,
   children,
   type = "button",
@@ -51,23 +60,35 @@ export function Chip({
   const classes = [
     "ak-chip",
     mode ? `ak-chip--${mode}` : "",
+    compact ? "ak-chip--compact" : "",
     selected ? "ak-chip--selected" : "",
     className ?? "",
   ]
     .filter(Boolean)
     .join(" ");
 
-  const content = mode ? (
-    <>
-      <span className="ak-chip__icon">{icon ?? MODE_ICON[mode]}</span>
-      <span>{label ?? ACCESS_MODE_LABEL[mode]}</span>
-    </>
-  ) : (
-    <>
-      {icon ? <span className="ak-chip__icon">{icon}</span> : null}
-      {label}
-    </>
-  );
+  let content: ReactNode;
+  if (mode) {
+    if (compact) {
+      content = children ?? <span>{label ?? ACCESS_MODE_LABEL[mode]}</span>;
+    } else {
+      content = (
+        <>
+          <span className="ak-chip__icon">{icon ?? MODE_ICON[mode]}</span>
+          <span>{label ?? ACCESS_MODE_LABEL[mode]}</span>
+          {children}
+        </>
+      );
+    }
+  } else {
+    content = (
+      <>
+        {icon ? <span className="ak-chip__icon">{icon}</span> : null}
+        {label}
+        {children}
+      </>
+    );
+  }
 
   return (
     <button
@@ -78,7 +99,6 @@ export function Chip({
       {...rest}
     >
       {content}
-      {children}
     </button>
   );
 }

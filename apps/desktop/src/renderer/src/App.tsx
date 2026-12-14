@@ -23,6 +23,7 @@
  * the app shows the shell with zero tabs until the user opens or resumes a
  * session.
  */
+import { Button, IconButton } from "./ui/index.js";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { useStore } from "zustand";
@@ -57,7 +58,7 @@ import { RUN_ACTION_EVENT } from "./slash-menu.js";
 import { useCodexContinue } from "./codex-continue.js";
 import { ConnectedPermissionModal } from "./components/PermissionModal.js";
 import { ParentChildPermissionModal } from "./components/ParentChildPermissionModal.js";
-import { Collapse as CollapseIcon } from "./components/icons.js";
+import { ChevronRight, Collapse as CollapseIcon } from "./components/icons.js";
 import { GitPanel } from "./components/GitPanel.js";
 import { GitConfirmDialog } from "./components/GitConfirmDialog.js";
 import { ConfirmDialog } from "./components/ConfirmDialog.js";
@@ -512,9 +513,9 @@ export function SessionSurface({ tabId, onToast, suppressPermissionModal = false
         {waitingForNetwork && turn.status === "running" && (
           <div className="banner banner-info network-wait-line" role="status">
             <span>Waiting for network…</span>{" "}
-            <button type="button" className="network-wait-retry" onClick={handleRetryNow}>
+            <Button size="sm" className="network-wait-retry" onClick={handleRetryNow}>
               Retry now
-            </button>
+            </Button>
           </div>
         )}
         <Composer key={`composer:${tabId}`} />
@@ -1094,14 +1095,12 @@ function ChildSessionPane({
     <>
       <header className="session-header child-session-breadcrumb">
         {sidebarCollapsed && (
-          <button
-            type="button"
+          <IconButton
             className="session-header-expand"
-            aria-label="Expand sidebar"
+            label="Expand sidebar"
             onClick={onToggleSidebar}
-          >
-            <CollapseIcon />
-          </button>
+            icon={<CollapseIcon />}
+          />
         )}
         <button
           type="button"
@@ -1111,18 +1110,18 @@ function ChildSessionPane({
           {breadcrumb.masterTitle}
         </button>
         <span className="child-breadcrumb-sep" aria-hidden="true">
-          ›
+          <ChevronRight />
         </span>
         <span className="child-breadcrumb-current" title={breadcrumb.description || undefined}>
           {breadcrumb.agentType}
         </span>
-        <button
+        <Button size="sm" variant="secondary"
           type="button"
           className="child-breadcrumb-split"
           onClick={() => childLayoutStore.getState().enterSplit(parentTabId)}
         >
           Split
-        </button>
+        </Button>
       </header>
       {permissionForwarder}
 
@@ -1185,14 +1184,12 @@ function ChildHistoryPane({ permissionForwarder, parentTabId, parentSessionId, s
     <>
       <header className="session-header child-session-breadcrumb">
         {sidebarCollapsed && (
-          <button
-            type="button"
+          <IconButton
             className="session-header-expand"
-            aria-label="Expand sidebar"
+            label="Expand sidebar"
             onClick={onToggleSidebar}
-          >
-            <CollapseIcon />
-          </button>
+            icon={<CollapseIcon />}
+          />
         )}
         <button
           type="button"
@@ -1202,7 +1199,7 @@ function ChildHistoryPane({ permissionForwarder, parentTabId, parentSessionId, s
           {breadcrumb.masterTitle}
         </button>
         <span className="child-breadcrumb-sep" aria-hidden="true">
-          ›
+          <ChevronRight />
         </span>
         <span className="child-breadcrumb-current" title={breadcrumb.description || undefined}>
           {breadcrumb.agentType}
@@ -1210,13 +1207,13 @@ function ChildHistoryPane({ permissionForwarder, parentTabId, parentSessionId, s
         <span className="child-breadcrumb-readonly" title="This child session has ended — its transcript is read-only.">
           Read-only
         </span>
-        <button
+        <Button size="sm" variant="secondary"
           type="button"
           className="child-breadcrumb-split"
           onClick={() => childLayoutStore.getState().enterSplit(parentTabId)}
         >
           Split
-        </button>
+        </Button>
       </header>
       {permissionForwarder}
 
@@ -1931,14 +1928,12 @@ function AppContent({ settingsOpen, setSettingsOpen }: { settingsOpen: boolean; 
         ) : (
           <div className="main-empty">
             {emptyAffordance.showExpand && (
-              <button
-                type="button"
+              <IconButton
                 className="session-header-expand main-empty-expand"
-                aria-label="Expand sidebar"
+                label="Expand sidebar"
                 onClick={handleToggleSidebarCollapsed}
-              >
-                <CollapseIcon />
-              </button>
+                icon={<CollapseIcon />}
+              />
             )}
             <span>{emptyAffordance.text}</span>
           </div>

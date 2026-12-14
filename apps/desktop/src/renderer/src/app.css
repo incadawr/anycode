@@ -347,21 +347,6 @@ body {
   font-size: var(--fs-xs);
 }
 
-.preview-panel-close {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-2);
-  background: transparent;
-  border: none;
-  cursor: pointer;
-}
-
-.preview-panel-close:hover {
-  color: var(--text-1);
-}
-
 .preview-panel-body {
   flex: 1;
   min-height: 0;
@@ -384,19 +369,7 @@ body {
 
 .preview-panel-open-window {
   flex-shrink: 0;
-  padding: var(--sp-1) var(--sp-2);
-  color: var(--text-2);
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
-  font-size: var(--fs-xs);
   white-space: nowrap;
-  cursor: pointer;
-}
-
-.preview-panel-open-window:hover {
-  color: var(--text-1);
-  background: var(--bg-hover);
 }
 
 /* ── right-side dock (docs/development/dock.md) ── One tabbed
@@ -470,11 +443,6 @@ body {
 
 .dock-tab-select:focus-visible,
 .dock-tab-split:focus-visible,
-.dock-tab-close:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
-}
-
 .dock-tab-title {
   min-width: 0;
   overflow: hidden;
@@ -482,19 +450,7 @@ body {
 }
 
 .dock-tab-close {
-  display: flex;
-  align-items: center;
-  justify-content: center;
   flex-shrink: 0;
-  padding: 0;
-  color: var(--text-2);
-  background: transparent;
-  border: none;
-  cursor: pointer;
-}
-
-.dock-tab-close:hover {
-  color: var(--text-1);
 }
 
 .dock-body {
@@ -564,43 +520,17 @@ body {
   min-width: 0;
 }
 
-.dock-split-merge {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--text-2);
-  background: transparent;
-  border: none;
-  cursor: pointer;
-}
-
-.dock-split-merge:hover {
-  color: var(--text-1);
-}
-
 /* The per-tab "Split right" affordance: a real two-pane glyph, same shape as
    the close × (Audit C10 — the old text glyph "⫿" read as a stray divider
    between the title and the close button). Disabled state is carried by the
    title text and the dimmed icon (the store refuses anyway). */
 .dock-tab-split {
-  display: flex;
-  align-items: center;
-  justify-content: center;
   flex-shrink: 0;
-  padding: 0;
-  color: var(--text-3);
-  background: transparent;
-  border: none;
-  cursor: pointer;
 }
 
 .dock-tab-split > svg {
   width: 12px;
   height: 12px;
-}
-
-.dock-tab-split:hover {
-  color: var(--text-1);
 }
 
 .dock-tab-split:disabled {
@@ -653,58 +583,8 @@ body {
 }
 
 .md-preview-view-mode-toggle {
-  display: inline-flex;
-  gap: 1px;
-  padding: 1px;
-  background: var(--bg-control);
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
   flex-shrink: 0;
-}
-
-.md-preview-mode-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--sp-1) var(--sp-2);
-  color: var(--text-2);
-  background: transparent;
-  border: none;
-  font: 500 var(--fs-xs)/1 var(--font-ui);
-  border-radius: calc(var(--r-sm) - 1px);
-  cursor: pointer;
-}
-
-.md-preview-mode-btn:hover {
-  color: var(--text-1);
-}
-
-.md-preview-mode-btn.active {
-  color: var(--text-1);
-  background: var(--bg-hover);
-}
-
-/* Reload / Reveal in folder / the transfer action (Open in window <->
-   Move to panel) / Close — all four are plain icon buttons (owner
-   smoke-test fix: text pills read as duplicated, noisy chrome once this
-   row also carries the title/picker folded down from PreviewPanel.tsx),
-   same visual language as .git-panel-close/.lsp-panel-close. */
-.md-preview-icon-btn {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--sp-1);
-  color: var(--text-2);
-  background: transparent;
-  border: none;
-  border-radius: var(--r-sm);
-  cursor: pointer;
-}
-
-.md-preview-icon-btn:hover {
-  color: var(--text-1);
-  background: var(--bg-hover);
+  align-self: center;
 }
 
 .md-preview-view-body {
@@ -771,11 +651,6 @@ body {
   right: 0;
   z-index: 22;
   width: min(20rem, calc(100vw - 2 * var(--sp-4)));
-  padding: var(--sp-2);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-lg);
-  background: var(--bg-card);
-  box-shadow: var(--shadow-menu);
   animation: fade-slide-down var(--dur-2) var(--ease-out);
 }
 
@@ -788,26 +663,7 @@ body {
   text-transform: uppercase;
 }
 
-.previews-menu-row {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  min-height: 2.7rem;
-  padding: var(--sp-1) var(--sp-2);
-  border: none;
-  border-radius: var(--r-sm);
-  background: none;
-  color: var(--text-2);
-  text-align: left;
-  font-size: var(--fs-sm);
-  cursor: pointer;
-}
-
-.previews-menu-row:hover {
-  background: var(--bg-hover);
-  color: var(--text-1);
-}
+.previews-menu-row { min-height: 2.7rem; }
 
 .previews-menu-row-active {
   color: var(--text-1);
@@ -902,65 +758,6 @@ body {
 .sidebar-search {
   position: relative;
   margin-top: var(--sp-2);
-}
-
-.sidebar-search-icon {
-  position: absolute;
-  left: var(--sp-2);
-  top: 50%;
-  transform: translateY(-50%);
-  width: 14px;
-  height: 14px;
-  color: var(--text-3);
-  pointer-events: none;
-}
-
-/* Padding: left 28px = 8 (--sp-2 icon inset) + 14 (glyph) + 6 (gap);
-   right 26px = 4 (--sp-1 button inset) + 16 (12px glyph + 2×2px pad) + 6 (gap). */
-.sidebar-search-input {
-  width: 100%;
-  height: var(--ctl-h-md);
-  padding: var(--sp-1) 26px var(--sp-1) 28px;
-  background: var(--bg-control);
-  border: 1px solid var(--border-control);
-  border-radius: var(--r-sm);
-  color: var(--text-1);
-  font: inherit;
-  transition: border-color var(--dur-1) var(--ease-out);
-}
-
-.sidebar-search-input:hover {
-  border-color: var(--border-strong);
-}
-
-.sidebar-search-input::placeholder {
-  color: var(--text-3);
-}
-
-.sidebar-search-clear {
-  position: absolute;
-  right: var(--sp-1);
-  top: 50%;
-  transform: translateY(-50%);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 2px;
-  background: transparent;
-  border: none;
-  border-radius: var(--r-xs);
-  color: var(--text-3);
-  cursor: pointer;
-}
-
-.sidebar-search-clear:hover {
-  color: var(--text-1);
-  background: var(--bg-hover);
-}
-
-.sidebar-search-clear-icon {
-  width: 12px;
-  height: 12px;
 }
 
 .sidebar-scroll {
@@ -1059,16 +856,6 @@ body {
    must stay focusable), revealed on group hover / focus-within and whenever its
    own menu is open. */
 .sidebar-group-menu-button {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--sp-1);
-  background: none;
-  border: none;
-  border-radius: var(--r-xs);
-  color: var(--text-3);
-  cursor: pointer;
   opacity: 0;
   transition: opacity var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out),
     background var(--dur-1) var(--ease-out);
@@ -1287,18 +1074,11 @@ body {
   border-radius: var(--r-xs);
 }
 
-.sidebar-row-close {
+.sidebar-row-close,
+.sidebar-row-delete,
+.sidebar-row-menu-button {
   position: absolute;
   right: var(--sp-1);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 2px;
-  background: transparent;
-  border: none;
-  border-radius: var(--r-xs);
-  color: var(--text-3);
-  cursor: pointer;
   opacity: 0;
 }
 
@@ -1323,31 +1103,18 @@ body {
   opacity: 1;
 }
 
-/* item 4 fix: the now permanently visible close button occupies the
-   row's right edge — reserve its slot on OPEN rows (close + its right offset)
-   so the engine/worktree/status indicators never sit underneath the ×.
-   Resumable rows are untouched (their delete stays hover-revealed, swapping
-   with the age as before). */
-.sidebar-row-wrap:has(> .sidebar-row-open) .sidebar-row-open {
-  padding-right: calc(var(--sp-2) + 20px);
+/* Reserve both action slots even before hover to keep text and badges stable. */
+.sidebar-row-wrap:has(> .sidebar-row-menu-button) .sidebar-row {
+  padding-right: calc(var(--sp-2) + 2 * var(--ctl-icon-sm));
 }
 
-/* resumable-row hard-delete affordance — the close (×) pattern
-   reused verbatim (absolute right, hover/focus reveal, danger on hover),
-   just the Trash glyph and a danger tint so delete reads as destructive. */
-.sidebar-row-delete {
-  position: absolute;
-  right: var(--sp-1);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 2px;
-  background: transparent;
-  border: none;
-  border-radius: var(--r-xs);
-  color: var(--text-3);
-  cursor: pointer;
-  opacity: 0;
+.sidebar-row-menu-button {
+  right: calc(var(--sp-1) + var(--ctl-icon-sm));
+}
+
+.sidebar-row-wrap:hover .sidebar-row-menu-button,
+.sidebar-row-menu-button:focus-visible {
+  opacity: 1;
 }
 
 .sidebar-row-wrap:hover .sidebar-row-delete:not(:disabled),
@@ -1412,32 +1179,20 @@ body {
   color: var(--text-1);
 }
 
-.sidebar-collapse {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  padding: var(--sp-2);
-  background: none;
-  border: none;
-  border-radius: var(--r-sm);
-  color: var(--text-2);
-  cursor: pointer;
-  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
-}
-
-.sidebar-collapse:hover {
-  background: var(--bg-hover);
-  color: var(--text-1);
-}
-
 /* Compound `.notice-toast.sidebar-notice` (specificity 0,2,0) so these anchor
    declarations beat the later-defined base `.notice-toast` rule (0,1,0) — a
    bare `.sidebar-notice` selector ties on specificity and LOSES the cascade to
    the base's `position: fixed`/corner offsets by source order, which stranded
    this notice as a fixed bottom bar. Anchored above the sidebar footer slot
    (`.sidebar-footer` is position: relative), not the global toast corner. */
+.sidebar-notice .ak-btn {
+  flex-basis: 100%;
+  white-space: normal;
+}
+
 .notice-toast.sidebar-notice {
+  flex-wrap: wrap;
+  min-width: 0;
   position: absolute;
   left: var(--sp-2);
   right: var(--sp-2);
@@ -1609,22 +1364,8 @@ body {
 }
 
 .session-header-expand {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   flex-shrink: 0;
-  padding: var(--sp-1);
-  background: none;
-  border: none;
-  border-radius: var(--r-sm);
-  color: var(--text-2);
-  cursor: pointer;
   -webkit-app-region: no-drag;
-}
-
-.session-header-expand:hover {
-  background: var(--bg-hover);
-  color: var(--text-1);
 }
 
 .session-header-title {
@@ -1717,21 +1458,7 @@ body {
 .child-breadcrumb-split {
   margin-left: auto;
   flex-shrink: 0;
-  padding: 0.15rem 0.65rem;
-  background: none;
-  border: 1px solid var(--border);
-  border-radius: var(--r-full);
-  color: var(--text-2);
-  font-size: var(--fs-2xs);
-  font-weight: var(--w-medium);
-  cursor: pointer;
   -webkit-app-region: no-drag;
-}
-
-.child-breadcrumb-split:hover {
-  color: var(--text-1);
-  border-color: var(--border-strong);
-  background: var(--bg-hover);
 }
 
 /* R20: the workspace chip is a copy button. Rest state stays visually
@@ -1980,30 +1707,6 @@ button.environment-menu-row:hover,
    help component's own classes so no other tooltip in the app changes. */
 .row-help {
   display: contents;
-}
-
-.row-help-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.1rem;
-  height: 1.1rem;
-  padding: 0;
-  border: none;
-  border-radius: var(--r-sm);
-  background: none;
-  color: var(--text-3);
-  cursor: pointer;
-}
-
-.row-help-button:hover {
-  color: var(--text-1);
-  background: var(--bg-hover);
-}
-
-.row-help-button:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
 }
 
 /* The tooltip sits in the row's own flow, on a line of its own under the
@@ -2431,29 +2134,11 @@ button.environment-menu-row:hover,
 
 .session-header-panel-toggle,
 .session-header-terminal-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   flex-shrink: 0;
-  padding: var(--sp-1) var(--sp-2);
-  background: none;
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
-  color: var(--text-2);
-  cursor: pointer;
   -webkit-app-region: no-drag;
 }
 
-.session-header-panel-toggle:hover,
-.session-header-terminal-toggle:hover {
-  color: var(--text-1);
-  border-color: var(--border-strong);
-}
-
-.session-header-panel-toggle-active,
-.session-header-terminal-toggle-active {
-  color: var(--text-1);
-  border-color: var(--border-strong);
+.session-header-panel-toggle[aria-expanded="true"] {
   background: var(--bg-active);
 }
 
@@ -2507,13 +2192,9 @@ button.environment-menu-row:hover,
   background: var(--bg-active);
 }
 
-/* Close hover breaks from the token-only rule (design §5, intentional): a
-   solid --danger fill reads clearly in both themes, but a --text-2/--text-1
-   glyph on top of it would lose contrast — #fff is the one literal value in
-   this block. */
 .window-control-close:hover {
   background: var(--danger);
-  color: #fff;
+  color: var(--on-danger);
 }
 
 /* ── banners: slim strips, soft fills only, no hard borders (design §2.4) ── */
@@ -2794,32 +2475,7 @@ button.environment-menu-row:hover,
   list-style: none;
 }
 
-.start-recent-item {
-  width: 100%;
-  padding: var(--sp-2) var(--sp-3);
-  background: transparent;
-  border: none;
-  border-radius: var(--r-sm);
-  color: var(--text-2);
-  font-size: var(--fs-sm);
-  text-align: left;
-  cursor: pointer;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
-}
-
-.start-recent-item:hover,
-.start-recent-item:focus-visible {
-  background: var(--bg-hover);
-  color: var(--text-1);
-}
-
-.start-recent-item:focus-visible {
-  outline: none;
-  box-shadow: inset 0 0 0 1px var(--focus-ring);
-}
+.start-recent-item { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ── F5#1b environment row: project-picker chip sits ABOVE the start
    composer. The popover sits `position:
@@ -2929,13 +2585,9 @@ button.environment-menu-row:hover,
   left: 0;
   z-index: 20;
   min-width: 15rem;
-  padding: var(--sp-1);
   display: flex;
   flex-direction: column;
   gap: 1px;
-  background: var(--bg-overlay);
-  border-radius: var(--r-md);
-  box-shadow: var(--shadow-menu);
   transform-origin: 0 0;
   animation: scale-in var(--dur-2) var(--ease-spring);
 }
@@ -2944,32 +2596,6 @@ button.environment-menu-row:hover,
   height: 1px;
   margin: var(--sp-1) 0;
   background: var(--border);
-}
-
-.start-project-menu-browse {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  padding: var(--sp-2) var(--sp-3);
-  border: none;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--text-1);
-  font: inherit;
-  font-size: var(--fs-sm);
-  text-align: left;
-  cursor: pointer;
-  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
-}
-
-.start-project-menu-browse:hover,
-.start-project-menu-browse:focus-visible {
-  background: var(--bg-hover);
-}
-
-.start-project-menu-browse:focus-visible {
-  outline: none;
-  box-shadow: inset 0 0 0 1px var(--focus-ring);
 }
 
 .start-model {
@@ -3000,13 +2626,9 @@ button.environment-menu-row:hover,
   max-width: 24rem;
   max-height: 22rem;
   overflow-y: auto;
-  padding: var(--sp-1);
   display: flex;
   flex-direction: column;
   gap: 1px;
-  background: var(--bg-overlay);
-  border-radius: var(--r-md);
-  box-shadow: var(--shadow-menu);
   transform-origin: 0 0;
   animation: scale-in var(--dur-2) var(--ease-spring);
 }
@@ -3022,35 +2644,6 @@ button.environment-menu-row:hover,
 /* Both row shapes share one metric: the 30px budget the geometry counts
    (START_MODEL_ROW_HEIGHT_PX in start-model-picker.ts). A taller row here
    would make the flip decision under-estimate every level. */
-.start-model-item,
-.start-model-row,
-.start-model-back {
-  display: flex;
-  /* Direct children of the max-height column above. */
-  flex-shrink: 0;
-  align-items: center;
-  gap: var(--sp-2);
-  width: 100%;
-  min-height: 30px;
-  padding: calc(var(--sp-1) + 2px) var(--sp-2);
-  border: none;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--text-1);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.start-model-item:hover,
-.start-model-item:focus-visible,
-.start-model-row:hover,
-.start-model-row:focus-visible,
-.start-model-back:hover,
-.start-model-back:focus-visible {
-  background: var(--bg-hover);
-}
-
 .start-model-item-check {
   width: 1rem;
   flex-shrink: 0;
@@ -3588,21 +3181,7 @@ button.environment-menu-row:hover,
 
 /* the usage-limit banner's escape hatch — a quiet textual
    action inside the danger-soft strip, not a competing filled button. */
-.usage-limit-switch-account {
-  margin-top: var(--sp-2);
-  padding: 0;
-  border: none;
-  background: none;
-  font: inherit;
-  font-weight: var(--w-medium);
-  color: var(--text-2);
-  text-decoration: underline;
-  cursor: pointer;
-}
-
-.usage-limit-switch-account:hover {
-  opacity: 0.82;
-}
+.usage-limit-switch-account { margin-top: var(--sp-2); }
 
 /* The account picker behind that action: one quiet row per other account,
    plus the reason when continuing failed. Deliberately not a modal — the
@@ -3612,26 +3191,6 @@ button.environment-menu-row:hover,
   flex-wrap: wrap;
   gap: var(--sp-2);
   margin-top: var(--sp-2);
-}
-
-.usage-limit-account-choice {
-  padding: 0.15rem var(--sp-3);
-  border: 1px solid var(--border-strong);
-  border-radius: 999px;
-  background: none;
-  font: inherit;
-  font-weight: var(--w-medium);
-  color: var(--text-2);
-  cursor: pointer;
-}
-
-.usage-limit-account-choice:hover:not(:disabled) {
-  background: var(--bg-hover);
-}
-
-.usage-limit-account-choice:disabled {
-  opacity: 0.6;
-  cursor: default;
 }
 
 .usage-limit-account-hint {
@@ -3801,24 +3360,7 @@ button.environment-menu-row:hover,
   color: var(--text-3);
 }
 
-.compaction-copy {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  padding: 0;
-  border: none;
-  background: none;
-  color: var(--text-3);
-  font: inherit;
-  font-size: var(--fs-2xs);
-  text-transform: none;
-  letter-spacing: normal;
-  cursor: pointer;
-}
-
-.compaction-copy:hover {
-  color: var(--text-1);
-}
+.compaction-copy { text-transform: none; letter-spacing: normal; }
 
 .compaction-copy[data-copied="true"] {
   color: var(--success);
@@ -3880,22 +3422,8 @@ button.environment-menu-row:hover,
 .retry-try-again-button,
 .continue-button {
   flex: none;
-  padding: 0.15rem var(--sp-2);
-  border-radius: var(--r-sm);
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--text-2);
-  font-size: var(--fs-2xs);
-  font-weight: var(--w-medium);
   text-transform: none;
   letter-spacing: normal;
-  cursor: pointer;
-}
-
-.retry-try-again-button:hover,
-.continue-button:hover {
-  color: var(--text-1);
-  border-color: var(--text-3);
 }
 
 /* ── working row (R3 turn liveness) ── */
@@ -4052,29 +3580,12 @@ button.environment-menu-row:hover,
 }
 .md-codeblock-copy {
   margin-left: auto;
-  border: none;
-  background: none;
-  cursor: pointer;
-  color: var(--text-3);
-  display: inline-flex;        /* was: font-size: var(--fs-2xs); */
-  align-items: center;
-  justify-content: center;
-  padding: var(--sp-1);        /* was: var(--sp-1) var(--sp-2) — square icon target */
-  border-radius: var(--r-xs);
   opacity: 0;
   transition: opacity var(--t-fast), color var(--t-fast);
-}
-.md-codeblock-copy svg {
-  width: 14px;
-  height: 14px;
 }
 .md-codeblock:hover .md-codeblock-copy,
 .md-codeblock-copy:focus-visible {
   opacity: 1;
-}
-.md-codeblock-copy:hover {
-  color: var(--text-1);
-  background: var(--bg-hover);
 }
 .md-codeblock-copy[data-copied="true"] {
   opacity: 1;
@@ -4179,27 +3690,7 @@ button.environment-menu-row:hover,
 }
 /* Night-track wave-1: click-to-copy affordance next to a previewable
    (.html/.htm/.md) link, whose own click now opens the PreviewHost window. */
-.md-link-copy {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: none;
-  background: none;
-  padding: 1px;
-  margin-inline-start: var(--sp-1);
-  color: var(--text-3);
-  cursor: pointer;
-  border-radius: var(--r-xs);
-  vertical-align: -2px;
-}
-.md-link-copy svg {
-  width: 12px;
-  height: 12px;
-}
-.md-link-copy:hover {
-  color: var(--text-1);
-  background: var(--bg-hover);
-}
+.md-link-copy { margin-inline-start: var(--sp-1); vertical-align: middle; }
 
 .md-image-alt {
   font-size: var(--fs-xs);
@@ -4239,16 +3730,7 @@ button.environment-menu-row:hover,
 .md-artifact-error {
   color: var(--danger, var(--text-2));
 }
-.md-artifact-load {
-  display: block;
-  width: 100%;
-  min-height: 72px;
-  border: 0;
-  color: var(--text-2);
-  background: var(--bg);
-  cursor: pointer;
-}
-.md-artifact-load:hover { background: var(--bg-hover); }
+.md-artifact-load { width: 100%; min-height: 72px; }
 .md-artifact-meta {
   display: flex;
   align-items: center;
@@ -4267,19 +3749,6 @@ button.environment-menu-row:hover,
   display: inline-flex;
   gap: var(--sp-1);
   flex-shrink: 0;
-}
-.md-artifact-btn {
-  font-size: var(--fs-2xs);
-  color: var(--text-2);
-  background: none;
-  border: none;
-  padding: 2px 6px;
-  border-radius: var(--r-xs);
-  cursor: pointer;
-}
-.md-artifact-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-1);
 }
 .md-artifact-reveal-link { margin-inline-start: var(--sp-1); }
 .md-artifact-preview-link { margin-inline-start: var(--sp-1); }
@@ -5002,25 +4471,6 @@ button.environment-menu-row:hover,
   font-variant-numeric: tabular-nums;
 }
 
-.composer-image-pill-remove {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: none;
-  border-radius: var(--r-full);
-  background: transparent;
-  color: var(--text-3);
-  cursor: pointer;
-}
-
-.composer-image-pill-remove:hover {
-  background: var(--bg-hover);
-  color: var(--text-1);
-}
-
 .composer-image-error {
   color: var(--danger);
   font-size: var(--fs-xs);
@@ -5042,34 +4492,6 @@ button.environment-menu-row:hover,
 /* Transparent, borderless textarea inside the card. `field-sizing: content`
    auto-grows within min/max; older Chromium without it simply doesn't grow
    (min-height + overflow-y keep it usable). */
-.composer-textarea {
-  field-sizing: content;
-  resize: none;
-  min-height: 52px;
-  max-height: 12rem;
-  overflow-y: auto;
-  padding: var(--sp-1) var(--sp-1);
-  background: transparent;
-  color: var(--text-1);
-  border: none;
-  font-family: inherit;
-  font-size: var(--fs-md);
-  line-height: var(--lh-body);
-}
-
-.composer-textarea:focus,
-.composer-textarea:focus-visible {
-  outline: none;
-}
-
-.composer-textarea::placeholder {
-  color: var(--text-3);
-}
-
-.composer-textarea:disabled {
-  opacity: 0.6;
-}
-
 .composer-footer {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -5113,100 +4535,6 @@ button.environment-menu-row:hover,
 
 .start-send-needs-project:hover {
   text-decoration: underline;
-}
-
-.composer-attach {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid var(--border-control);
-  border-radius: var(--r-full);
-  background: var(--bg-control);
-  color: var(--text-2);
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
-}
-
-.composer-attach:hover:not(:disabled) {
-  border-color: var(--border-strong);
-  color: var(--text-1);
-}
-
-.composer-attach:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-/* ── orchestrate icon toggle (start-screen codex draft + codex session
-   composer): the attach button's 28px footprint, so the chip row keeps one
-   fixed height — the old text chip wrapped and inflated the row. The on
-   state rides aria-pressed (accent tint, the `.mode-chip-orchestrate`
-   posture). ── */
-.orchestrate-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid var(--border-control);
-  border-radius: var(--r-full);
-  background: var(--bg-control);
-  color: var(--text-2);
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
-}
-
-.orchestrate-toggle:hover:not(:disabled) {
-  border-color: var(--border-strong);
-  color: var(--text-1);
-}
-
-.orchestrate-toggle:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.orchestrate-toggle[aria-pressed="true"] {
-  background: var(--accent-soft);
-  color: var(--accent-soft-text);
-  border-color: var(--border-strong);
-}
-
-/* ── Codex speed toggle (composer): the lightning bolt replaces the old
-   text chip — the attach button's 28px footprint, so the chip row keeps one
-   fixed height. Off = the icon alone; on = the icon plus the ×1.5 multiplier.
-   The state rides aria-pressed (same accent tint as the orchestrate toggle). ── */
-.speed-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid var(--border-control);
-  border-radius: var(--r-full);
-  background: var(--bg-control);
-  color: var(--text-2);
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
-}
-
-.speed-toggle:hover:not(:disabled) {
-  border-color: var(--border-strong);
-  color: var(--text-1);
-}
-
-.speed-toggle:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .speed-toggle[aria-pressed="true"],
@@ -5720,20 +5048,8 @@ button.environment-menu-row:hover,
   color: var(--warning);
 }
 
-.ctx-popover-assumed .settings-button {
+.ctx-popover-assumed .ak-btn {
   flex: none;
-  padding: 0 var(--sp-2);
-  border: 1px solid color-mix(in srgb, currentColor 40%, transparent);
-  border-radius: var(--r-sm);
-  background: none;
-  color: inherit;
-  font: inherit;
-  line-height: var(--lh-tight);
-  cursor: pointer;
-}
-
-.ctx-popover-assumed .settings-button:hover {
-  background: var(--bg-hover);
 }
 
 /* ── ctx popover levels (hover hint → click dialog → Details) ─────────────
@@ -6149,68 +5465,14 @@ button.environment-menu-row:hover,
   }
 }
 
-/* R7 ctx ring (slice-R7-cut §4.1): track = hairline, fill = currentColor so
-   the meter's warning/danger classes tint ring and number together. The
-   dashoffset transition sweeps between discrete per-turn readings. */
-.composer-ctx-ring {
-  flex-shrink: 0;
-}
-
-.composer-ctx-ring-track {
-  stroke: var(--border);
-}
-
-.composer-ctx-ring-fill {
-  stroke: currentColor;
+/* R7 ctx ring: the kit ContextRing owns track/fill/currentColor (the meter's
+   warning/danger classes tint ring and number together); the dashoffset
+   transition sweeps between discrete per-turn readings. */
+.composer-ctx-meter .ak-ctxring__fill {
   transition: stroke-dashoffset var(--dur-2) var(--ease-out);
 }
 
 /* Circular ~28px send / stop button. */
-.composer-send,
-.composer-stop {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: none;
-  border-radius: var(--r-full);
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background var(--dur-1) var(--ease-out), opacity var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out);
-}
-
-/* Neutral grey, not an accent fill (owner report: the blue circle clashed
-   with the otherwise neutral chrome) — same recipe as `.composer-attach`
-   right beside it: `--bg-inset` fill + `--border`, escalating to
-   `--border-strong`/`--text-1` on hover. `.start-send` mirrors this exactly. */
-.composer-send {
-  background: var(--bg-inset);
-  border: 1px solid var(--border);
-  color: var(--text-2);
-}
-
-.composer-send:hover:not(:disabled) {
-  border-color: var(--border-strong);
-  color: var(--text-1);
-}
-
-.composer-send:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.composer-stop {
-  background: var(--danger);
-  color: var(--on-accent);
-}
-
-.composer-send:active:not(:disabled),
-.composer-stop:active {
-  transform: scale(0.96);
-}
-
 /* Running-turn actions (Queue / Steer): two identical ↑ circles were
    indistinguishable, so these are labelled pills. Steer carries the accent
    (it changes the running turn); ↵ marks the Enter route. */
@@ -6219,9 +5481,9 @@ button.environment-menu-row:hover,
   min-width: 28px;
   padding: 0 10px;
   gap: 5px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
+  font-size: var(--fs-xs);
+  font-weight: var(--w-medium);
+  line-height: var(--lh-tight);
   white-space: nowrap;
 }
 
@@ -6231,14 +5493,14 @@ button.environment-menu-row:hover,
   color: var(--accent);
 }
 
-.composer-send-steer:hover:not(:disabled) {
+.ak-toolbar-button.composer-send-steer:hover:not(:disabled) {
   border-color: var(--accent-hover);
   color: var(--accent-hover);
 }
 
 .composer-send-key {
   opacity: 0.6;
-  font-size: 11px;
+  font-size: var(--fs-2xs);
 }
 
 /* R7 running state (slice-R7-cut §4.3): the composer must not read as dimmed
@@ -6249,17 +5511,6 @@ button.environment-menu-row:hover,
 .composer-running .composer-textarea:disabled {
   opacity: 1;
   cursor: default;
-}
-
-/* Stop prominence: a static --danger-soft halo (no motion — motion encodes
-   agent liveness, not controls) and a theme-directional hover (mixing toward
-   --text-1 darkens in light theme, lightens in dark). */
-.composer-stop {
-  box-shadow: 0 0 0 3px var(--danger-soft);
-}
-
-.composer-stop:hover {
-  background: color-mix(in srgb, var(--danger) 85%, var(--text-1));
 }
 
 /* ── prompt queue (F15, slice-P7.14-cut.md §4) ── */
@@ -6366,31 +5617,11 @@ button.environment-menu-row:hover,
   font-weight: var(--w-normal);
 }
 
-.background-agents-action {
-  grid-column: 5;
-  padding: 0.15rem 0.4rem;
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--text-2);
-  font-size: var(--fs-2xs);
-  text-align: center;
-  cursor: pointer;
-}
+.background-agents-action { grid-column: 5; }
 
 /* Stop / Dismiss is always the last button; Open (when present) sits before it. */
 .background-agents-action:last-child {
   grid-column: 6;
-}
-
-.background-agents-action:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
-}
-
-.background-agents-action:hover {
-  background: var(--bg-hover);
-  color: var(--text-1);
 }
 
 .prompt-queue {
@@ -6415,23 +5646,6 @@ button.environment-menu-row:hover,
   display: flex;
   gap: var(--sp-2);
   flex-shrink: 0;
-}
-
-.prompt-queue-resume,
-.prompt-queue-clear {
-  padding: 0.15rem 0.5rem;
-  border: 1px solid currentColor;
-  border-radius: var(--r-full);
-  background: transparent;
-  color: inherit;
-  font-size: var(--fs-2xs);
-  font-weight: var(--w-medium);
-  cursor: pointer;
-}
-
-.prompt-queue-resume:hover,
-.prompt-queue-clear:hover {
-  background: color-mix(in srgb, currentColor 12%, transparent);
 }
 
 .prompt-queue-list {
@@ -6533,24 +5747,7 @@ button.environment-menu-row:hover,
 .prompt-queue-delivery-action {
   flex: 0 1 auto;
   max-width: 100%;
-  padding: 0.15rem 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: var(--r-full);
-  background: transparent;
-  color: var(--text-2);
-  font-size: var(--fs-2xs);
-  font-weight: var(--w-medium);
-  cursor: pointer;
-}
-
-.prompt-queue-delivery-action:hover:not(:disabled) {
-  background: var(--bg-hover);
-  color: var(--text-1);
-}
-
-.prompt-queue-delivery-action:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+  white-space: normal;
 }
 
 /* System report chips: badges wrap to a second line and shrink instead of squeezing the message text out. */
@@ -6569,27 +5766,6 @@ button.environment-menu-row:hover,
   overflow-wrap: anywhere;
 }
 
-.prompt-queue-edit-button,
-.prompt-queue-delete {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  padding: 0.15rem 0.4rem;
-  border: none;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--text-3);
-  font-size: var(--fs-2xs);
-  cursor: pointer;
-}
-
-.prompt-queue-edit-button:hover,
-.prompt-queue-delete:hover {
-  background: var(--bg-hover);
-  color: var(--text-1);
-}
-
 .prompt-queue-edit {
   display: flex;
   flex-direction: column;
@@ -6600,32 +5776,7 @@ button.environment-menu-row:hover,
 .prompt-queue-edit-textarea {
   min-height: 4.5rem;
   max-height: 6rem;
-  padding: var(--sp-1);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-sm);
-  background: var(--bg-card);
-  color: var(--text-1);
-  font-family: inherit;
-  font-size: var(--fs-xs);
-  line-height: var(--lh-body);
   resize: none;
-}
-
-.prompt-queue-save,
-.prompt-queue-cancel {
-  padding: 0.15rem 0.6rem;
-  border: 1px solid var(--border);
-  border-radius: var(--r-full);
-  background: var(--bg-inset);
-  color: var(--text-2);
-  font-size: var(--fs-2xs);
-  cursor: pointer;
-}
-
-.prompt-queue-save:hover,
-.prompt-queue-cancel:hover {
-  border-color: var(--border-strong);
-  color: var(--text-1);
 }
 
 .prompt-queue-edit-actions {
@@ -6645,32 +5796,15 @@ button.environment-menu-row:hover,
   max-width: 100%;
 }
 
+/* The chip surface and the plan → build → edit → auto → yolo palette are the
+   kit's (`ui/ui.css`: `.ak-chip`, `.ak-chip--<mode>`). This file keeps only the
+   composer layout hook: the chip's width and one-line truncation contract.
+   `.mode-chip-<mode>` and `.mode-chip-<state>` stay as test/smoke aliases. */
 .mode-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  padding: 0.2rem 0.5rem;
-  border-radius: var(--r-full);
-  border: 1px solid transparent;
-  font-size: var(--fs-xs);
-  font-weight: var(--w-medium);
-  line-height: var(--lh-tight);
-  cursor: pointer;
   text-transform: capitalize;
-  transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast);
-  /* One line, always: a wrapped label painted past the chip's fixed height
-     and read as overlapping ink under the neighbouring chips (P7.13's
-     fixed-height footer). Truncation, not wrapping. */
-  white-space: nowrap;
   min-width: 0;
-  /* Backstop for the squeeze below the label's floor: clipped here instead of
-     painting past the chip's own border into the row (`.model-pill-chip`). */
+  max-width: 100%;
   overflow: hidden;
-}
-
-.mode-chip:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
 }
 
 .mode-chip-label {
@@ -6689,45 +5823,6 @@ button.environment-menu-row:hover,
   opacity: 0.7;
 }
 
-/* Escalation ramp — plan → build → edit → auto → yolo (design §1.2 table). */
-.mode-chip-plan {
-  background: transparent;
-  color: var(--text-2);
-  border-color: var(--border);
-}
-
-.mode-chip-build {
-  background: var(--neutral-soft);
-  color: var(--text-2);
-  border-color: var(--border);
-}
-
-.mode-chip-edit {
-  background: var(--neutral-soft);
-  color: var(--text-2);
-  border-color: var(--border);
-}
-
-.mode-chip-auto {
-  background: var(--neutral-soft);
-  color: var(--text-2);
-  border-color: var(--border);
-}
-
-.mode-chip-yolo {
-  background: var(--neutral-soft);
-  color: var(--text-2);
-  border-color: var(--border);
-}
-
-/* Composer controls share the same 28px surface in every mode. */
-.composer-footer .mode-chip {
-  height: var(--ctl-h-sm);
-  min-width: 0;
-  background: var(--bg-control);
-  border-color: var(--border-control);
-}
-
 /* Fixed-position (NOT absolute) because `.composer-footer-left` carries
    `overflow:hidden` (P7.13 narrow-width containment) — a plain `absolute;
    bottom:100%` popover is clipped by that ancestor regardless of z-index
@@ -6739,34 +5834,11 @@ button.environment-menu-row:hover,
   position: fixed;
   z-index: 20;
   min-width: 15rem;
-  padding: var(--sp-1);
   display: flex;
   flex-direction: column;
   gap: 1px;
-  background: var(--bg-overlay);
-  border-radius: var(--r-md);
-  box-shadow: var(--shadow-menu);
   transform-origin: 0 100%;
   animation: scale-in var(--dur-2) var(--ease-spring);
-}
-
-.mode-menu-item {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  width: 100%;
-  padding: var(--sp-2);
-  border: none;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--text-1);
-  text-align: left;
-  cursor: pointer;
-}
-
-.mode-menu-item:hover,
-.mode-menu-item:focus-visible {
-  background: var(--bg-hover);
 }
 
 .mode-menu-item-check {
@@ -6843,43 +5915,14 @@ button.environment-menu-row:hover,
   position: fixed;
   z-index: 20;
   min-width: 14rem;
-  padding: var(--sp-1);
   display: flex;
   flex-direction: column;
   gap: 1px;
-  background: var(--bg-overlay);
-  border-radius: var(--r-md);
-  box-shadow: var(--shadow-menu);
   transform-origin: 0 0;
   animation: scale-in var(--dur-2) var(--ease-spring);
 }
 
-.sidebar-project-menu-item {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--sp-2);
-  width: 100%;
-  padding: var(--sp-2);
-  border: none;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--text-1);
-  font: inherit;
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.sidebar-project-menu-item:hover:not(:disabled),
-.sidebar-project-menu-item:focus-visible {
-  background: var(--bg-hover);
-}
-
-.sidebar-project-menu-item:disabled {
-  color: var(--text-3);
-  cursor: not-allowed;
-}
+.sidebar-project-menu-item { flex-wrap: wrap; white-space: nowrap; }
 
 /* The disabled item's visible reason line (no hover needed): same muted
    register as the item itself, one size step down, inherits the item's
@@ -6939,37 +5982,6 @@ button.environment-menu-row:hover,
   max-width: 100%;
 }
 
-.model-pill-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  height: var(--ctl-h-sm);
-  min-width: 0;
-  max-width: 100%;
-  /* Backstop for the squeeze below the label's floor: the ellipsis span stops
-     at its min-width, so a harder-squeezed chip would let ink paint past its
-     own border into the row — clipped here instead. */
-  overflow: hidden;
-  padding: 0.15rem var(--sp-2);
-  border-radius: var(--r-full);
-  border: 1px solid var(--border-control);
-  background: var(--bg-control);
-  color: var(--text-2);
-  font-size: var(--fs-xs);
-  cursor: pointer;
-  transition: background var(--t-fast), border-color var(--t-fast), color var(--t-fast);
-}
-
-.model-pill-chip:hover:not(:disabled) {
-  border-color: var(--border-strong);
-  color: var(--text-1);
-}
-
-.model-pill-chip:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
-}
-
 .model-pill-label {
   /* Readable floor: truncation ends at a stub, never at an empty pill —
      the selected model stays identifiable however narrow the row gets. */
@@ -7005,15 +6017,18 @@ button.environment-menu-row:hover,
   position: fixed;
   z-index: 20;
   min-width: 15rem;
-  padding: var(--sp-1);
   display: flex;
   flex-direction: column;
   gap: 1px;
-  background: var(--bg-overlay);
-  border-radius: var(--r-md);
-  box-shadow: var(--shadow-menu);
   transform-origin: 0 100%;
   animation: scale-in var(--dur-2) var(--ease-spring);
+}
+
+/* The engine switcher shares the anchor but contains a dialog form. */
+.model-pill-popover[role="dialog"] {
+  background: var(--bg-overlay);
+  border-radius: var(--r-surface);
+  box-shadow: var(--shadow-popup);
 }
 
 /* cut-2 (DoD 5): the shared drill-down rendered INSIDE the pill's
@@ -7033,40 +6048,10 @@ button.environment-menu-row:hover,
   overflow-y: auto;
   padding: 0;
   background: transparent;
+  border: none;
   border-radius: 0;
   box-shadow: none;
   animation: none;
-}
-
-.model-pill-row,
-.model-pill-back,
-.model-pill-item {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  width: 100%;
-  padding: var(--sp-2);
-  border: none;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--text-1);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.model-pill-row:hover:not(:disabled),
-.model-pill-row:focus-visible,
-.model-pill-back:hover,
-.model-pill-back:focus-visible,
-.model-pill-item:hover,
-.model-pill-item:focus-visible {
-  background: var(--bg-hover);
-}
-
-.model-pill-row:disabled {
-  color: var(--text-3);
-  cursor: not-allowed;
 }
 
 .model-pill-row-name {
@@ -7199,7 +6184,7 @@ button.environment-menu-row:hover,
 }
 
 .command-palette::backdrop {
-  background: rgba(0, 0, 0, 0.35);
+  background: var(--bg-scrim-light);
   -webkit-app-region: no-drag;
 }
 
@@ -7334,17 +6319,8 @@ button.environment-menu-row:hover,
   position: fixed;
   bottom: var(--sp-4);
   right: var(--sp-4);
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
   max-width: 32rem;
-  padding: var(--sp-2) var(--sp-3);
-  border-radius: var(--r-md);
-  background: var(--bg-overlay);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-menu);
-  font-size: var(--fs-md);
-  color: var(--text-1);
+  overflow-wrap: anywhere;
   z-index: 20;
   /* Overlay sweep (custom-titlebar §3): also covers the `.sidebar-notice`
      variant, which shares this base class. */
@@ -7382,25 +6358,15 @@ button.environment-menu-row:hover,
   position: static;
   pointer-events: auto;
   align-items: flex-start;
-}
-
-/* Kind glyph: quiet on neutral chrome (--text-2, one step under the text),
-   tint-following on toned toasts (inherit beats the descendant default).
-   2px/3px nudges optically center 16px/14px icons on the first fs-md line
-   once items are flex-start (multi-line texts keep the glyph on line one). */
-.notice-toast-icon {
-  flex-shrink: 0;
-  margin-top: 2px;
-  color: var(--text-2);
-}
-
-.notice-stack .notice-toast-dismiss {
-  margin-top: 3px;
+  /* The message itself is the kit Toast (.ak-toast), whose min-width belongs
+     to the corner strip; a notice hugs its own text. */
+  min-width: 0;
 }
 
 /* Tone tints (R8): tone classes replace the old per-kind selectors — the
    kind class stays in the DOM for harness targeting. Soft fill + text color
-   alone carry it; border drops to transparent (UI-6 pattern, unchanged). */
+   alone carry it; border drops to transparent (UI-6 pattern, unchanged).
+   The glyph and its color now come from the kit Toast status. */
 .notice-toast-tone-warning {
   background: var(--warning-soft);
   border-color: transparent;
@@ -7413,57 +6379,12 @@ button.environment-menu-row:hover,
   color: var(--danger);
 }
 
-.notice-toast-tone-warning .notice-toast-icon,
-.notice-toast-tone-danger .notice-toast-icon {
-  color: inherit;
-}
-
 /* Exit (slice-R8-cut §3.1): forwards holds the last frame until animationend
    unmounts. ORDER LAW: this rule must sit AFTER the base .notice-toast rule
    in the file — equal specificity, later source wins for `animation`. */
-.notice-toast-leaving {
+.notice-stack .notice-toast-leaving {
   animation: fade-out-down var(--dur-2) var(--ease-out) forwards;
   pointer-events: none;
-}
-
-.notice-toast-text {
-  flex: 1;
-}
-
-/* W10-FIX F1: the connection_missing re-pin affordance — a compact primary
-   action inside the sidebar notice toast (explicit user re-pin, never auto). */
-.notice-toast-action {
-  flex-shrink: 0;
-  padding: var(--sp-1) var(--sp-2);
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
-  background: var(--bg-app);
-  color: var(--text-1);
-  font-size: var(--fs-sm);
-  cursor: pointer;
-  white-space: nowrap;
-  -webkit-app-region: no-drag;
-}
-.notice-toast-action:hover {
-  background: var(--bg-overlay);
-}
-
-.notice-toast-dismiss {
-  background: none;
-  border: none;
-  color: var(--text-2);
-  display: inline-flex;        /* was: font-size: var(--fs-lg); line-height: 1; */
-  align-items: center;
-  cursor: pointer;
-  padding: 0;
-}
-.notice-toast-dismiss svg {
-  width: 14px;
-  height: 14px;
-}
-
-.notice-toast-dismiss:hover {
-  color: var(--text-1);
 }
 
 /* ── permission modal (MVP.5) ── */
@@ -7534,25 +6455,6 @@ button.environment-menu-row:hover,
   color: var(--text-1);
 }
 
-.permission-modal-close {
-  flex-shrink: 0;
-  background: none;
-  border: none;
-  color: var(--text-2);
-  display: inline-flex;        /* was: font-size: var(--fs-xl); line-height: 1; */
-  align-items: center;
-  cursor: pointer;
-  padding: 0 var(--sp-1);
-}
-.permission-modal-close svg {
-  width: 16px;
-  height: 16px;
-}
-
-.permission-modal-close:hover {
-  color: var(--text-1);
-}
-
 .permission-modal-body {
   padding: var(--sp-4);
   display: flex;
@@ -7579,21 +6481,6 @@ button.environment-menu-row:hover,
   gap: var(--sp-2);
   color: var(--text-3);
   font-size: var(--fs-xs);
-}
-
-.permission-queue-next {
-  background: none;
-  border: 1px solid var(--border);
-  border-radius: var(--r-full);
-  color: var(--text-2);
-  cursor: pointer;
-  font-size: var(--fs-xs);
-  padding: 0.1rem 0.5rem;
-}
-
-.permission-queue-next:hover {
-  background: var(--bg-hover);
-  color: var(--text-1);
 }
 
 .permission-risk-badge {
@@ -7741,37 +6628,6 @@ button.environment-menu-row:hover,
   border-top: 1px solid var(--border);
   background: var(--bg-overlay);
   flex-wrap: wrap;
-}
-
-.permission-deny-button,
-.permission-allow-button {
-  min-height: var(--ctl-h-md);
-  padding: 0 var(--sp-3);
-  border-radius: var(--ctl-r);
-  border: 1px solid transparent;
-  font-size: var(--fs-sm);
-  font-weight: var(--w-medium);
-  cursor: pointer;
-}
-
-.permission-deny-button {
-  background: var(--bg-control);
-  border-color: var(--border-strong);
-  color: var(--text-2);
-}
-
-.permission-deny-button:hover {
-  border-color: var(--border-strong);
-  background: var(--bg-hover);
-}
-
-.permission-allow-button {
-  background: var(--accent);
-  color: var(--on-accent);
-}
-
-.permission-allow-button:hover {
-  background: var(--accent-hover);
 }
 
 /* ── R12: verb-first title, previews, keyboard grammar ── */
@@ -7986,30 +6842,13 @@ button.environment-menu-row:hover,
 
 /* Copy-after-content (R13(a)): the code-well copy idiom, header edition. */
 .diff-view-copy {
-  border: none;
-  background: none;
-  cursor: pointer;
-  color: var(--text-3);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--sp-1);
-  border-radius: var(--r-xs);
   opacity: 0;
   transition: opacity var(--t-fast), color var(--t-fast);
-}
-.diff-view-copy svg {
-  width: 14px;
-  height: 14px;
 }
 .diff-view:hover .diff-view-copy,
 .diff-view-copy:focus-visible,
 .diff-view-copy[data-copied="true"] {
   opacity: 1;
-}
-.diff-view-copy:hover {
-  color: var(--text-1);
-  background: var(--bg-hover);
 }
 .diff-view-copy[data-copied="true"] {
   color: var(--success);
@@ -8115,23 +6954,10 @@ button.environment-menu-row:hover,
   flex-shrink: 0;
 }
 
+/* Layout only: the close control is the kit IconButton. */
 .git-panel-close {
   margin-left: auto;
   flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--sp-1);
-  background: none;
-  border: none;
-  border-radius: var(--r-sm);
-  color: var(--text-2);
-  cursor: pointer;
-}
-
-.git-panel-close:hover {
-  color: var(--text-1);
-  background: var(--bg-hover);
 }
 
 .git-panel-tabs {
@@ -8218,36 +7044,9 @@ button.environment-menu-row:hover,
   background: var(--bg-app);
 }
 
+/* Layout only: the field is the kit SearchInput. */
 .git-navigator-search {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
   margin: var(--sp-2);
-  padding: 0 var(--sp-2);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  color: var(--text-3);
-}
-
-.git-navigator-search:focus-within {
-  border-color: var(--border-strong);
-  color: var(--text-2);
-}
-
-.git-navigator-search input {
-  min-width: 0;
-  width: 100%;
-  padding: var(--sp-2) 0;
-  border: none;
-  outline: none;
-  background: transparent;
-  color: var(--text-1);
-  font: inherit;
-  font-size: var(--fs-xs);
-}
-
-.git-navigator-search input::placeholder {
-  color: var(--text-3);
 }
 
 .git-navigator-tree {
@@ -8401,23 +7200,6 @@ button.environment-menu-row:hover,
 .lsp-panel-refresh,
 .lsp-panel-close {
   flex-shrink: 0;
-}
-
-.lsp-panel-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--sp-1);
-  background: none;
-  border: none;
-  border-radius: var(--r-sm);
-  color: var(--text-2);
-  cursor: pointer;
-}
-
-.lsp-panel-close:hover {
-  color: var(--text-1);
-  background: var(--bg-hover);
 }
 
 .lsp-panel-summary {
@@ -8688,23 +7470,14 @@ button.environment-menu-row:hover,
   min-width: 0;
 }
 
+/* Layout only: the field is the kit SelectControl. */
 .git-branch-select {
   flex: 1;
   min-width: 0;
-  padding: 0.2rem var(--sp-2);
-  border-radius: var(--r-sm);
-  border: 1px solid var(--border);
-  background: var(--bg-card);
-  color: var(--text-1);
-  font-size: var(--fs-xs);
 }
 
 .git-branch-new {
   flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--sp-1);
 }
 
 .git-branch-new svg {
@@ -8718,15 +7491,10 @@ button.environment-menu-row:hover,
   gap: var(--sp-1);
 }
 
+/* Layout only: the field is the kit InputControl. */
 .git-branch-create-input {
   min-width: 0;
   width: 9rem;
-  padding: 0.2rem var(--sp-2);
-  border-radius: var(--r-sm);
-  border: 1px solid var(--border);
-  background: var(--bg-card);
-  color: var(--text-1);
-  font-size: var(--fs-xs);
 }
 
 /* -- changes view -- */
@@ -8822,59 +7590,6 @@ button.environment-menu-row:hover,
   opacity: 1;
 }
 
-/* -- shared small button -- */
-
-.git-btn {
-  padding: 0.2rem 0.55rem;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--border);
-  background: none;
-  color: var(--text-2);
-  font-size: var(--fs-2xs);
-  cursor: pointer;
-}
-
-.git-btn:hover:not(:disabled) {
-  color: var(--text-1);
-  border-color: var(--border-strong);
-  background: var(--bg-hover);
-}
-
-.git-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.git-btn-primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--on-accent);
-}
-
-.git-btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
-  color: var(--on-accent);
-}
-
-.git-btn-destructive {
-  color: var(--danger);
-  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
-}
-
-.git-btn-destructive:hover:not(:disabled) {
-  background: var(--danger-soft);
-  border-color: var(--danger);
-  color: var(--danger);
-}
-
-.git-btn-link {
-  border: none;
-  padding: 0 0.2rem;
-  text-transform: none;
-  letter-spacing: normal;
-}
-
 /* -- commit form -- */
 
 .git-commit-form {
@@ -8885,16 +7600,9 @@ button.environment-menu-row:hover,
   border-top: 1px solid var(--border);
 }
 
+/* Layout only: the field is the kit TextareaControl. */
 .git-commit-message {
-  resize: vertical;
   min-height: 3.5rem;
-  padding: 0.4rem 0.6rem;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--border);
-  background: var(--bg-inset);
-  color: var(--text-1);
-  font: inherit;
-  font-size: var(--fs-xs);
 }
 
 .git-commit-actions {
@@ -8911,23 +7619,6 @@ button.environment-menu-row:hover,
   gap: var(--sp-2);
   padding-top: var(--sp-2);
   border-top: 1px solid var(--border);
-}
-
-.git-stash-message {
-  padding: 0.3rem 0.6rem;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--border);
-  background: var(--bg-inset);
-  color: var(--text-1);
-  font-size: var(--fs-xs);
-}
-
-.git-stash-untracked {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-1);
-  color: var(--text-2);
-  font-size: var(--fs-2xs);
 }
 
 .git-stash-actions {
@@ -9040,99 +7731,6 @@ button.environment-menu-row:hover,
   width: 100%;
 }
 
-/* -- confirm dialog (native <dialog>, PermissionModal precedent) -- */
-
-.git-confirm-dialog {
-  padding: 0;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-surface);
-  background: var(--bg-card);
-  color: var(--text-1);
-  box-shadow: var(--shadow-dialog);
-  width: min(28rem, 90vw);
-  max-height: 86vh;
-  overflow: auto;
-  -webkit-app-region: no-drag;
-}
-
-.git-confirm-dialog[open] {
-  animation: scale-in var(--dur-2) var(--ease-out);
-}
-
-.git-confirm-dialog::backdrop {
-  background: var(--bg-scrim);
-  -webkit-app-region: no-drag;
-}
-
-.git-confirm-dialog[open]::backdrop {
-  animation: fade-in var(--dur-2) var(--ease-out);
-}
-
-.git-confirm-header {
-  padding: var(--sp-3) var(--sp-4);
-  border-bottom: 1px solid var(--border);
-  background: var(--danger-soft);
-}
-
-.git-confirm-title {
-  font-weight: var(--w-semibold);
-  font-size: var(--fs-lg);
-  color: var(--text-1);
-}
-
-.git-confirm-body {
-  padding: var(--sp-4);
-  color: var(--text-2);
-  font-size: var(--fs-md);
-  line-height: var(--lh-body);
-}
-
-.git-confirm-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--sp-2);
-  padding: var(--sp-3) var(--sp-4);
-  border-top: 1px solid var(--border);
-  background: var(--bg-overlay);
-  flex-wrap: wrap;
-}
-
-.git-confirm-cancel,
-.git-confirm-confirm {
-  min-height: var(--ctl-h-md);
-  padding: 0 var(--sp-3);
-  border-radius: var(--ctl-r);
-  border: 1px solid transparent;
-  font-size: var(--fs-sm);
-  font-weight: var(--w-medium);
-  cursor: pointer;
-}
-
-.git-confirm-cancel {
-  background: var(--bg-control);
-  border-color: var(--border-strong);
-  color: var(--text-2);
-}
-
-.git-confirm-cancel:hover {
-  border-color: var(--border-strong);
-  background: var(--bg-hover);
-}
-
-.git-confirm-cancel:focus {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
-}
-
-.git-confirm-confirm {
-  background: var(--danger);
-  color: var(--on-accent);
-}
-
-.git-confirm-confirm:hover {
-  background: color-mix(in srgb, var(--danger) 85%, black);
-}
-
 /* ── CUT-S3 §3.3/§3.5: the split layout's right-column stack ──
    Same drawer recipe as `.git-panel`/`.preview-panel` above (relative,
    flex column, `justify-self: end`, sidebar background, left border) — the
@@ -9210,26 +7808,6 @@ button.environment-menu-row:hover,
   color: var(--text-2);
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums; /* live digits (R13 precedent) */
-}
-
-.child-split-head-expand,
-.child-split-head-close {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--sp-1);
-  background: none;
-  border: none;
-  border-radius: var(--r-sm);
-  color: var(--text-2);
-  cursor: pointer;
-}
-
-.child-split-head-expand:hover,
-.child-split-head-close:hover {
-  color: var(--text-1);
-  background: var(--bg-hover);
 }
 
 /* Roster accordion. `.child-split-rows` and its rows form a flex column so
@@ -9373,7 +7951,7 @@ button.environment-menu-row:hover,
 }
 
 .image-viewer::backdrop {
-  background: rgba(0, 0, 0, 0.72);
+  background: var(--bg-scrim-media);
 }
 
 .image-viewer-img {
@@ -9484,35 +8062,9 @@ button.environment-menu-row:hover,
   gap: var(--sp-1);
 }
 
-.background-tasks-action {
-  padding: var(--sp-1) var(--sp-2);
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
-  background: none;
-  color: var(--text-2);
-  font-size: var(--fs-2xs);
-  font-weight: var(--w-medium);
-  cursor: pointer;
-}
-
-.background-tasks-action:hover {
-  background: var(--bg-hover);
-  color: var(--text-1);
-}
-
 .background-tasks-action[aria-pressed="true"] {
   border-color: var(--accent);
   color: var(--accent);
-}
-
-.background-tasks-stop {
-  border-color: var(--danger);
-  color: var(--danger);
-}
-
-.background-tasks-stop:hover {
-  background: var(--danger-soft);
-  color: var(--danger);
 }
 
 .background-tasks-output {
@@ -9688,23 +8240,13 @@ dialog.role-picker-dialog {
 
 .role-picker-entry-route,
 .role-picker-entry-effort {
-  padding: var(--sp-1) var(--sp-2);
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
-  background: var(--bg-card);
-  color: var(--text-1);
-  font-size: var(--fs-2xs);
+  width: auto;
+  max-width: 100%;
 }
 
 .role-picker-entry-model {
   flex: 1;
   min-width: 8rem;
-  padding: var(--sp-1) var(--sp-2);
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
-  background: var(--bg-card);
-  color: var(--text-1);
-  font-size: var(--fs-2xs);
 }
 
 .role-picker-entry-order {
@@ -9712,49 +8254,12 @@ dialog.role-picker-dialog {
   gap: 2px;
 }
 
-.role-picker-entry-order button,
-.role-picker-entry-remove {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.4rem;
-  height: 1.4rem;
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--text-3);
-  cursor: pointer;
-}
-
-.role-picker-entry-order button:hover,
-.role-picker-entry-remove:hover {
-  background: var(--bg-hover);
-  color: var(--text-1);
-}
-
 /* The second chevron (move down) mirrors the first. */
 .role-picker-entry-order button:last-child svg {
   transform: rotate(180deg);
 }
 
-.role-picker-add-fallback {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  align-self: flex-start;
-  padding: var(--sp-1) var(--sp-2);
-  border: none;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--accent);
-  font-size: var(--fs-2xs);
-  font-weight: var(--w-medium);
-  cursor: pointer;
-}
-
-.role-picker-add-fallback:hover {
-  background: var(--bg-hover);
-}
+.role-picker-add-fallback { align-self: flex-start; }
 
 .role-picker-error {
   margin: var(--sp-2) var(--sp-4);
@@ -9777,33 +8282,6 @@ dialog.role-picker-dialog {
 .role-picker-actions .settings-notice-ok,
 .role-picker-actions .settings-notice {
   margin: 0 auto 0 0;
-}
-
-.role-picker-skip,
-.role-picker-save {
-  padding: var(--sp-2) var(--sp-4);
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--text-1);
-  font-size: var(--fs-sm);
-  font-weight: var(--w-medium);
-  cursor: pointer;
-}
-
-.role-picker-save {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.role-picker-save:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.role-picker-skip:hover,
-.role-picker-save:hover:not(:disabled) {
-  background: var(--bg-hover);
 }
 
 /* ── Sessions API settings pane (redesign). Layout glue only: every
@@ -10121,12 +8599,6 @@ dialog.role-picker-dialog {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-
-.sidebar-row-menu-button { position: absolute; right: calc(var(--sp-1) + 22px); display: inline-flex; align-items: center; justify-content: center; padding: 2px; background: transparent; border: 0; border-radius: var(--r-xs); color: var(--text-3); opacity: 0; cursor: pointer; }
-.sidebar-row-wrap:hover .sidebar-row-menu-button, .sidebar-row-menu-button:focus-visible { opacity: 1; }
-.sidebar-row-menu-button:focus-visible { outline: 2px solid var(--border-strong); }
-.sidebar-row-wrap:has(> .sidebar-row-open) .sidebar-row-open { padding-right: calc(var(--sp-2) + 42px); }
-.sidebar-row-wrap:has(> .sidebar-row-menu-button) .sidebar-row-resumable { padding-right: 44px; }
 
 .claude-bg-tasks { position: absolute; z-index: 5; top: var(--sp-2); right: var(--sp-2); -webkit-app-region: no-drag; }
 /* The icon owns the composer's top-right corner; whatever sits first on that line reserves its width, so nothing is covered and no row is added. */

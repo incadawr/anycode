@@ -24,8 +24,8 @@ import { handleCreateTabResult, resolveConnectionMissingAction } from "./Session
 import { pendingResumeRowSets, resumeWithMarker, usePendingResumes } from "../pending-resumes.js";
 import { ConfirmDialog } from "./ConfirmDialog.js";
 import { highlight } from "./highlight.js";
-import { CountPill } from "../ui/index.js";
-import { ArrowUp, Chevron, Collapse, CommandPrompt, Cube, Dot, Ellipsis, Folder, Gear, Plus, Robot, Search, Spinner, Trash, X } from "./icons.js";
+import { MenuSurface, MenuRow, CountPill, IconButton, SearchInput, Toast } from "../ui/index.js";
+import { ArrowUp, Check, Chevron, Collapse, CommandPrompt, Cube, Dot, Ellipsis, Folder, Gear, Plus, Robot, Spinner, Trash, X } from "./icons.js";
 import { AGENT_PROJECT_ESCALATION_LABEL, AGENT_PROJECT_SWITCH_LABEL } from "./project-agent-switch.js";
 import { AccountBudgetCard } from "./AccountBudgetCard.js";
 
@@ -1299,31 +1299,22 @@ export function Sidebar({
           <ArrowUp className="sidebar-new-session-enter" />
         </button>
         <div className="sidebar-search">
-          <Search className="sidebar-search-icon" />
-          <input
+          {/* Kit SearchInput owns the field, magnifier and clear affordance; the
+              legacy `.sidebar-search-input` class rides along for the
+              automation hooks and TaskRenameDialog's focus fallback. Its ref is
+              the input itself, so the SIDEBAR_SEARCH_EVENT / arrow-key focus
+              paths keep working unchanged. */}
+          <SearchInput
             ref={searchRef}
             className="sidebar-search-input"
-            type="text"
+            label="Filter tasks"
             placeholder="Filter tasks…"
-            aria-label="Filter tasks"
+            clearLabel="Clear filter"
             spellCheck={false}
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onValueChange={setQuery}
             onKeyDown={onSearchKeyDown}
           />
-          {filtering && (
-            <button
-              type="button"
-              className="sidebar-search-clear"
-              aria-label="Clear filter"
-              onClick={() => {
-                setQuery("");
-                searchRef.current?.focus();
-              }}
-            >
-              <X className="sidebar-search-clear-icon" />
-            </button>
-          )}
         </div>
       </div>
 
@@ -1373,17 +1364,15 @@ export function Sidebar({
                   <span className="sidebar-group-name">{highlight(group.label, group.labelRanges)}</span>
                   <Chevron className="sidebar-group-chevron" />
                 </button>
-                <button
-                  type="button"
+                <IconButton
+                  label={`Project actions: ${group.label}`}
                   className="sidebar-group-menu-button"
                   aria-haspopup="menu"
                   aria-expanded={menuFor?.workspace === group.workspace}
-                  aria-label={`Project actions: ${group.label}`}
+                  icon={<Ellipsis />}
                   onClick={(event) => toggleProjectMenu(group.workspace, event.currentTarget)}
                   onKeyDown={(event) => onProjectMenuButtonKeyDown(event, group.workspace)}
-                >
-                  <Ellipsis />
-                </button>
+                />
               </h2>
 
               {expanded &&
@@ -1421,16 +1410,20 @@ export function Sidebar({
                           {backgroundAgents + backgroundTasks > 0 && <BackgroundWorkBadge agents={backgroundAgents} tasks={backgroundTasks} />}
                           <RowStatusIndicator kind={statusKind} />
                         </button>
-                        <button type="button" className="sidebar-row-menu-button" aria-label={`Actions for ${row.title}`} aria-haspopup="menu" onClick={e => showRowMenu(row, e.currentTarget)}><Ellipsis /></button>
-                        <button
-                          type="button"
+                        <IconButton
+                          label={`Actions for ${row.title}`}
+                          className="sidebar-row-menu-button"
+                          aria-haspopup="menu"
+                          icon={<Ellipsis />}
+                          onClick={e => showRowMenu(row, e.currentTarget)}
+                        />
+                        <IconButton
+                          label={`Close ${row.title}`}
                           className="sidebar-row-close"
-                          aria-label={`Close ${row.title}`}
+                          icon={<X />}
                           disabled={!canClose && !row.hostExited}
                           onClick={() => onCloseTab(row.tabId!)}
-                        >
-                          <X />
-                        </button>
+                        />
                       </div>
                     );
                   }
@@ -1464,22 +1457,20 @@ export function Sidebar({
                           row.age && <span className="sidebar-row-age">{row.age}</span>
                         )}
                       </button>
-                      {row.opening !== true && <button type="button" className="sidebar-row-menu-button" aria-label={`Actions for ${row.title}`} aria-haspopup="menu" onClick={e => showRowMenu(row, e.currentTarget)}><Ellipsis /></button>}
+                      {row.opening !== true && <IconButton label={`Actions for ${row.title}`} className="sidebar-row-menu-button" aria-haspopup="menu" icon={<Ellipsis />} onClick={e => showRowMenu(row, e.currentTarget)} />}
                       {/* hard-delete affordance. Same hover-reveal +
                           disabled-inert pattern as the open row's close (×):
                           while the project has ANY live tab, main would refuse
                           the delete (`isSessionActive`) — keep the button in
                           the a11y tree but inert, never offer what would be
                           refused. */}
-                      <button
-                        type="button"
+                      <IconButton
+                        label={`Delete ${row.title}`}
                         className="sidebar-row-delete"
-                        aria-label={`Delete ${row.title}`}
+                        icon={<Trash />}
                         disabled={!isRowDeletable(row.kind, tabs.some((t) => t.sessionId === row.sessionId))}
                         onClick={() => askDeleteSession(row.sessionId!, row.title)}
-                      >
-                        <Trash />
-                      </button>
+                      />
                     </div>
                   );
                 })}
@@ -1520,62 +1511,49 @@ export function Sidebar({
       {!collapsed && <AccountBudgetCard collapsed={false} onSettings={onOpenSettings} />}
       <div className="sidebar-footer">
         {notice && (
-          <div className="notice-toast sidebar-notice" role="status">
-            <span className="notice-toast-text">{notice}</span>
-            {noticeAction && (
-              <button
-                type="button"
-                className="notice-toast-action"
-                onClick={() => {
-                  const action = noticeAction;
-                  setNotice(null);
-                  setNoticeAction(null);
-                  void resumeSession(action.sessionId, action.replacementConnectionId);
-                }}
-              >
-                Resume on the current connection
-              </button>
-            )}
-            <button
-              type="button"
-              className="notice-toast-dismiss"
-              aria-label="Dismiss notice"
-              onClick={() => {
+          <Toast
+            status="neutral"
+            message={notice}
+            action={noticeAction ? {
+              label: "Resume on the current connection",
+              onClick: () => {
+                const action = noticeAction;
                 setNotice(null);
                 setNoticeAction(null);
-              }}
-            >
-              <X />
-            </button>
-          </div>
+                void resumeSession(action.sessionId, action.replacementConnectionId);
+              },
+            } : undefined}
+            dismissLabel="Dismiss notice"
+            onDismiss={() => {
+              setNotice(null);
+              setNoticeAction(null);
+            }}
+            className="notice-toast sidebar-notice"
+          />
         )}
         <button type="button" className="sidebar-settings" onClick={onOpenSettings}>
           <Gear className="sidebar-settings-icon" />
           <span>Settings</span>
         </button>
-        <button
-          type="button"
+        <IconButton
+          label="Collapse sidebar"
           className="sidebar-collapse"
-          aria-label="Collapse sidebar"
           aria-expanded={!collapsed}
+          icon={<Collapse />}
           onClick={onToggleCollapsed}
-        >
-          <Collapse />
-        </button>
+        />
       </div>
 
-      {rowMenu && <div ref={rowMenuRef} role="menu" className="sidebar-project-menu" style={{ position: "fixed", top: rowMenu.top, left: rowMenu.left, zIndex: 100 }}><button type="button" role="menuitem" className="sidebar-project-menu-item" onClick={() => { const row = rowMenu.row; rowMenu.trigger.focus(); setRowMenu(null); onRenameRequest(row); }}>Rename…</button></div>}
+      {rowMenu && <MenuSurface ref={rowMenuRef} className="sidebar-project-menu" aria-label="Task actions" style={{ top: rowMenu.top, left: rowMenu.left, zIndex: 100 }}><MenuRow role="menuitem" className="sidebar-project-menu-item" onClick={() => { const row = rowMenu.row; rowMenu.trigger.focus(); setRowMenu(null); onRenameRequest(row); }}>Rename…</MenuRow></MenuSurface>}
       {menuFor && (
-        <div
+        <MenuSurface
           ref={menuRef}
           className="sidebar-project-menu"
-          role="menu"
           aria-label={`Project actions: ${basename(menuFor.workspace)}`}
           style={{ top: menuFor.top, left: menuFor.left }}
           onKeyDown={onProjectMenuKeyDown}
         >
-          <button
-            type="button"
+          <MenuRow
             role="menuitem"
             ref={(el) => {
               menuItemRefs.current[0] = el;
@@ -1589,9 +1567,8 @@ export function Sidebar({
             }}
           >
             New task in this project
-          </button>
-          <button
-            type="button"
+          </MenuRow>
+          <MenuRow
             role="menuitem"
             ref={(el) => {
               menuItemRefs.current[1] = el;
@@ -1610,9 +1587,8 @@ export function Sidebar({
             {removeProjectDisabledReason(menuHasOpenRow) !== null && (
               <span className="sidebar-project-menu-item-note">{removeProjectDisabledReason(menuHasOpenRow)}</span>
             )}
-          </button>
-          <button
-            type="button"
+          </MenuRow>
+          <MenuRow
             role="menuitem"
             ref={(el) => {
               menuItemRefs.current[2] = el;
@@ -1630,12 +1606,11 @@ export function Sidebar({
             }}
           >
             Delete old tasks…
-          </button>
+          </MenuRow>
           {deleteOlderSubmenuFor === menuFor.workspace && (
             <div className="sidebar-project-menu-item-group" role="group" aria-label="Delete tasks older than">
               {DELETE_OLDER_PRESETS.map((days) => (
-                <button
-                  type="button"
+                <MenuRow
                   key={days}
                   className="sidebar-project-menu-item sidebar-project-menu-subitem"
                   onClick={() => {
@@ -1646,16 +1621,15 @@ export function Sidebar({
                   }}
                 >
                   {deleteOlderPresetLabel(days)}
-                </button>
+                </MenuRow>
               ))}
             </div>
           )}
           {(() => {
             const item = agentProjectMenuItem(agentAllowed === true);
             return (
-              <button
-                type="button"
-                role={item.role}
+              <MenuRow
+                role="menuitemcheckbox"
                 aria-checked={item.checked}
                 ref={(el) => {
                   menuItemRefs.current[3] = el;
@@ -1684,11 +1658,11 @@ export function Sidebar({
                   );
                 }}
               >
-                {item.checked ? "✓ " : ""}{item.label}
-              </button>
+                {item.checked && <Check />}{item.label}
+              </MenuRow>
             );
           })()}
-          <button type="button" role="menuitemcheckbox" aria-checked={agentEscalation}
+          <MenuRow role="menuitemcheckbox" aria-checked={agentEscalation}
             ref={(el) => { menuItemRefs.current[4] = el; }} tabIndex={menuFocusIndex === 4 ? 0 : -1}
             className="sidebar-project-menu-item" disabled={agentAllowed !== true}
             onClick={() => {
@@ -1699,8 +1673,8 @@ export function Sidebar({
                 else { setNotice("Couldn't change the agent permission setting for this project."); setNoticeAction(null); }
               }, () => { setNotice("Couldn't change the agent permission setting for this project."); setNoticeAction(null); });
             }}
-          >{agentEscalation ? "✓ " : ""}{AGENT_PROJECT_ESCALATION_LABEL}</button>
-        </div>
+          >{agentEscalation && <Check />}{AGENT_PROJECT_ESCALATION_LABEL}</MenuRow>
+        </MenuSurface>
       )}
 
       {/* the Sidebar's single shared destructive-confirm dialog. */}

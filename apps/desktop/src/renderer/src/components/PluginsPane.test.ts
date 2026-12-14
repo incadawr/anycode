@@ -150,7 +150,8 @@ describe("PluginsPaneBody", () => {
     });
     const html = call(() => PluginsPaneBody(bodyPropsFor(snap)));
     expect(html).toContain("AnyCode Essentials");
-    expect(html).toContain("Official ✓");
+    expect(html).toContain("plugins-tier-official");
+    expect(html).toContain("Official");
     expect(html).toContain("Third-party");
     expect(html).toContain("Needs approval");
     expect(html).toContain("Approve MCP");
@@ -239,11 +240,39 @@ describe("InstallDialogBody (element-level)", () => {
     onClose: () => {},
   } as const;
 
-  it("renders the source menu with file/url/folder and git disabled (stage 2)", () => {
+  it("offers file and folder pickers with a single URL entry", () => {
     const html = call(() => InstallDialogBody({ ...dialogBase, stage: { phase: "source" } }));
     expect(html).toContain("From file (.tgz)…");
     expect(html).toContain("From folder (dev link)…");
-    expect(html).toContain("From git (coming soon)");
+    expect(html).not.toContain("From git");
+    expect(html).not.toContain("From URL");
+    expect(html).toContain("Archive URL");
+    expect(html).toContain("HTTPS only");
+  });
+
+  it("keeps local pickers separate from the HTTPS form submission", () => {
+    const onPickSource = vi.fn();
+    const onSubmitUrl = vi.fn();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    try {
+      act(() => root.render(InstallDialogBody({
+        ...dialogBase, stage: { phase: "source" }, urlValue: " https://example.com/plugin.tgz ",
+        onPickSource, onSubmitUrl,
+      })));
+      const buttons = container.querySelectorAll("button");
+      expect(buttons).toHaveLength(3);
+      act(() => buttons[0]!.click());
+      act(() => buttons[1]!.click());
+      expect(onPickSource.mock.calls).toEqual([[{ kind: "file" }], [{ kind: "folder" }]]);
+      expect(onSubmitUrl).not.toHaveBeenCalled();
+      act(() => buttons[2]!.click());
+      expect(onSubmitUrl).toHaveBeenCalledExactlyOnceWith("https://example.com/plugin.tgz");
+    } finally {
+      container.remove();
+    }
   });
 
   it("disables the URL Prepare button until an https URL is typed", () => {

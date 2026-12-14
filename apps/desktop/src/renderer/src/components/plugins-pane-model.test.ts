@@ -99,7 +99,7 @@ function snapshot(overrides: Partial<PluginsSnapshot> = {}): PluginsSnapshot {
 
 describe("pluginTierLabel", () => {
   it("labels every tier, official with a checkmark", () => {
-    expect(pluginTierLabel("official")).toBe("Official ✓");
+    expect(pluginTierLabel("official")).toBe("Official");
     expect(pluginTierLabel("third-party")).toBe("Third-party");
     expect(pluginTierLabel("local")).toBe("Local");
     expect(pluginTierLabel("project")).toBe("Project");

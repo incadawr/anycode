@@ -1,5 +1,5 @@
 import { normalizeUpdatePercent, validUpdateSizes } from "../../../shared/updates.js";
-import { Badge, Button, Input, Select, Switch } from "../ui/index.js";
+import { IconButton, InputControl, Badge, Button, Input, SearchInput, Select, Switch } from "../ui/index.js";
 /**
  * Settings UI (slice 2.2, design/slice-2.2-cut.md §2/§3, ruling
  * reviews/slice-2.2-forks-ruling.md §1/§2; provider-section v2 + OAuth-UX,
@@ -130,7 +130,7 @@ import type { ScopeWorkspaceEntry, ScopeWorkspacesListResult } from "../../../sh
 import { ProfilePane } from "./ProfilePane.js";
 import { VisionPane } from "./VisionPane.js";
 import { KeyboardShortcutsPane } from "./KeyboardShortcutsPane.js";
-import { BrandMark, Check, Chevron, Code, Cube, FileIcon, Gear, Globe, ImageIcon, Info, Keyboard, Lightning, Package, Person, Plug, Plus, Robot, Route, Search, ServerStack, Sliders, Sparkle, Terminal, X } from "./icons.js";
+import { BrandMark, Check, Chevron, Code, Cube, FileIcon, Gear, Globe, ImageIcon, Info, Keyboard, Lightning, Package, Person, Plug, Plus, Robot, Route, ServerStack, Sliders, Sparkle, Terminal, X } from "./icons.js";
 import { nextRovingIndex } from "./ModeMenu.js";
 import { parseSettingsPaneSelection, type SettingsPaneRequest } from "./settings-extensions-navigation.js";
 import { SETTINGS_ADD_CONNECTION_EVENT, SETTINGS_SELECT_PANE_EVENT } from "../slash-menu.js";
@@ -1886,17 +1886,14 @@ export function SettingsScreen({
             )}
           </div>
 
-          <label className="settings-search">
-            <Search className="settings-search-icon" />
-            <input
-              type="text"
-              className="settings-search-input"
+          <div className="settings-search">
+            <SearchInput
+              label="Search settings"
               placeholder="Search settings"
-              aria-label="Search settings"
               value={searchQuery}
-              onChange={(e) => { const value = e.target.value; const change = () => setSearchQuery(value); const nextPanes = filterSettingsPanes(value); const nextActive = nextPanes.includes(requestedPane) ? requestedPane : nextPanes[0]; if (activePane === "roles" && nextActive !== "roles") guardRoleLeave(change); else change(); }}
+              onValueChange={(value) => { const change = () => setSearchQuery(value); const nextPanes = filterSettingsPanes(value); const nextActive = nextPanes.includes(requestedPane) ? requestedPane : nextPanes[0]; if (activePane === "roles" && nextActive !== "roles") guardRoleLeave(change); else change(); }}
             />
-          </label>
+          </div>
 
           <div
             className="settings-nav"
@@ -2036,123 +2033,135 @@ export function SettingsScreen({
 
             {activePane === "tools" && (
               <section className="settings-section">
-                <div className="settings-section-title">Tools</div>
-                <div className="settings-field">
-                  <Switch label="Use direnv for Native Bash" checked={snapshot.settings.tools.direnv === true}
-                    describedBy="settings-direnv-hint" disabled={readOnly}
-                    onCheckedChange={(direnv) => void store.getState().setPatch({ tools: { direnv } })} />
-                  <span id="settings-direnv-hint" className="settings-field-hint">Load the allowed .envrc in the workspace before each Bash command.</span>
-                </div>
-                <label className="settings-field">
-                  <span className="settings-field-label">Tool concurrency</span>
-                  <input
-                    className="settings-field-input"
-                    type="text"
-                    inputMode="numeric"
-                    value={concurrency}
-                    disabled={readOnly}
-                    placeholder="(default)"
-                    onChange={(e) => setConcurrency(e.target.value)}
-                  />
-                </label>
-                <label className="settings-field">
-                  <span className="settings-field-label">Stall timeout (ms)</span>
-                  <input
-                    className="settings-field-input"
-                    type="text"
-                    inputMode="numeric"
-                    value={stallTimeoutMs}
-                    disabled={readOnly}
-                    placeholder="(default)"
-                    onChange={(e) => setStallTimeoutMs(e.target.value)}
-                  />
-                </label>
-                <label className="settings-field">
-                  <span className="settings-field-label">Retry attempts</span>
-                  <input
-                    className="settings-field-input"
-                    type="text"
-                    inputMode="numeric"
-                    value={maxRetries}
-                    disabled={readOnly}
-                    placeholder="(default)"
-                    onChange={(e) => setMaxRetries(e.target.value)}
-                  />
-                </label>
-                <label className="settings-field">
-                  <span className="settings-field-label">Network retry budget (ms)</span>
-                  <input
-                    className="settings-field-input"
-                    type="text"
-                    inputMode="numeric"
-                    value={networkRetryBudget}
-                    disabled={readOnly}
-                    placeholder="(default)"
-                    onChange={(e) => setNetworkRetryBudget(e.target.value)}
-                  />
-                </label>
-                <label className="settings-field">
-                  <span className="settings-field-label">Wait for network (ms)</span>
-                  <input
-                    className="settings-field-input"
-                    type="text"
-                    inputMode="numeric"
-                    value={networkWait}
-                    disabled={readOnly}
-                    placeholder="(default 1800000)"
-                    onChange={(e) => setNetworkWait(e.target.value)}
-                  />
-                </label>
-                <label className="settings-field">
-                  <span className="settings-field-label">Maximum turns</span>
-                  <input className="settings-field-input" type="text" inputMode="numeric" value={maxTurns}
-                    disabled={readOnly} placeholder="Unlimited" aria-invalid={!maxTurnsValid} onChange={(e) => setMaxTurns(e.target.value)} />
-                  {!maxTurnsValid && <span className="settings-field-error" role="alert">Enter a positive whole number or leave blank.</span>}
-                </label>
-                <label className="settings-field">
-                  <span className="settings-field-label">Maximum turns (subagents)</span>
-                  <input className="settings-field-input" type="text" inputMode="numeric" value={subagentMaxTurns}
-                    disabled={readOnly} placeholder="150" aria-invalid={!subagentMaxTurnsValid} onChange={(e) => setSubagentMaxTurns(e.target.value)} />
-                  {!subagentMaxTurnsValid && <span className="settings-field-error" role="alert">Enter a positive whole number or leave blank.</span>}
-                  {subagentMaxTurnsValid && <span className="settings-field-hint">Whole number, 1 or more; blank = default.</span>}
-                </label>
-                <div className="settings-field settings-field--kit">
-                  <Input label="Context window (subagents)" className="settings-field-input" type="text" inputMode="numeric"
-                    value={subagentContextWindow} disabled={readOnly} placeholder="Same as the model"
-                    hint="Tokens, 1,024–1,000,000. Leave blank to use the model's full window."
-                    error={windowValid ? undefined : "Enter a whole number from 1,024 to 1,000,000."}
-                    onChange={(e) => setSubagentContextWindow(e.target.value)} />
-                </div>
-                <div className="settings-field">
-                  <label className="settings-field-checkbox">
-                    <input type="checkbox" checked={adaptiveTurnBudget === true} disabled={readOnly}
-                      onChange={(e) => setAdaptiveTurnBudget(e.target.checked)} />
-                    <span>Adaptive turn budget</span>
+                <Switch label="Use direnv for Native Bash" checked={snapshot.settings.tools.direnv === true}
+                  description="Load the allowed .envrc in the workspace before each Bash command." disabled={readOnly}
+                  onCheckedChange={(direnv) => void store.getState().setPatch({ tools: { direnv } })} />
+                <div className="settings-fields-grid">
+                  <label className="settings-field">
+                    <span className="settings-field-label">Tool concurrency</span>
+                    <InputControl
+                      className="settings-field-input"
+                      type="text"
+                      inputMode="numeric"
+                      value={concurrency}
+                      disabled={readOnly}
+                      placeholder="Default"
+                      onChange={(e) => setConcurrency(e.target.value)}
+                    />
                   </label>
-                  <span className="settings-field-hint">
-                    Grants extra turns while work makes real progress and learns the subagent budget from accepted tasks. Explicit limits above still win.
-                  </span>
+                  <label className="settings-field">
+                    <span className="settings-field-label">Stall timeout (ms)</span>
+                    <InputControl
+                      className="settings-field-input"
+                      type="text"
+                      inputMode="numeric"
+                      value={stallTimeoutMs}
+                      disabled={readOnly}
+                      placeholder="Default"
+                      onChange={(e) => setStallTimeoutMs(e.target.value)}
+                    />
+                  </label>
                 </div>
-                <label className="settings-field">
-                  <span className="settings-field-label">Maximum open tabs</span>
-                  <input className="settings-field-input" type="text" inputMode="numeric" value={sessionMaxTabs}
-                    disabled={readOnly} placeholder="20" onChange={(e) => setSessionMaxTabs(e.target.value)} />
-                </label>
-                <Input label="Active agent-opened tabs" className="settings-field-input" type="text" inputMode="numeric" value={sessionAgentMax}
-                  disabled={readOnly} placeholder="8" onChange={(e) => setSessionAgentMax(e.target.value)} />
-                <label className="settings-field">
-                  <span className="settings-field-label">Child sessions per parent</span>
-                  <input className="settings-field-input" type="text" inputMode="numeric" value={sessionPerParent}
-                    disabled={readOnly} placeholder="3" onChange={(e) => setSessionPerParent(e.target.value)} />
-                </label>
-                <label className="settings-field">
-                  <span className="settings-field-label">Child sessions app-wide</span>
-                  <input className="settings-field-input" type="text" inputMode="numeric" value={sessionGlobal}
-                    disabled={readOnly} placeholder="8" onChange={(e) => setSessionGlobal(e.target.value)} />
-                </label>
-                <div className="settings-field-hint">
-                  Blank leaves the existing value unchanged; an unset setting uses the default (20 tabs, 3 per parent, 8 app-wide). Active agent-opened tabs default to 8 (range 1–40); idle tabs do not count. Allowed ranges: tabs 4–40, per parent 1–8, app-wide 1–24. Changes apply without restart.
+                <div className="settings-fields-grid">
+                  <label className="settings-field">
+                    <span className="settings-field-label">Retry attempts</span>
+                    <InputControl
+                      className="settings-field-input"
+                      type="text"
+                      inputMode="numeric"
+                      value={maxRetries}
+                      disabled={readOnly}
+                      placeholder="Default"
+                      onChange={(e) => setMaxRetries(e.target.value)}
+                    />
+                  </label>
+                  <label className="settings-field">
+                    <span className="settings-field-label">Retry budget (ms)</span>
+                    <InputControl
+                      className="settings-field-input"
+                      type="text"
+                      inputMode="numeric"
+                      value={networkRetryBudget}
+                      disabled={readOnly}
+                      placeholder="Default"
+                      onChange={(e) => setNetworkRetryBudget(e.target.value)}
+                    />
+                  </label>
+                  <label className="settings-field">
+                    <span className="settings-field-label">Network wait (ms)</span>
+                    <InputControl
+                      className="settings-field-input"
+                      type="text"
+                      inputMode="numeric"
+                      value={networkWait}
+                      disabled={readOnly}
+                      placeholder="1800000"
+                      onChange={(e) => setNetworkWait(e.target.value)}
+                    />
+                  </label>
                 </div>
+                <div className="settings-section-title">Turn limits</div>
+                <div className="settings-fields-grid">
+                  <label className="settings-field">
+                    <span className="settings-field-label">Maximum turns</span>
+                    <InputControl className="settings-field-input" type="text" inputMode="numeric" value={maxTurns}
+                      disabled={readOnly} placeholder="Unlimited" aria-invalid={!maxTurnsValid} onChange={(e) => setMaxTurns(e.target.value)} />
+                    {!maxTurnsValid && <span className="settings-field-error" role="alert">Enter a positive whole number or leave blank.</span>}
+                  </label>
+                  <label className="settings-field">
+                    <span className="settings-field-label">Subagent turns</span>
+                    <InputControl className="settings-field-input" type="text" inputMode="numeric" value={subagentMaxTurns}
+                      disabled={readOnly} placeholder="150" aria-invalid={!subagentMaxTurnsValid} onChange={(e) => setSubagentMaxTurns(e.target.value)} />
+                    {!subagentMaxTurnsValid && <span className="settings-field-error" role="alert">Enter a positive whole number or leave blank.</span>}
+                    {subagentMaxTurnsValid && <span className="settings-field-hint">Min. 1 · Default 150</span>}
+                  </label>
+                  <div className="settings-field settings-field--kit">
+                    <Input label="Subagent context" className="settings-field-input" type="text" inputMode="numeric"
+                      value={subagentContextWindow} disabled={readOnly} placeholder="Model default"
+                      hint="1,024–1,000,000 tokens"
+                      error={windowValid ? undefined : "Enter a whole number from 1,024 to 1,000,000."}
+                      onChange={(e) => setSubagentContextWindow(e.target.value)} />
+                  </div>
+                </div>
+                <Switch
+                  label="Adaptive turn budget"
+                  description="Adds turns as work progresses. Explicit limits take priority."
+                  checked={adaptiveTurnBudget === true}
+                  disabled={readOnly}
+                  onCheckedChange={setAdaptiveTurnBudget}
+                />
+                <div className="settings-section-title">Tabs and child sessions</div>
+                <div className="settings-fields-grid settings-fields-grid--pairs">
+                  <div className="settings-fields-grid">
+                    <label className="settings-field">
+                      <span className="settings-field-label">Open tabs</span>
+                      <InputControl className="settings-field-input" type="text" inputMode="numeric" value={sessionMaxTabs}
+                        disabled={readOnly} placeholder="20" onChange={(e) => setSessionMaxTabs(e.target.value)} />
+                      <span className="settings-field-hint">{SESSION_LIMIT_RANGES.maxTabs.min}–{SESSION_LIMIT_RANGES.maxTabs.max}</span>
+                    </label>
+                    <label className="settings-field">
+                      <span className="settings-field-label">Active agent tabs</span>
+                      <InputControl className="settings-field-input" type="text" inputMode="numeric" value={sessionAgentMax}
+                        disabled={readOnly} placeholder="8" onChange={(e) => setSessionAgentMax(e.target.value)} />
+                      <span className="settings-field-hint">{SESSION_LIMIT_RANGES.agentActiveTabsMax.min}–{SESSION_LIMIT_RANGES.agentActiveTabsMax.max}</span>
+                    </label>
+                  </div>
+                  <div className="settings-fields-grid">
+                    <label className="settings-field">
+                      <span className="settings-field-label">Child sessions per parent</span>
+                      <InputControl className="settings-field-input" type="text" inputMode="numeric" value={sessionPerParent}
+                        disabled={readOnly} placeholder="3" onChange={(e) => setSessionPerParent(e.target.value)} />
+                      <span className="settings-field-hint">{SESSION_LIMIT_RANGES.childSessionsPerParentMax.min}–{SESSION_LIMIT_RANGES.childSessionsPerParentMax.max}</span>
+                    </label>
+                    <label className="settings-field">
+                      <span className="settings-field-label">Child sessions app-wide</span>
+                      <InputControl className="settings-field-input" type="text" inputMode="numeric" value={sessionGlobal}
+                        disabled={readOnly} placeholder="8" onChange={(e) => setSessionGlobal(e.target.value)} />
+                      <span className="settings-field-hint">{SESSION_LIMIT_RANGES.childSessionsGlobalMax.min}–{SESSION_LIMIT_RANGES.childSessionsGlobalMax.max}</span>
+                    </label>
+                  </div>
+                </div>
+                <div className="settings-field-hint">Blank keeps the current limit. Idle agent tabs don’t count.</div>
                 {sessionLimitsError !== null && (
                   <div className="settings-field-error" role="alert">{sessionLimitsError}</div>
                 )}
@@ -2288,12 +2297,9 @@ export function SettingsScreen({
                     <Switch
                       type="button"
                       checked={density === "compact"}
-                      aria-labelledby="settings-density-caption"
+                      label="Compact — tighter spacing and smaller interface text"
                       onCheckedChange={toggleDensity}
                      />
-                    <span id="settings-density-caption" className="settings-switch-caption">
-                      Compact — tighter spacing and smaller interface text
-                    </span>
                   </div>
                 </div>
                 <div className="settings-field">
@@ -2302,12 +2308,9 @@ export function SettingsScreen({
                     <Switch
                       type="button"
                       checked={notifyTurnEnd}
-                      aria-labelledby="settings-notify-turn-caption"
+                      label="Notify when a turn finishes in the background"
                       onCheckedChange={toggleNotifyTurnEnd}
                      />
-                    <span id="settings-notify-turn-caption" className="settings-switch-caption">
-                      Notify when a turn finishes in the background
-                    </span>
                   </div>
                 </div>
                 <div className="settings-field">
@@ -2316,13 +2319,10 @@ export function SettingsScreen({
                     <Switch
                       type="button"
                       checked={autoOpenPreview}
-                      aria-labelledby="settings-auto-open-preview-caption"
+                      label="Automatically open a preview window for HTML/Markdown files the agent writes"
                       disabled={readOnly}
                       onCheckedChange={toggleAutoOpenPreview}
                      />
-                    <span id="settings-auto-open-preview-caption" className="settings-switch-caption">
-                      Automatically open a preview window for HTML/Markdown files the agent writes
-                    </span>
                   </div>
                 </div>
                 {/* 96-P0 (panel-track CUT.md §2.3): two-option segmented control, same
@@ -2367,13 +2367,10 @@ export function SettingsScreen({
                     <Switch
                       type="button"
                       checked={liveReload}
-                      aria-labelledby="settings-live-reload-caption"
+                      label="Reload file previews automatically when the file changes on disk"
                       disabled={readOnly}
                       onCheckedChange={toggleLiveReload}
                      />
-                    <span id="settings-live-reload-caption" className="settings-switch-caption">
-                      Reload file previews automatically when the file changes on disk
-                    </span>
                   </div>
                 </div>
               </section>
@@ -2559,24 +2556,21 @@ function UpdateNoticeBanner({ status, store }: { status: UpdateStatus; store: Se
     <div className="update-banner" role="status">
       <span className="update-banner-text">{updateStatusText(status)}</span>
       {status.kind === "downloaded" && (
-        <button type="button" className="update-banner-action" onClick={() => void store.getState().installUpdate()}>
+        <Button variant="primary" size="sm" type="button" className="update-banner-action" onClick={() => void store.getState().installUpdate()}>
           Restart to install
-        </button>
+        </Button>
       )}
       {showsManualUpdateLink(status) && (
-        <button type="button" className="update-banner-action" onClick={() => void store.getState().openReleasesUpdate()}>
+        <Button variant="primary" size="sm" type="button" className="update-banner-action" onClick={() => void store.getState().openReleasesUpdate()}>
           Open GitHub Releases
-        </button>
+        </Button>
       )}
-      <button
+      <IconButton
         type="button"
         className="update-banner-dismiss"
-        aria-label="Dismiss update notice"
+        label="Dismiss update notice"
         title="Dismiss"
-        onClick={() => setDismissed(dismissUpdateBanner(status))}
-      >
-        <X />
-      </button>
+        onClick={() => setDismissed(dismissUpdateBanner(status))} icon={<X />} />
     </div>
   );
 }

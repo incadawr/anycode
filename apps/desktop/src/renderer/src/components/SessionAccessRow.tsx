@@ -15,7 +15,7 @@ import { handleErrorText, mutationRefusalText, sessionApprovalsLabel, sessionEff
 import type { CommunicationGetResult, CommunicationHandleResult, CommunicationMutationResult } from "../../../shared/communication-config.js";
 import { EnvironmentMenuRow } from "./EnvironmentMenuRow.js";
 import { RowHelp } from "./RowHelp.js";
-import { Button, Switch } from "../ui/index.js";
+import { Button, InputControl, Switch } from "../ui/index.js";
 import { Robot } from "./icons.js";
 
 export interface SessionAccessBridge {
@@ -80,7 +80,7 @@ export function SessionHandleField({
       error={error}
       errorId={errorId}
       control={
-        <input
+        <InputControl
           type="text"
           className="environment-menu-text-input"
           aria-label={SESSION_HANDLE_LABEL}

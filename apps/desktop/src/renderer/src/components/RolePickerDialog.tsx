@@ -1,4 +1,4 @@
-import { Button } from "../ui/index.js";
+import { InputControl, SelectControl, Button } from "../ui/index.js";
 /**
  * §3.9 (part B) — the first-run role picker dialog. Modal
  * listing the five roles; per role a primary row (engine select
@@ -320,14 +320,14 @@ export function RolePickerDialog({
                   onMove={(delta) => updateDraft((d) => moveFallback(d, role, index, delta))}
                 />
               ))}
-              <button
+              <Button variant="ghost" size="sm"
                 type="button"
                 className="role-picker-add-fallback"
                 data-testid={`role-add-fallback-${role}`}
                 onClick={() => updateDraft((d) => addFallback(d, role))}
               >
                 <Plus /> Add fallback
-              </button>
+              </Button>
             </section>
           ))}
         </div>
@@ -344,11 +344,11 @@ export function RolePickerDialog({
           {actionsNotice}
           {onCancel && <Button data-testid="role-picker-cancel" disabled={saving} onClick={onCancel}>Cancel</Button>}
           {skippable && (
-            <button type="button" className="role-picker-skip" data-testid="role-picker-skip" disabled={saving} onClick={() => { if (!saving) onSkip?.(); }}>
+            <Button variant="secondary" size="sm" type="button" className="role-picker-skip" data-testid="role-picker-skip" disabled={saving} onClick={() => { if (!saving) onSkip?.(); }}>
               Skip
-            </button>
+            </Button>
           )}
-          <button
+          <Button variant="primary" size="sm"
             type="button"
             className="role-picker-save"
             data-testid="role-picker-save"
@@ -356,7 +356,7 @@ export function RolePickerDialog({
             onClick={handleSave}
           >
             {saving ? "Saving…" : saveLabel}
-          </button>
+          </Button>
         </div>
     </>
   );
@@ -414,7 +414,7 @@ export function EntryRow({ label, entry, connections, modelSources, onChange, on
   return (
     <div className={`role-picker-entry${engineOffline ? " role-picker-entry-engine-offline" : ""}`} data-route={route}>
       <span className="role-picker-entry-label">{label}</span>
-      <select
+      <SelectControl
         className={compact ? "settings-field-select role-picker-entry-route" : "role-picker-entry-route"}
         aria-label={`${label} route`}
         title={entry.engine ? `${entry.engine} engine${engineOffline ? ` (${engineOffline} is not connected)` : ""}` : entry.provider ? `Provider: ${entry.provider}` : entry.connection ? routeLabels.get(entry.connection) ?? "Unavailable connection — pick another route or restore the connection in Settings" : "Session’s connection"}
@@ -431,8 +431,8 @@ export function EntryRow({ label, entry, connections, modelSources, onChange, on
             {routeLabels.get(connection.id) ?? "Connection"}
           </option>
         ))}
-      </select>
-      <select
+      </SelectControl>
+      <SelectControl
         className={compact ? "settings-field-select role-picker-entry-model" : "role-picker-entry-model"}
         aria-label={`${label} model`}
         title={modelTitle}
@@ -449,9 +449,9 @@ export function EntryRow({ label, entry, connections, modelSources, onChange, on
         <option value="default">Default</option>
         {models.map((model, index) => <option key={model.id} value={`model:${index}`}>{model.name ?? model.id}</option>)}
         <option value="custom">Custom…</option>
-      </select>
+      </SelectControl>
       {selection === "custom" && (
-        <input
+        <InputControl
           className={compact ? "settings-field-input role-picker-entry-model" : "role-picker-entry-model"}
           aria-label={`${label} custom model`}
           type="text"
@@ -463,7 +463,7 @@ export function EntryRow({ label, entry, connections, modelSources, onChange, on
           }}
         />
       )}
-      <select
+      <SelectControl
         className={compact ? "settings-field-select role-picker-entry-effort" : "role-picker-entry-effort"}
         aria-label={`${label} effort`}
         value={entry.effort}
@@ -474,15 +474,15 @@ export function EntryRow({ label, entry, connections, modelSources, onChange, on
             {level === "" ? "effort (default)" : level}
           </option>
         ))}
-      </select>
+      </SelectControl>
       {onMove && (
         <span className="role-picker-entry-order">
-          <button type="button" className={compact ? "settings-button role-picker-entry-order-up" : "role-picker-entry-order-up"} title={`Move ${label} up`} aria-label={`Move ${label} up`} onClick={() => onMove?.(-1)}>
+          <Button variant="ghost" size="sm" type="button" className="role-picker-entry-order-up" title={`Move ${label} up`} aria-label={`Move ${label} up`} onClick={() => onMove?.(-1)}>
             <Chevron className="role-picker-entry-order-glyph" />
-          </button>
-          <button type="button" className={compact ? "settings-button" : undefined} title={`Move ${label} down`} aria-label={`Move ${label} down`} onClick={() => onMove?.(1)}>
+          </Button>
+          <Button variant="ghost" size="sm" type="button" title={`Move ${label} down`} aria-label={`Move ${label} down`} onClick={() => onMove?.(1)}>
             <Chevron />
-          </button>
+          </Button>
         </span>
       )}
       {engineOffline && (
@@ -491,9 +491,9 @@ export function EntryRow({ label, entry, connections, modelSources, onChange, on
         </span>
       )}
       {onRemove && (
-        <button type="button" className={compact ? "settings-button role-picker-entry-remove" : "role-picker-entry-remove"} title={`Remove ${label}`} aria-label={`Remove ${label}`} onClick={onRemove}>
+        <Button variant="ghost" size="sm" type="button" className="role-picker-entry-remove" title={`Remove ${label}`} aria-label={`Remove ${label}`} onClick={onRemove}>
           <X />
-        </button>
+        </Button>
       )}
     </div>
   );

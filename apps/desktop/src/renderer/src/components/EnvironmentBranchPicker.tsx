@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useTabSend, useTabStore, useTabStoreApi } from "../tab-context.js";
 import { Button, SearchInput } from "../ui/index.js";
-import { GitBranch, Spinner } from "./icons.js";
+import { Check, ChevronLeft, GitBranch, Spinner } from "./icons.js";
 import { gitPillLabel } from "./GitPill.js";
 
 export function EnvironmentBranchPicker({ back, retry, switched, pendingChanged }: {
@@ -99,12 +99,12 @@ export function EnvironmentBranchPicker({ back, retry, switched, pendingChanged 
     return <div key={name} id={`${id}-${i}`} role="option" aria-selected={i === 0} aria-disabled={locked} aria-busy={phase === "pending" && name === target} data-active={index === i}
       className={`environment-branch-row${i === 0 ? " environment-branch-row-current" : ""}`}
       onMouseMove={() => setActive(i)} onClick={() => choose(i)}>
-      {phase === "pending" && name === target ? <Spinner className="icon-spin" /> : <GitBranch />}<span title={name}>{create ? `Create branch “${name}”` : name}</span>{phase === "pending" && name === target && <span role="status">{creating.current ? "Creating…" : "Switching…"}</span>}{i === 0 && <span aria-label="Current branch">✓</span>}
+      {phase === "pending" && name === target ? <Spinner className="icon-spin" /> : <GitBranch />}<span title={name}>{create ? `Create branch “${name}”` : name}</span>{phase === "pending" && name === target && <span role="status">{creating.current ? "Creating…" : "Switching…"}</span>}{i === 0 && <span aria-label="Current branch"><Check /></span>}
     </div>;
   }
   return <section ref={filterRef} className="environment-branch-picker" aria-label="Switch branch">
     <div className="environment-menu-actions">
-      <Button variant="ghost" size="sm" aria-label="Back" disabled={phase === "pending"} onClick={back}>‹</Button>
+      <Button variant="ghost" size="sm" aria-label="Back" disabled={phase === "pending"} onClick={back}><ChevronLeft /></Button>
       <h3>Switch branch</h3><span className="environment-branch-count">{branches?.length ?? "…"} branches</span>
     </div>
     {phase === "warning" && <div role="alert" className="environment-switch-warning">

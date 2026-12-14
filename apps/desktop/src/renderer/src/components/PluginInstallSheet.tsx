@@ -16,6 +16,7 @@
  * Pure label/state helpers live in plugins-pane-model.ts; this file is the
  * DOM wiring only (same split as McpServersPane/McpFormDialog).
  */
+import { IconButton, Button, ChoiceControl, InputControl } from "../ui/index.js";
 import { useEffect, useRef, useState } from "react";
 import type { PluginInstallPreview, PluginInstallSource } from "../../../shared/plugins-config.js";
 import {
@@ -78,9 +79,7 @@ export function PluginInstallDialog({ stage, onPickSource, onSubmitUrl, onCommit
     >
       <div className="mcp-dialog-header">
         <span className="mcp-dialog-title">Install plugin</span>
-        <button type="button" className="mcp-problem-dismiss" aria-label="Close" onClick={onClose}>
-          <X />
-        </button>
+        <IconButton type="button" className="mcp-problem-dismiss" label="Close" onClick={onClose} icon={<X />} />
       </div>
       <InstallDialogBody
         stage={stage}
@@ -134,66 +133,62 @@ export function InstallDialogBody({
   onCommit,
   onClose,
 }: InstallDialogBodyProps) {
-  const options = installMenuOptions();
+  const pickers = installMenuOptions().filter(({ source, disabled }) =>
+    !disabled && (source.kind === "file" || source.kind === "folder"),
+  );
+  const url = urlValue.trim();
+  const canPrepare = /^https:\/\//.test(url);
 
   return (
     <>
       <div className="mcp-dialog-body" data-plugins-install-phase={stage.phase}>
         {stage.phase === "source" && (
           <div className="plugins-install-menu">
-            <p className="mcp-row-hint">
-              Pick where the plugin comes from. Archives are verified and extracted by the app —
-              the renderer never sees a filesystem path.
-            </p>
-            {options.map((option) => (
-              <button
-                key={option.label}
-                type="button"
-                className="settings-button plugins-install-option"
-                disabled={option.disabled}
-                onClick={() => {
-                  if (option.source.kind === "url") {
-                    return; // url goes through the typed field below
-                  }
-                  onPickSource(option.source);
-                }}
-              >
-                {option.label}
-              </button>
+            {pickers.map(({ label, source }) => (
+              <Button key={source.kind} type="button" onClick={() => onPickSource(source)}>
+                {label}
+              </Button>
             ))}
-            <label className="settings-field">
-              <span className="settings-field-label">Archive URL (.tgz, https only)</span>
-              <div className="plugins-url-row">
-                <input
-                  className="settings-field-input"
-                  type="url"
-                  placeholder="https://example.com/plugin-1.0.0.tgz"
-                  value={urlValue}
-                  onChange={(e) => onUrlValueChange(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="settings-button settings-button-primary"
-                  disabled={!/^https:\/\//.test(urlValue.trim())}
-                  onClick={() => onSubmitUrl(urlValue.trim())}
-                  data-plugins-url-prepare-disabled={!/^https:\/\//.test(urlValue.trim())}
-                >
-                  Prepare
-                </button>
-              </div>
-            </label>
           </div>
         )}
+        {(stage.phase === "source" || stage.phase === "url") && (
+          <form
+            className="settings-field-row plugins-url-row"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (canPrepare) onSubmitUrl(url);
+            }}
+          >
+            <label className="settings-field">
+              <span className="settings-field-label">Archive URL (.tgz, HTTPS only)</span>
+              <InputControl
+                className="settings-field-input"
+                type="url"
+                placeholder="https://example.com/plugin.tgz"
+                value={urlValue}
+                onChange={(e) => onUrlValueChange(e.target.value)}
+              />
+            </label>
+            <Button
+              variant="primary"
+              type="submit"
+              disabled={!canPrepare}
+              data-plugins-url-prepare-disabled={!canPrepare}
+            >
+              Prepare
+            </Button>
+          </form>
+        )}
 
-        {stage.phase === "prepare" && <div className="settings-mcp-empty">Preparing — staging and validating the plugin…</div>}
+        {stage.phase === "prepare" && <div className="settings-mcp-empty" role="status">Preparing — staging and validating the plugin…</div>}
 
         {stage.phase === "error" && (
           <div className="plugins-install-error" role="alert">
             <Warning />
             <span>{stage.error}</span>
-            <button type="button" className="settings-button" onClick={onClose}>
+            <Button size="sm" type="button" onClick={onClose}>
               Close
-            </button>
+            </Button>
           </div>
         )}
 
@@ -292,22 +287,22 @@ export function InstallDialogBody({
       </div>
       {stage.phase === "confirm" && (
         <div className="mcp-dialog-actions">
-          <button type="button" className="settings-button" onClick={onClose}>
+          <Button type="button" onClick={onClose}>
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
+            variant="primary"
             type="button"
-            className="settings-button settings-button-primary"
             disabled={stage.error !== undefined}
             onClick={() => onCommit(stage.token, allowMcp, allowServices)}
             data-plugins-allow-mcp={allowMcp}
             data-plugins-allow-services={allowServices}
           >
             {sheetPrimaryLabel(stage.preview, allowMcp, allowServices)}
-          </button>
+          </Button>
           {sheetHasMcpServers(stage.preview) && (
             <label className="mcp-consent-row">
-              <input
+              <ChoiceControl
                 type="checkbox"
                 checked={allowMcp}
                 onChange={(e) => onAllowMcpChange(e.target.checked)}
@@ -318,7 +313,7 @@ export function InstallDialogBody({
           )}
           {sheetHasServices(stage.preview) && (
             <label className="mcp-consent-row">
-              <input
+              <ChoiceControl
                 type="checkbox"
                 checked={allowServices}
                 onChange={(e) => onAllowServicesChange(e.target.checked)}

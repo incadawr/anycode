@@ -1,3 +1,4 @@
+import { ChevronLeft, ChevronRight } from "./icons.js";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useOverlayFlag } from "../preview/overlay-flag.js";
 
@@ -157,7 +158,7 @@ export function ImageViewer({ images, startIndex, onClose }: {
               onClick={() => setIndex((i) => nextIndex(i, -1, images.length))}
               aria-label="Previous image"
             >
-              ‹
+              <ChevronLeft />
             </button>
             <span className="image-viewer-count">
               {index + 1} / {images.length}
@@ -168,7 +169,7 @@ export function ImageViewer({ images, startIndex, onClose }: {
               onClick={() => setIndex((i) => nextIndex(i, 1, images.length))}
               aria-label="Next image"
             >
-              ›
+              <ChevronRight />
             </button>
           </>
         )}

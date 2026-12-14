@@ -30,6 +30,7 @@
  * exists the popover container is a `role="group"` with an accessible name
  * so the buttons live in a real labeled container.
  */
+import { Button } from "../ui/index.js";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactElement, ReactNode } from "react";
 import type { TranscriptBlock } from "../store.js";
@@ -517,18 +518,18 @@ export function TranscriptMinimap({
                   Rewind to this checkpoint? Files and conversation after it are discarded.
                 </span>
                 <div className="minimap-preview-confirm-buttons">
-                  <button type="button" className="minimap-preview-confirm-cancel" onClick={() => setPendingConfirm(false)}>
+                  <Button size="sm" className="minimap-preview-confirm-cancel" onClick={() => setPendingConfirm(false)}>
                     Cancel
-                  </button>
-                  <button type="button" className="minimap-preview-confirm-confirm" onClick={handleRewindConfirm}>
+                  </Button>
+                  <Button size="sm" variant="danger" className="minimap-preview-confirm-confirm" onClick={handleRewindConfirm}>
                     Rewind
-                  </button>
+                  </Button>
                 </div>
               </>
             ) : (
-              <button type="button" className="minimap-preview-rewind" onClick={() => setPendingConfirm(true)}>
+              <Button size="sm" className="minimap-preview-rewind" onClick={() => setPendingConfirm(true)}>
                 Rewind to before this message
-              </button>
+              </Button>
             )}
           </div>
         )}

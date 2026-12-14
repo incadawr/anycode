@@ -15,6 +15,7 @@
  * break that file's real-hook `renderToStaticMarkup` SSR renders.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Button } from "../ui/index.js";
 import type { UserTurnMark } from "./TranscriptMinimap.js";
 import { jumpToTranscriptBlock, type JumpTarget } from "./MessageList.js";
 
@@ -148,7 +149,7 @@ function walk(node: unknown, visit: (element: AnyElement) => void): void {
 function findButton(tree: unknown, className: string): AnyElement | undefined {
   let found: AnyElement | undefined;
   walk(tree, (element) => {
-    if (element.type === "button" && typeof element.props.className === "string" && element.props.className.includes(className)) {
+    if (element.type === Button && typeof element.props.className === "string" && element.props.className.includes(className)) {
       found = element;
     }
   });

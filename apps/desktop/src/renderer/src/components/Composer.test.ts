@@ -9,7 +9,6 @@ import type { CodexRateLimitsWire } from "@anycode/core";
 import type { ContextUsage, SessionTokens } from "../store.js";
 import type { WireContextBreakdown } from "../../../shared/protocol.js";
 import {
-  CTX_RING_CIRCUMFERENCE,
   buildQuotaPopoverView,
   composerHintText,
   contextMeterPercent,
@@ -35,7 +34,6 @@ import {
   ctxWindowAssumedHint,
   ctxPopoverLoading,
   ctxPopoverRows,
-  ctxRingDashOffset,
   formatCtxTokenCount,
   formatQuotaCreditsLine,
   formatQuotaWindowLine,
@@ -85,25 +83,6 @@ describe("contextMeterPercent", () => {
   it("guards against a non-positive budget (no NaN/Infinity)", () => {
     expect(contextMeterPercent(usage(500, 0))).toBeNull();
     expect(contextMeterPercent(usage(500, -1))).toBeNull();
-  });
-});
-
-describe("ctxRingDashOffset", () => {
-  it("returns the full circumference at 0% (empty ring)", () => {
-    expect(ctxRingDashOffset(0)).toBe(CTX_RING_CIRCUMFERENCE);
-  });
-
-  it("returns half the circumference at 50%", () => {
-    expect(ctxRingDashOffset(50)).toBeCloseTo(CTX_RING_CIRCUMFERENCE / 2);
-  });
-
-  it("returns 0 at 100% (full ring)", () => {
-    expect(ctxRingDashOffset(100)).toBe(0);
-  });
-
-  it("clamps out-of-range percentages", () => {
-    expect(ctxRingDashOffset(150)).toBe(0);
-    expect(ctxRingDashOffset(-5)).toBe(CTX_RING_CIRCUMFERENCE);
   });
 });
 

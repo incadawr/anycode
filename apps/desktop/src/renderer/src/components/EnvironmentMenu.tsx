@@ -15,7 +15,7 @@ import type { GitCommand } from "../../../shared/protocol.js";
 import type { GitPendingRequest } from "../store.js";
 import { TabContext, useTabSend, useTabStore, useTabStoreApi } from "../tab-context.js";
 import { useOverlayFlag } from "../preview/overlay-flag.js";
-import { Copy, Folder, GitBranch, Globe, Robot, Warning } from "./icons.js";
+import { ChevronRight, Copy, Dot, Folder, GitBranch, Globe, Robot, Warning } from "./icons.js";
 import { Button, IconButton } from "../ui/index.js";
 import { EnvironmentBranchPicker } from "./EnvironmentBranchPicker.js";
 import { gitAheadBehindLabel, gitPillLabel } from "./GitPill.js";
@@ -270,7 +270,7 @@ export function EnvironmentMenu({ placement }: { placement: EnvironmentPlacement
             <span className="environment-branch">{branch}</span>
           </>
         )}
-        {statusKnown && dirtyCount > 0 && <span className="environment-git-count" aria-label={changesLabel(dirtyCount)}>●{dirtyCount}</span>}
+        {statusKnown && dirtyCount > 0 && <span className="environment-git-count" aria-label={changesLabel(dirtyCount)}><Dot width={10} height={10} />{dirtyCount}</span>}
         {statusKnown && status && gitAheadBehindLabel(status.head) && <span className="environment-git-count">{gitAheadBehindLabel(status.head)}</span>}
         {accessCount > 0 && <span className="environment-risks" aria-label={`${accessPhrase} enabled`}>
           <span className="environment-risk-icons">
@@ -331,7 +331,7 @@ export function EnvironmentMenu({ placement }: { placement: EnvironmentPlacement
                     <span className="environment-menu-row-detail">{branch}</span>
                     {ownedWorktree && <span className="environment-menu-row-detail environment-menu-row-detail-prose">{lockReason}</span>}
                   </span>
-                  <span aria-hidden="true">›</span>
+                  <span aria-hidden="true"><ChevronRight /></span>
                 </Button>
                 <Button variant="ghost" size="sm" type="button" className="environment-menu-row" onClick={openInspector}>
                   <span className="environment-menu-spacer" aria-hidden="true" />

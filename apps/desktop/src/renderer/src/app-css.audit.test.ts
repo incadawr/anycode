@@ -12,7 +12,7 @@ import { chromeTestTimeout, runChrome } from "./chrome-run.test-utils.js";
  */
 const chrome = process.env.CHROME_BIN ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const stylesRoot = import.meta.dirname;
-const css = ["tokens.css", "app.css"].map((file) => readFileSync(resolve(stylesRoot, file), "utf8")).join("\n");
+const css = ["tokens.css", "ui/ui.css", "app.css"].map((file) => readFileSync(resolve(stylesRoot, file), "utf8")).join("\n");
 
 const markup = (footerWidth: number): string => `<!doctype html><html data-theme="dark"><head><meta charset="utf-8"><style>${css}
   body { margin: 0; }
@@ -20,16 +20,16 @@ const markup = (footerWidth: number): string => `<!doctype html><html data-theme
 </style></head><body>
   <div class="composer-footer" id="wide" style="display:flex;width:${footerWidth}px">
     <div class="composer-footer-left">
-      <span class="mode-chip">Build</span>
-      <div class="model-pill"><button type="button" class="model-pill-chip">
+      <button type="button" class="ak-chip ak-chip--build ak-chip--compact mode-chip"><span class="mode-chip-label">Build</span></button>
+      <div class="model-pill"><button type="button" class="ak-toolbar-button ak-toolbar-button--selector model-pill-chip">
         <span class="model-pill-label" id="label-wide">Claude Sonnet 4.5 · Thinking high</span>
       </button></div>
     </div>
   </div>
   <div class="composer-footer" id="narrow" style="display:flex;width:140px">
     <div class="composer-footer-left">
-      <span class="mode-chip">Build</span>
-      <div class="model-pill"><button type="button" class="model-pill-chip">
+      <button type="button" class="ak-chip ak-chip--build ak-chip--compact mode-chip"><span class="mode-chip-label">Build</span></button>
+      <div class="model-pill"><button type="button" class="ak-toolbar-button ak-toolbar-button--selector model-pill-chip">
         <span class="model-pill-label" id="label-narrow">Claude Sonnet 4.5 · Thinking high</span>
       </button></div>
     </div>

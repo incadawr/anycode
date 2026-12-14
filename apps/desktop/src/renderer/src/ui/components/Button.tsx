@@ -68,3 +68,13 @@ export function Button({
     </button>
   );
 }
+
+/** Round controls and shrinkable selectors on a compact toolbar. */
+export interface ToolbarButtonProps extends Omit<ComponentPropsWithRef<"button">, "type"> {
+  variant?: "icon" | "selector" | "send" | "stop";
+}
+
+export function ToolbarButton({ variant = "icon", className, ...props }: ToolbarButtonProps) {
+  return <button {...props} type="button"
+    className={["ak-toolbar-button", "ak-toolbar-button--" + variant, className].filter(Boolean).join(" ")} />;
+}

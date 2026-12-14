@@ -24,7 +24,7 @@ import { connectionContextWindow } from "../../../shared/connection-context-wind
 import { contextWindowTokensField, modelOverrideFor, patchModelOverride } from "../../../shared/model-overrides.js";
 import { useRef, useState } from "react";
 import { useStore } from "zustand";
-import { Badge, Banner, Button, Field, Input, Select } from "../ui/index.js";
+import { SelectControl, Badge, Banner, Button, Field, Input, Select } from "../ui/index.js";
 import type { RecognizerProbeResult } from "../../../shared/recognizer.js";
 import { describeMutationFailure, useSettingsStore, type SettingsStoreApi } from "../settings-store.js";
 import {
@@ -191,7 +191,7 @@ export function VisionPane({ store = useSettingsStore }: VisionPaneProps) {
         {(control) => (
           // Raw select element: the kit's Select cannot carry the per-option
           // `data-proxy-warning` the automation probe reads.
-          <select
+          <SelectControl
             {...control}
             className="settings-field-select vision-pane-connection-select"
             value={connectionId}
@@ -206,7 +206,7 @@ export function VisionPane({ store = useSettingsStore }: VisionPaneProps) {
                 {option.selectable ? option.label : `${option.label} — OAuth`}
               </option>
             ))}
-          </select>
+          </SelectControl>
         )}
       </Field>
 

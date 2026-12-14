@@ -1,3 +1,4 @@
+import { IconButton } from "../ui/index.js";
 /**
  * The "info" affordance of a menu row: a small focusable button that carries
  * the row's long explanation.
@@ -54,17 +55,16 @@ export function RowHelp({ text, label = "More information", tooltipId: givenTool
       onMouseEnter={() => setOpen(true)}
       onMouseLeave={() => setOpen(false)}
     >
-      <button
+      <IconButton
         ref={buttonRef}
-        type="button"
         className="row-help-button"
-        aria-label={label}
+        label={label}
+        title={undefined}
         aria-describedby={tooltipId}
         onFocus={() => setOpen(true)}
         onBlur={() => setOpen(false)}
-      >
-        <Info />
-      </button>
+        icon={<Info />}
+      />
       <span id={tooltipId} role="tooltip" className="row-help-tooltip" data-open={open ? "true" : "false"}>
         {text}
       </span>

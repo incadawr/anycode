@@ -25,6 +25,7 @@ import { tabRegistry } from "../tab-registry.js";
 import { terminalView } from "../terminal-view.js";
 import { TERM_DEFAULT_COLS, TERM_DEFAULT_ROWS } from "../../../shared/terminal.js";
 import { Check, Clear, Copy } from "./icons.js";
+import { Button, IconButton } from "../ui/index.js";
 
 /** localStorage key for the drag-resized panel height (px integer), App-wide like SIDEBAR_COLLAPSED_KEY. */
 export const TERMINAL_HEIGHT_KEY = "anycode.terminal.height";
@@ -330,30 +331,18 @@ export function TerminalPanel({ tabId, open }: TerminalPanelProps) {
         <span id="terminal-panel-title" className="terminal-panel-title">Terminal</span>
         <div className="terminal-panel-actions">
           {dead && (
-            <button type="button" className="terminal-panel-reopen" onClick={handleReopen}>
+            <Button size="sm" variant="danger" onClick={handleReopen}>
               Reopen
-            </button>
+            </Button>
           )}
-          <button
-            type="button"
-            className="terminal-panel-action"
+          <IconButton
+            label="Copy selection"
             data-copied={copied}
-            aria-label="Copy selection"
-            title="Copy selection"
             disabled={!hasSelection}
             onClick={handleCopy}
-          >
-            {copied ? <Check /> : <Copy />}
-          </button>
-          <button
-            type="button"
-            className="terminal-panel-action"
-            aria-label="Clear terminal"
-            title="Clear terminal"
-            onClick={handleClear}
-          >
-            <Clear />
-          </button>
+            icon={copied ? <Check /> : <Copy />}
+          />
+          <IconButton label="Clear terminal" onClick={handleClear} icon={<Clear />} />
         </div>
       </div>
       <div className="terminal-panel-body" ref={containerRef} />

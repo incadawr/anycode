@@ -5,17 +5,21 @@
  * separate presentational/connected split here (unlike PermissionModal) since
  * this dialog has exactly one caller-independent job: stage → confirm → send.
  *
-
  * a `confirmed: true` wire command; this dialog is the SOLE place that calls
  * it. Confirm sends the command and clears the staged intent; Cancel/Esc only
  * clear it. Default focus lands on Cancel (fail-closed — the same posture as
  * PermissionModal's Deny), so a stray Enter or an impatient click on the
  * dialog's own body never fires the destructive action.
+ *
+ * Rendered with the kit `Modal` (`sm`) and `Button`; a backdrop click stays
+ * inert (`closeOnScrimClick={false}`) because only Cancel/Esc may clear a
+ * staged destructive intent.
  */
 import { useEffect, useRef } from "react";
 import { buildConfirmedGitCommand, type GitDestructiveIntent } from "../store.js";
 import { useTabSend, useTabStore, useTabStoreApi } from "../tab-context.js";
 import { useOverlayFlag } from "../preview/overlay-flag.js";
+import { Button, Modal } from "../ui/index.js";
 
 export interface GitConfirmCopy {
   title: string;
@@ -27,7 +31,6 @@ export interface GitConfirmCopy {
  * Pure per-intent copy (design §2.6): factored out for the unit gate (no DOM).
  * `reset --hard` gets the harshest wording (discards staged AND unstaged
  * changes, irreversibly) since it's the single most destructive op in the v1
-
  * worktree+index). Pluralizes "file(s)" on the discard count.
  */
 export function confirmDialogCopy(intent: GitDestructiveIntent): GitConfirmCopy {
@@ -77,21 +80,10 @@ export function GitConfirmDialog() {
   const intent = useTabStore((state) => state.git.confirm);
   const tabStore = useTabStoreApi();
   const send = useTabSend();
-  const dialogRef = useRef<HTMLDialogElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   // D8 overlay wiring: the preview WebContentsView must hide while a
   // destructive-git confirm is up.
   useOverlayFlag(intent !== null);
-
-  // Mirrors PermissionModal's showModal effect: mounts+opens on a fresh
-  // intent, unmounts wholesale (no "present but closed" state) once cleared.
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (dialog && intent && !dialog.open) {
-      dialog.showModal();
-    }
-  }, [intent]);
-
 
   // new staged intent arms Cancel, never Confirm.
   useEffect(() => {
@@ -125,30 +117,25 @@ export function GitConfirmDialog() {
   }
 
   return (
-    <dialog
-      ref={dialogRef}
-      className="git-confirm-dialog"
-      aria-label={copy.title}
-      onCancel={(event) => {
-        // Esc fires the dialog's native "cancel" event; prevent the browser's
-        // own close so `intent` (not the DOM) stays the single source of
-        // truth for visibility, same discipline as PermissionModal.
-        event.preventDefault();
-        handleCancel();
-      }}
+    <Modal
+      open
+      onClose={handleCancel}
+      title={copy.title}
+      size="sm"
+      initialFocusRef={cancelRef}
+      closeOnScrimClick={false}
+      footer={
+        <>
+          <Button ref={cancelRef} onClick={handleCancel}>
+            Cancel
+          </Button>
+          <Button variant="danger" onClick={handleConfirm}>
+            {copy.confirmLabel}
+          </Button>
+        </>
+      }
     >
-      <div className="git-confirm-header">
-        <span className="git-confirm-title">{copy.title}</span>
-      </div>
-      <div className="git-confirm-body">{copy.body}</div>
-      <div className="git-confirm-actions">
-        <button type="button" ref={cancelRef} className="git-confirm-cancel" onClick={handleCancel}>
-          Cancel
-        </button>
-        <button type="button" className="git-confirm-confirm" onClick={handleConfirm}>
-          {copy.confirmLabel}
-        </button>
-      </div>
-    </dialog>
+      {copy.body}
+    </Modal>
   );
 }

@@ -21,6 +21,14 @@ export interface ToastProps {
   duration?: number;
   /** Called on auto-hide (after `duration` elapses). */
   onAutoHide?: () => void;
+  /** Accessible name of the dismiss button (default "Dismiss"). */
+  dismissLabel?: string;
+  /**
+   * The root's `animationend`, reduced to the animation name. A stacked toast
+   * that unmounts on its exit keyframe reads the name here instead of owning
+   * a DOM node around the message.
+   */
+  onAnimationEnd?: (animationName: string) => void;
   className?: string;
 }
 
@@ -54,6 +62,8 @@ export function Toast({
   assertive = false,
   duration,
   onAutoHide,
+  dismissLabel = "Dismiss",
+  onAnimationEnd,
   className,
 }: ToastProps): React.ReactElement {
   const isAlert = assertive || ALERT_STATUS.includes(status);
@@ -73,6 +83,7 @@ export function Toast({
       className={classes}
       role={isAlert ? "alert" : "status"}
       aria-live={isAlert ? "assertive" : "polite"}
+      onAnimationEnd={onAnimationEnd ? (event) => onAnimationEnd(event.animationName) : undefined}
     >
       <span className="ak-toast__icon">{STATUS_ICON[status]}</span>
       <span className="ak-toast__text">{message}</span>
@@ -86,7 +97,7 @@ export function Toast({
         </button>
       ) : null}
       {onDismiss ? (
-        <IconButton label="Dismiss" icon={<IconClose size={12} />} onClick={onDismiss} />
+        <IconButton label={dismissLabel} icon={<IconClose size={12} />} onClick={onDismiss} />
       ) : null}
     </div>
   );

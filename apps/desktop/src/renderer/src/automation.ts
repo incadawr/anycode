@@ -1458,7 +1458,7 @@ export interface ProfilePaneState {
   emptyStateHero: boolean;
   /** True only for the `banner` branch (data present + disabled — "Telemetry is off — stats are frozen"). */
   frozenBanner: boolean;
-  /** `ProfileBody`'s own local `period` state, read off which `.profile-period-button` currently reads `aria-pressed="true"`. Defaults to `"all"` (the component's own initial `useState` value) whenever the control isn't rendered at all — unmounted, still loading, or the hero/io-error branch (`PeriodControl` only renders past those). */
+  /** `ProfileBody`'s own local `period` state, read off which `.ak-seg__item` currently reads `aria-pressed="true"`. Defaults to `"all"` (the component's own initial `useState` value) whenever the control isn't rendered at all — unmounted, still loading, or the hero/io-error branch (`PeriodControl` only renders past those). */
   period: ProfilePeriod;
   /** The static `PROFILE_PERIODS` catalog, always all four entries regardless of mount/branch — same "always the static catalog" posture as start-screen's `availableEngines`. */
   periods: { period: ProfilePeriod; label: string }[];
@@ -1730,9 +1730,9 @@ export interface ProfilePaneDom {
   telemetrySwitch(): { checked: boolean; disabled: boolean } | null;
   /** A real `.click()` on the toggle switch; `false` if it isn't rendered. */
   clickTelemetryToggle(): boolean;
-  /** Every `.profile-period-button`, in rendered DOM order (the SAME order `PeriodControl`'s own `PROFILE_PERIODS.map()` renders, so position `i` always corresponds to `PROFILE_PERIODS[i]`); empty outside the banner/normal branches, same posture as `tiles()`/`insightRows()`. */
+  /** Every `.ak-seg__item`, in rendered DOM order (the SAME order `PeriodControl`'s own `PROFILE_PERIODS.map()` renders, so position `i` always corresponds to `PROFILE_PERIODS[i]`); empty outside the banner/normal branches, same posture as `tiles()`/`insightRows()`. */
   periodButtons(): { label: string; active: boolean }[];
-  /** A real `.click()` on the `.profile-period-button` at DOM position `index`; `false` if the control isn't rendered or `index` is out of range. */
+  /** A real `.click()` on the `.ak-seg__item` at DOM position `index`; `false` if the control isn't rendered or `index` is out of range. */
   clickPeriodButtonAt(index: number): boolean;
   /** `.profile-coverage-notice`'s rendered text, or `null` when it isn't rendered. */
   coverageNoticeText(): string | null;
@@ -2494,7 +2494,7 @@ export interface CodexPaneRowState {
  * ({source})` description line; `supportedRange`/`recommended`/`manifestSource`
  * off the "Supported range: … Recommended: …" line (each `null` while the
  * corresponding line isn't rendered). `installButton` is the ONE
- * `.settings-button-primary` of the binary action row (the "Install Codex X" /
+ * `.ak-btn--primary` of the binary action row (the "Install Codex X" /
  * "Update to X" button — `null` when the binary is already usable and no such
  * button renders); `riskToggleVisible` mirrors the "Use anyway" button's
  * presence (rendered only for `update_required`, cut §7.4).
@@ -2557,7 +2557,7 @@ export interface CodexPaneDom {
   actionButton(label: string): { disabled: boolean } | null;
   /** A real `.click()` on the binary action-row button with EXACTLY this label; `false` when absent. */
   clickAction(label: string): boolean;
-  /** The binary action row's one `.settings-button-primary` (Install/Update), or `null`. */
+  /** The binary action row's one `.ak-btn--primary` (Install/Update), or `null`. */
   installButton(): { label: string; disabled: boolean } | null;
   clickInstall(): boolean;
   /** A real `.click()` on the accounts block's "Import a Codex session…" button; `false` when absent. */
@@ -2773,7 +2773,7 @@ export interface CodexImportDialogDom {
   profileValue(): string;
   profileOptions(): { id: string; label: string }[];
   setProfile(id: string): boolean;
-  /** Text of the list's `.settings-mcp-empty` placeholder (loading/empty), `null` when rows/error/no list render. */
+  /** Text of the list's placeholder (`.settings-mcp-empty` while loading, `.ak-empty--inline` when empty), `null` when rows/error/no list render. */
   listEmptyText(): string | null;
   listLoadingVisible(): boolean;
   /** True once the list block shows a real outcome: rows, the empty text, or an error notice — anything but absent/loading. */
@@ -3376,8 +3376,8 @@ export interface AutomationFacade {
   // ── Binary-trust consent dialog probe/driver (CUT-S4.md §3.8) —
   // `binaryTrustDialogState` reads the REAL `<dialog>` BinaryTrustDialog.tsx
   // mounts (disambiguated from ConsentDialog.tsx's own `.consent-dialog` by
-  // `data-binary-trust-dialog`); `binaryTrustDialogResolve` fires a real
-  // click on Accept (`true`) or Cancel (`false`) — the exact nodes the
+  // the `binary-trust-dialog` class token); `binaryTrustDialogResolve` fires
+  // a real click on Accept (`true`) or Cancel (`false`) — the exact nodes the
   // user's click hits, never a re-implementation of the grant/decline call.
   // `open:false` (dialog unmounted) reads every other field at its empty
   // default, same "valid reading, not an error" posture as `codexPaneState`. ──
@@ -4856,7 +4856,7 @@ function realProfilePaneDom(): ProfilePaneDom {
     return pane()?.querySelector<HTMLElement>(".profile-empty-hero") ?? null;
   }
   function switchEl(): HTMLButtonElement | null {
-    return pane()?.querySelector<HTMLButtonElement>(".profile-telemetry-block .settings-switch") ?? null;
+    return pane()?.querySelector<HTMLButtonElement>('.profile-telemetry-block [role="switch"]') ?? null;
   }
   function refreshButtonEl(): HTMLButtonElement | null {
     return pane()?.querySelector<HTMLButtonElement>(".profile-refresh-button") ?? null;
@@ -4908,12 +4908,12 @@ function realProfilePaneDom(): ProfilePaneDom {
       return true;
     },
     periodButtons: () =>
-      Array.from(pane()?.querySelectorAll<HTMLButtonElement>(".profile-period-control .profile-period-button") ?? []).map((el) => ({
+      Array.from(pane()?.querySelectorAll<HTMLButtonElement>(".profile-period-control .ak-seg__item") ?? []).map((el) => ({
         label: el.textContent?.trim() ?? "",
         active: el.getAttribute("aria-pressed") === "true",
       })),
     clickPeriodButtonAt: (index) => {
-      const buttons = Array.from(pane()?.querySelectorAll<HTMLButtonElement>(".profile-period-control .profile-period-button") ?? []);
+      const buttons = Array.from(pane()?.querySelectorAll<HTMLButtonElement>(".profile-period-control .ak-seg__item") ?? []);
       const el = buttons[index];
       if (!el) {
         return false;
@@ -5290,7 +5290,7 @@ export function realShortcutsPaneDom(): ShortcutsPaneDom {
   }
   return {
     mounted: () => pane() !== null,
-    query: () => pane()?.querySelector<HTMLInputElement>(".shortcuts-pane-search .settings-search-input")?.value ?? "",
+    query: () => pane()?.querySelector<HTMLInputElement>(".shortcuts-pane-search .ak-search input")?.value ?? "",
     rows,
     recordingChipText: () =>
       pane()?.querySelector<HTMLElement>(".shortcuts-badge-recording .shortcuts-badge-chord")?.textContent?.trim() ?? null,
@@ -5363,7 +5363,7 @@ export function realSettingsDom(): SettingsDom {
       const tabs = screen()?.querySelectorAll<HTMLButtonElement>(".settings-nav-item") ?? [];
       return Array.from(tabs).map((tab) => tab.id.replace(/^settings-tab-/, ""));
     },
-    searchQuery: () => screen()?.querySelector<HTMLInputElement>(".settings-search-input")?.value ?? "",
+    searchQuery: () => screen()?.querySelector<HTMLInputElement>(".settings-search .ak-search input")?.value ?? "",
     clickSidebarSettings: () => {
       document.querySelector<HTMLButtonElement>(".sidebar-settings, .welcome-screen [data-open-settings]")?.click();
     },
@@ -5687,7 +5687,7 @@ export function realProviderPaneDom(): ProviderPaneDom {
       const baseUrlInput = fieldControl(body, "Base URL") as HTMLInputElement | null;
       // The input exists only while the Custom segment is shown (see the drawer's MaxOutputSegmented).
       const maxOutputTokensInput = body.querySelector<HTMLInputElement>('input[aria-label="Max output tokens"]');
-      const maxOutputPresetChips = Array.from(body.querySelectorAll<HTMLButtonElement>(".connection-drawer-segmented-btn"));
+      const maxOutputPresetChips = Array.from(body.querySelectorAll<HTMLButtonElement>(".connection-drawer-segmented .ak-seg__item"));
       const secretInput = credentialInput(body);
       const authKind: "api_key" | "oauth" = sec?.querySelector(".settings-oauth-block") ? "oauth" : "api_key";
       const credentialStatusEl = sec?.querySelector<HTMLElement>('[class*="settings-secret-status"]') ?? null;
@@ -5818,7 +5818,7 @@ export function realProviderPaneDom(): ProviderPaneDom {
       if (!body) {
         return false;
       }
-      const chip = Array.from(body.querySelectorAll<HTMLButtonElement>(".connection-drawer-segmented-btn")).find(
+      const chip = Array.from(body.querySelectorAll<HTMLButtonElement>(".connection-drawer-segmented .ak-seg__item")).find(
         (candidate) => maxOutputSegmentLabel(candidate.dataset.segment ?? "") === label,
       );
       if (!chip || chip.disabled) {
@@ -5883,7 +5883,7 @@ export function realProviderPaneDom(): ProviderPaneDom {
         closeX.click();
         return true;
       }
-      const done = document.querySelector<HTMLButtonElement>(".connection-drawer-footer .settings-button-primary");
+      const done = document.querySelector<HTMLButtonElement>(".connection-drawer-footer .ak-btn--primary");
       if (done) {
         done.click();
         return true;
@@ -6755,18 +6755,17 @@ export function realCodexPaneDom(): CodexPaneDom {
  * The real binary-trust dialog DOM accessor (CUT-S4.md §3.8):
  * queries live at call time, same laziness discipline as `realCodexPaneDom`.
  * Disambiguated from ConsentDialog.tsx's own `.consent-dialog` node by the
- * `data-binary-trust-dialog` attribute BinaryTrustDialog.tsx stamps — never
- * class name alone, since both dialogs reuse the same `consent-dialog*`
- * classes wholesale (D-S4-8: zero app.css additions). `visible` reads the
- * native `<dialog>` element's OWN `.open` boolean property (the browser's
- * top-layer promotion signal, set synchronously inside the component's
- * `showModal()` effect) rather than `offsetParent` — an open modal `<dialog>`
- * is promoted to the top layer with UA-stylesheet `position: fixed`, for
- * which `offsetParent` is spec'd to read `null` regardless of actual
- * visibility, so that convention (used elsewhere in this file for in-flow
- * buttons) would be a false negative here. The DOM-presence-vs-native-open
- * gap it exists to catch: a React commit lands the `<dialog>` node in the
- * DOM one tick before its own `useEffect` calls `showModal()` — `open:true`
+ * `data-binary-trust-dialog` attribute BinaryTrustDialog.tsx stamps on the
+ * kit Modal's `<dialog>` root via its `data` prop — never class name alone,
+ * since both dialogs put `consent-dialog` on their modal. `visible` reads the
+ * native `<dialog>` element's OWN `.open` boolean property (the browser's top-layer promotion signal, set synchronously inside the
+ * component's open effect) rather than `offsetParent` — an open modal
+ * `<dialog>` is promoted to the top layer with UA-stylesheet `position:
+ * fixed`, for which `offsetParent` is spec'd to read `null` regardless of
+ * actual visibility, so that convention (used elsewhere in this file for
+ * in-flow buttons) would be a false negative here. The DOM-presence-vs-
+ * native-open gap it exists to catch: a React commit lands the `<dialog>`
+ * node in the DOM one tick before the open effect promotes it — `open:true`
  * with `visible:false` in that transient window is a genuine, meaningful
  * reading, not noise.
  */
@@ -6922,17 +6921,17 @@ function realCodexImportDialogDom(): CodexImportDialogDom {
     return previewBlock()?.querySelector<HTMLSelectElement>("select") ?? null;
   }
   function importButtonEl(): HTMLButtonElement | null {
-    return dialog()?.querySelector<HTMLButtonElement>(".mcp-dialog-actions .settings-button-primary") ?? null;
+    return dialog()?.querySelector<HTMLButtonElement>(".mcp-dialog-actions .ak-btn--primary") ?? null;
   }
   function rolloutRadios(): HTMLInputElement[] {
     return Array.from(listBlock()?.querySelectorAll<HTMLInputElement>('.codex-rollout-row input[type="radio"]') ?? []);
   }
   function listEmpty(): string | null {
-    const text = listBlock()?.querySelector(".settings-mcp-empty")?.textContent ?? null;
+    const text = listBlock()?.querySelector(".settings-mcp-empty, .ak-empty--inline")?.textContent ?? null;
     return text === null ? null : text.trim();
   }
   function previewEmpty(): string | null {
-    const text = previewBlock()?.querySelector(".settings-mcp-empty")?.textContent ?? null;
+    const text = previewBlock()?.querySelector(".settings-mcp-empty, .ak-empty--inline")?.textContent ?? null;
     return text === null ? null : text.trim();
   }
   return {
@@ -7049,7 +7048,7 @@ function realSidebarDom(): SidebarDom {
     return sections().find((s) => s.querySelector(".sidebar-group-label")?.getAttribute("title") === workspace) ?? null;
   }
   function searchInput(): HTMLInputElement | null {
-    return document.querySelector<HTMLInputElement>(".sidebar-search-input");
+    return document.querySelector<HTMLInputElement>(".sidebar-search .ak-search input");
   }
   return {
     groups: () =>
@@ -9600,7 +9599,7 @@ export function createAutomationFacade(
         return Number.isFinite(n) ? n : 0;
       };
       const sw = profilePaneDom.telemetrySwitch();
-      // which `.profile-period-button` reads `active` maps back to
+      // which `.ak-seg__item` reads `active` maps back to
       // a `ProfilePeriod` purely by DOM POSITION — `PeriodControl` renders
       // `PROFILE_PERIODS.map(...)` in that exact order and stamps no
       // `data-period` attribute, so position `i` always corresponds to

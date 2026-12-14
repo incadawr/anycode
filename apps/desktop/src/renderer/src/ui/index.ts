@@ -2,8 +2,8 @@
  * AnyCode UI-kit — public API.
  * All components are presentational: no Electron, no AnyCode API, no state managers.
  */
-export { Button } from "./components/Button.js";
-export type { ButtonProps, ButtonVariant, ButtonSize } from "./components/Button.js";
+export { Button, ToolbarButton } from "./components/Button.js";
+export type { ButtonProps, ToolbarButtonProps, ButtonVariant, ButtonSize } from "./components/Button.js";
 
 export { IconButton } from "./components/IconButton.js";
 export type { IconButtonProps } from "./components/IconButton.js";
@@ -19,25 +19,28 @@ export type { RunningStackProps, RunningStackItem, RunningStackLabels } from "./
 export { CountPill } from "./components/CountPill.js";
 export type { CountPillProps, CountPillItem } from "./components/CountPill.js";
 
-export { Field, Input, Select, Textarea } from "./components/Field.js";
+export { Field, Input, InputControl, Select, SelectControl, Textarea, TextareaControl } from "./components/Field.js";
 export type {
   FieldProps,
+  InputControlProps,
   InputProps,
+  SelectControlProps,
   SelectProps,
   SelectOption,
+  TextareaControlProps,
   TextareaProps,
 } from "./components/Field.js";
 
 export { Switch } from "./components/Switch.js";
 export type { SwitchProps } from "./components/Switch.js";
 
-export { Checkbox, Radio, RadioGroup } from "./components/Choice.js";
-export type { CheckboxProps, RadioProps, RadioGroupProps, RadioOption } from "./components/Choice.js";
+export { Checkbox, ChoiceControl, Radio, RadioGroup } from "./components/Choice.js";
+export type { CheckboxProps, ChoiceControlProps, RadioProps, RadioGroupProps, RadioOption } from "./components/Choice.js";
 
 export { useRovingTabindex } from "./components/useRovingTabindex.js";
 export type { RovingOptions, RovingTabindex } from "./components/useRovingTabindex.js";
 
-export { SegmentedControl } from "./components/SegmentedControl.js";
+export { SegmentedControl, SegmentGroup, SegmentButton } from "./components/SegmentedControl.js";
 export type {
   SegmentedControlProps,
   SegmentedOption,
@@ -66,8 +69,8 @@ export type { BannerProps, BannerTone } from "./components/Banner.js";
 export { ContextRing } from "./components/ContextRing.js";
 export type { ContextRingProps } from "./components/ContextRing.js";
 
-export { Popover, MenuItem, MenuSeparator } from "./components/Popover.js";
-export type { PopoverProps, PopoverPosition, MenuItemProps } from "./components/Popover.js";
+export { Popover, MenuSurface, MenuRow, MenuItem, MenuSeparator } from "./components/Popover.js";
+export type { PopoverProps, PopoverPosition, MenuSurfaceProps, MenuRowProps, MenuItemProps } from "./components/Popover.js";
 
 export { AnchoredPanel } from "./components/AnchoredPanel.js";
 export type { AnchoredPanelProps, AnchoredPanelSide, AnchoredPanelAlign } from "./components/AnchoredPanel.js";

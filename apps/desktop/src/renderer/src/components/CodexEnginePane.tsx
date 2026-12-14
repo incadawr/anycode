@@ -26,7 +26,7 @@
  * sentinel-leak PoC).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button } from "../ui/index.js";
+import { InputControl, Button } from "../ui/index.js";
 import type { CodexDeviceCodeProgress, CodexLoginMode } from "../../../shared/codex-login.js";
 import type { CodexDoctorReport } from "../../../shared/codex-doctor.js";
 import type { CodexQuotaCredits, CodexQuotaWindow, CodexRateLimits } from "../../../shared/codex-quota.js";
@@ -1256,7 +1256,7 @@ export function CodexEnginePane({ bridge = window.anycode.codex, onRequestCloseS
         )}
         {addingAccount ? (
           <>
-            <input
+            <InputControl
               className="settings-field-input"
               type="text"
               placeholder="Account label"

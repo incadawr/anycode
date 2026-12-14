@@ -9,6 +9,7 @@
  * child's own tab connection through the pure helpers in
  * `child-permissions.ts`. No layout switch, no tab switch, no new broker.
  */
+import { Button } from "../ui/index.js";
 import { useEffect, useRef, useState } from "react";
 import { PermissionModal, buildAlwaysAllowRule, canRememberPermission } from "./PermissionModal.js";
 import {
@@ -110,8 +111,8 @@ export function ConnectedChildPermissionModal() {
       {childPermissionOwnerLabel(child.childSessionId, child.spawnToolCallId, transcript, backgroundChildren)}:
       {child.live ? " an unanswered request expired. New approval requests are being denied automatically." : " an unanswered request expired before this subagent finished."}
       {child.live
-        ? <button type="button" onClick={() => tabRegistry.sendToTab(child.childTabId, { type: "approval_recover" })}>Ask me again</button>
-        : <button type="button" onClick={() => childRelationStore.getState().dismissApprovalExpired(parentSessionId!, child.spawnToolCallId)}>Dismiss</button>}
+        ? <Button size="sm" onClick={() => tabRegistry.sendToTab(child.childTabId, { type: "approval_recover" })}>Ask me again</Button>
+        : <Button size="sm" onClick={() => childRelationStore.getState().dismissApprovalExpired(parentSessionId!, child.spawnToolCallId)}>Dismiss</Button>}
     </div>
   ));
   if (forwarded === null) {

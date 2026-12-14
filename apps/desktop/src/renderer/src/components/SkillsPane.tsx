@@ -55,9 +55,9 @@ import type {
   SkillsSetEnabledRequest,
   SkillsSnapshot,
 } from "../../../shared/skills-config.js";
-import { Chevron, Download, FileIcon, Folder, Plus, Search, Spinner, Trash, X } from "./icons.js";
+import { Chevron, Download, FileIcon, Folder, Plus, Refresh, Trash, X } from "./icons.js";
 import { RUN_ACTION_EVENT, SETTINGS_SELECT_PANE_EVENT } from "../slash-menu.js";
-import { Button, Field, IconButton, Input, Switch, Textarea } from "../ui/index.js";
+import { SelectControl, ChoiceControl, Button, EmptyState, Field, IconButton, Input, SearchInput, Switch, Textarea } from "../ui/index.js";
 
 /** App settings have no file identity or filesystem controls. */
 export function BuiltinSkillGroup({ settings, notice, scope, query, onToggle }: {
@@ -523,18 +523,15 @@ export function SkillsPane({ tabId, bridge = window.anycode.skills, onCountChang
       <p className="skills-pane-hint">File skills apply to new Native sessions; app builtins apply to the next engine process for Claude and Codex.</p>
 
       <div className="skills-pane-toolbar mcp-pane-toolbar">
-        <label className="settings-search skills-pane-search mcp-pane-search">
-          <Search className="settings-search-icon" />
-          <input
-            type="text"
-            className="settings-search-input"
+        <div className="settings-search skills-pane-search mcp-pane-search">
+          <SearchInput
+            label="Search skills"
             placeholder="Search skills…"
-            aria-label="Search skills"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onValueChange={setSearchQuery}
           />
-        </label>
-        <select
+        </div>
+        <SelectControl
           className="settings-field-select skills-source-select"
           aria-label="Filter by source"
           value={sourceFilter}
@@ -545,11 +542,11 @@ export function SkillsPane({ tabId, bridge = window.anycode.skills, onCountChang
           <option value="project">Workspace</option>
           <option value="user">Personal</option>
           <option value="plugin">Plugin</option>
-        </select>
+        </SelectControl>
         <div className="skills-pane-actions mcp-pane-actions">
           <IconButton className="skills-icon-button" label="Create skill" icon={<Plus />} onClick={openCreate} />
           <IconButton className="skills-icon-button" label="Import skills" icon={<Download />} onClick={() => void openImport()} />
-          <IconButton className="skills-icon-button" label="Refresh skills" icon={<Spinner />} onClick={() => void refresh()} />
+          <IconButton className="skills-icon-button" label="Refresh skills" icon={<Refresh />} onClick={() => void refresh()} />
         </div>
       </div>
 
@@ -566,9 +563,7 @@ export function SkillsPane({ tabId, bridge = window.anycode.skills, onCountChang
               <Chevron className={`skills-problem-chevron${problemsExpanded ? " skills-problem-chevron-expanded" : ""}`} />
               <span>{problemsStripLabel(snapshot.problems)}</span>
             </button>
-            <button type="button" className="mcp-problem-dismiss" aria-label="Dismiss" onClick={() => setProblemsDismissed(true)}>
-              <X />
-            </button>
+            <IconButton type="button" className="mcp-problem-dismiss" label="Dismiss" onClick={() => setProblemsDismissed(true)} icon={<X />} />
           </div>
           {problemsExpanded && (
             <ul className="skills-problem-list">
@@ -581,7 +576,7 @@ export function SkillsPane({ tabId, bridge = window.anycode.skills, onCountChang
       )}
 
       {!snapshot ? (
-        <div className="settings-mcp-empty">Loading skills…</div>
+        <div className="settings-mcp-empty" role="status">Loading skills…</div>
       ) : (
         <>
           {(sourceFilter === "all" || sourceFilter === "builtin") && snapshot.builtins && <BuiltinSkillGroup
@@ -597,7 +592,7 @@ export function SkillsPane({ tabId, bridge = window.anycode.skills, onCountChang
               </span>
             </div>
             {personal.length === 0 ? (
-              <div className="settings-mcp-empty">No workspace or personal skills yet.</div>
+              <EmptyState inline title="No workspace or personal skills yet." />
             ) : (
               <ul className="skills-row-list mcp-row-list">
                 {personal.map((row) => (
@@ -625,7 +620,7 @@ export function SkillsPane({ tabId, bridge = window.anycode.skills, onCountChang
                 </span>
                 <span className="mcp-section-note">
                   Registered by a plugin.{" "}
-                  <button
+                  <Button variant="ghost" size="sm"
                     type="button"
                     className="plugins-manage-link"
                     onClick={() => {
@@ -637,7 +632,7 @@ export function SkillsPane({ tabId, bridge = window.anycode.skills, onCountChang
                     }}
                   >
                     Manage in Plugins
-                  </button>
+                  </Button>
                 </span>
               </div>
               <ul className="skills-row-list mcp-row-list">
@@ -736,16 +731,12 @@ export function SkillRowItem({ row, confirmDelete, onToggle, onReveal, onRequest
             </span>
           ) : (
             <>
-              <button
+              <Switch
                 type="button"
-                role="switch"
-                aria-checked={row.enabled}
+                checked={row.enabled}
                 aria-label={`${row.enabled ? "Disable" : "Enable"} ${row.name}`}
-                className={`settings-switch${row.enabled ? " settings-switch-on" : ""}`}
-                onClick={onToggle}
-              >
-                <span className="settings-switch-thumb" />
-              </button>
+                onCheckedChange={() => onToggle()}
+              />
               <IconButton className="skills-icon-button" label={`Reveal ${row.name}`} icon={<Folder />} onClick={onReveal} />
               <IconButton className="skills-icon-button" label={`Delete ${row.name}`} icon={<Trash />} onClick={onRequestDelete} />
             </>
@@ -879,9 +870,9 @@ export function SkillImportDialog({ scan, selection, scopeMode, results, onToggl
       </div>
       <div className="mcp-dialog-body" data-skills-scan-loaded={scan !== null}>
         {!scan ? (
-          <div className="settings-mcp-empty">Scanning for skills…</div>
+          <div className="settings-mcp-empty" role="status">Scanning for skills…</div>
         ) : groups.length === 0 ? (
-          <div className="settings-mcp-empty">No skills found in Claude, Codex, zcode, or installed plugins.</div>
+          <EmptyState inline title="No skills found in Claude, Codex, zcode, or installed plugins." />
         ) : (
           <>
             {scan.problems.map((problem) => (
@@ -905,7 +896,7 @@ export function SkillImportDialog({ scan, selection, scopeMode, results, onToggl
                     data-skills-import-needs-conversion={candidate.needsConversion}
                     data-skills-import-already={candidate.alreadyPresent}
                   >
-                    <input
+                    <ChoiceControl
                       type="checkbox"
                       checked={selection[candidate.id] ?? false}
                       disabled={!candidate.compatible}

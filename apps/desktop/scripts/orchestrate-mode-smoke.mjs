@@ -128,8 +128,8 @@ async function main() {
     assert(tab.ok, JSON.stringify(tab));
     await wait(() => evaluate(`!!document.querySelector('button[aria-label="Switch engine"]')`));
     for (const engine of FLAGS.engines) {
-      if (!(await evaluate(`document.querySelector('button[aria-label="Switch engine"]')?.textContent === ${JSON.stringify(`${engine} ▾`)}`))) await selectSmokeEngine(evaluate, wait, engine);
-      await wait(() => evaluate(`document.querySelector('button[aria-label="Switch engine"]')?.textContent === ${JSON.stringify(`${engine} ▾`)}`));
+      if (!(await evaluate(`document.querySelector('button[aria-label="Switch engine"]')?.textContent === ${JSON.stringify(engine)}`))) await selectSmokeEngine(evaluate, wait, engine);
+      await wait(() => evaluate(`document.querySelector('button[aria-label="Switch engine"]')?.textContent === ${JSON.stringify(engine)}`));
       const before = await evaluate('document.querySelectorAll(".message-loop-end").length');
       const text = `isolated ${engine} fixture turn`;
       const callsBefore = fixtures.providerCalls;

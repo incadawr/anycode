@@ -13,13 +13,28 @@ elements and `role="menu"` roots outside `ui/` are also blocking findings;
 use their kit counterparts.
 
 `color-literals.test.ts` counts renderer literals per file, excluding tests and
-comments. Existing literals (including scrims and terminal fallbacks) are a
+comments. Existing literals (including terminal fallbacks) are a
 migration baseline, not an allowance for new colors. New files have a zero
 baseline. The test fails both when counts grow and when they shrink: after
 removing literals, lower that file's `BASELINE` entry (or remove a zero entry)
 in the same change. Never increase the baseline to admit new UI literals.
-`raw-controls.test.ts` applies the same per-file ratchet to native controls outside
-`ui/`: lower its `BASELINE` when migrating a fragment, and never increase it.
+`raw-controls.test.ts` tracks native controls and menu roots outside
+`ui/` by file, enclosing component, element, input type and role. Remove the
+matching entries from `raw-controls-baseline.json` when migrating a fragment.
+CI compares the multiset against the base commit. A removed button cannot
+offset a new input or a new control in a different component.
+
+Use `Input`, `Select` and `Textarea` for fields with their own label and hint.
+For a control inside an existing labelled row or table cell, use
+`InputControl`, `SelectControl` or `TextareaControl` with an accessible name.
+For checkbox or radio inputs inside a label, use `ChoiceControl`. Use
+`SearchInput` for filtering. Its ref points at the input, and clearing the
+query returns focus there. Use `Toast` for the message surface. When the
+queue already owns the clock, omit the toast's `duration` prop.
+
+Keep layout in the containing screen and visual states in the kit.
+The [control inventory](ui-control-inventory.md) records why the remaining
+native controls are grouped and what to verify when moving them.
 `ui-boundary.test.ts` enforces the public entry and independence from app state.
 `tokens-defined.test.ts` checks that referenced custom properties are defined.
 `typography-tokens.test.ts` and `overlay-boundary.test.ts` are described below.
@@ -41,6 +56,15 @@ node scripts/check-ui-baselines.mjs --base origin/next
 - `Drawer` is a side panel with a sticky header and footer, a scrollable body,
   and `md` and `lg` sizes.
 - Overlay backdrops use `--bg-scrim`; do not add color literals to the kit.
+- Use `ToolbarButton` for compact icon, selector, send and stop actions.
+  Use `TextareaControl embedded` when the surrounding editor supplies its
+  own border, focus indication and sizing.
+- Use `SegmentedControl` for a list of options. For per-action handlers and
+  tooltips use `SegmentGroup` with a group label and `SegmentButton` with
+  controlled `aria-pressed` state.
+- Use `MenuSurface` and `MenuRow` for rich menus with custom placement or
+  nested navigation. The caller handles keyboard navigation, dismissal
+  and focus restoration.
 - `Menu` provides a trigger and a `role="menu"` menu with `MenuItem` and
   `MenuSeparator`. Arrow keys and Home/End navigate; Escape returns focus.
 - `AnchoredPanel` is a non-modal `role="dialog"` detail window anchored to a trigger (`anchorRef`, `side`, `align`, `headerActions`); it flips above/below, clamps to the viewport, and closes on Escape, outside click or the close button.
@@ -59,7 +83,7 @@ violation that was fixed), so remove the entry in the same change that fixes it.
 Never add entries to a legacy baseline to admit new UI.
 
 `scripts/check-ui-baselines.mjs --base <rev>` makes the shrink-only rule real: it
-reads both baselines at HEAD and at the base revision and fails when HEAD has an
+reads the control, typography and overlay baselines at HEAD and at the base revision and fails when HEAD has an
 entry (counted as a multiset) the base does not. Run it locally against
 `origin/next`; the `PR check` workflow runs it with the pull request's base SHA.
 `overlay-baseline.json` `exceptions` are not compared: they may grow when a
@@ -110,7 +134,7 @@ already baselined overlay class (the CSS baseline does not count usages),
 `position` and `z-index` split across different classes, values built at runtime
 or spread from a variable (`{...props}`), aliasing through destructuring
 (`const { createPortal } = ReactDOM`), and, more generally, whether an element is an
-overlay at all. When reviewing, check the diff of both JSON files and new uses of
+overlay at all. When reviewing, check the diff of the baseline files and new uses of
 legacy classes.
 
 The `PR check` workflow runs for pull requests into `next` and `master`: baseline

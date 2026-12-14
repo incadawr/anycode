@@ -13,8 +13,11 @@ import { useEffect, useRef, useState } from "react";
 import type { Notice } from "../store.js";
 import { useTabStore } from "../tab-context.js";
 import { usePreviewStore } from "../preview/preview-store.js";
-import { TOAST_AUTO_HIDE_MS, toastGlyph, toastTone, type Toast } from "../toasts.js";
-import { Info, Warning, X } from "./icons.js";
+import { TOAST_AUTO_HIDE_MS, toastTone, type Toast } from "../toasts.js";
+import { Toast as ToastMessage } from "../ui/index.js";
+
+/** Notice tone → kit Toast status: the status alone decides role, aria-live and the glyph. */
+const TONE_STATUS = { neutral: "neutral", warning: "warn", danger: "bad" } as const;
 
 export interface NoticeStackProps {
   /** Newest-first queue (from ../toasts.js helpers). */
@@ -64,28 +67,28 @@ function ToastItem({ toast, paused, autoHideMs, onHide, onExited }: ToastItemPro
   }, [paused, autoHideMs, toast.id, toast.leaving, toast.revision, onHide]);
 
   const tone = toastTone(toast.kind);
-  const glyph = toastGlyph(toast.kind);
+  // The kit Toast owns the message (glyph, text, dismiss button, role and a
+  // single aria-live region) and its own `duration` timer stays OFF: this
+  // item's pausable clock above is the only clock. The item classes stay for
+  // the stack's geometry/animation (app.css `notice-toast` block) and for
+  // harness targeting of kind/tone.
   return (
-    <div
+    <ToastMessage
+      status={TONE_STATUS[tone]}
+      message={toast.text}
+      dismissLabel="Dismiss notice"
       className={`notice-toast notice-toast-${toast.kind} notice-toast-tone-${tone}${
         toast.leaving ? " notice-toast-leaving" : ""
       }`}
-      // Refusals interrupt (assertive); everything else politely queues.
-      role={tone === "danger" ? "alert" : "status"}
+      onDismiss={() => onHide(toast.id)}
       // The base class's ENTER animation also ends here — the name guard is
       // load-bearing (only the exit keyframe may unmount the item).
-      onAnimationEnd={(event) => {
-        if (event.animationName === "fade-out-down") {
+      onAnimationEnd={(animationName) => {
+        if (animationName === "fade-out-down") {
           onExited(toast.id);
         }
       }}
-    >
-      {glyph === "warning" ? <Warning className="notice-toast-icon" /> : <Info className="notice-toast-icon" />}
-      <span className="notice-toast-text">{toast.text}</span>
-      <button type="button" className="notice-toast-dismiss" aria-label="Dismiss notice" onClick={() => onHide(toast.id)}>
-        <X />
-      </button>
-    </div>
+    />
   );
 }
 

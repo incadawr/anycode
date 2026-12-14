@@ -15,6 +15,7 @@
  */
 import { useStore } from "zustand";
 import type { AnycodeSettings } from "../../../shared/settings.js";
+import { Button, EmptyState } from "../ui/index.js";
 import { useSettingsStore, type SettingsStoreApi } from "../settings-store.js";
 
 /** Rows for the Settings list; empty array renders the muted empty state. */
@@ -61,7 +62,7 @@ export function TrustedBinariesSection({ store = useSettingsStore }: TrustedBina
         was granted for.
       </p>
 
-      {rows.length === 0 && <div className="settings-rule-empty">No trusted binaries.</div>}
+      {rows.length === 0 && <EmptyState inline title="No trusted binaries." />}
 
       {rows.length > 0 && (
         <ul className="settings-mcp-list">
@@ -71,14 +72,15 @@ export function TrustedBinariesSection({ store = useSettingsStore }: TrustedBina
                 <code>{row.path}</code>
               </span>
               <span className="settings-page-description">trusted {new Date(row.grantedAt).toLocaleDateString()}</span>
-              <button
+              <Button
+                variant="danger"
                 type="button"
-                className="settings-button settings-button-danger trusted-binary-revoke"
+                className="trusted-binary-revoke"
                 disabled={readOnly}
                 onClick={() => void handleRevoke(row.path)}
               >
                 Revoke
-              </button>
+              </Button>
             </li>
           ))}
         </ul>

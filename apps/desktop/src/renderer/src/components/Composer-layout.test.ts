@@ -12,19 +12,29 @@ const chrome = process.env.CHROME_BIN ?? "/Applications/Google Chrome.app/Conten
 describe("main window controls", () => {
   it.skipIf(!existsSync(chrome))("keeps composer controls usable and workflow states distinct in both themes", () => {
     const cssRoot = resolve(import.meta.dirname, "..");
-    const css = ["tokens.css", "app.css", "tool-cards.css", "ui/ui.css"].map(file => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
+    const css = ["tokens.css", "accents.css", "ui/ui.css", "app.css", "tool-cards.css"].map(file => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
     const directory = mkdtempSync(resolve(tmpdir(), "anycode-control-layout-"));
     try {
       const file = resolve(directory, "fixture.html");
-      writeFileSync(file, `<!doctype html><html data-theme="dark"><style>${css}</style><body>
-        <div class="composer-footer"><button class="mode-chip mode-chip-build">Build</button><button class="model-pill-chip">Model</button><button class="composer-attach">+</button></div>
+      writeFileSync(file, `<!doctype html><html data-theme="dark"><style>${css} .mode-chip { transition: none; }</style><body>
+        <div class="composer-footer"><button class="ak-chip ak-chip--build ak-chip--compact mode-chip"><span class="mode-chip-label">Build</span></button><button class="ak-toolbar-button ak-toolbar-button--selector model-pill-chip">Model</button><button class="ak-toolbar-button ak-toolbar-button--icon composer-attach">+</button></div>
         <div class="workflow-ticks" style="width:30px;max-width:none"><span class="workflow-tick substatus-running"></span>${'<span class="workflow-tick substatus-queued"></span>'.repeat(8)}</div>
         <span class="ak-chip--selected">Selected</span><pre id="result"></pre>
         <script>
           const read = () => {
             const style = selector => getComputedStyle(document.querySelector(selector));
             const controls = ['.mode-chip', '.model-pill-chip', '.composer-attach'].map(selector => { const s=style(selector); return {height:s.height, background:s.backgroundColor, border:s.borderTopColor}; });
-            return {controls, controlBg:style('html').getPropertyValue('--bg-control').trim(), running:style('.substatus-running').borderRadius, queued:style('.substatus-queued').borderRadius, runningWidth:document.querySelector('.substatus-running').getBoundingClientRect().width, queuedWidth:document.querySelector('.substatus-queued').getBoundingClientRect().width, text:style('.ak-chip--selected').color, text1:style('html').getPropertyValue('--text-1').trim()};
+            const chip = document.querySelector('.mode-chip');
+            const modes = ['current','blue','indigo','teal','ember'].map(accent => {
+              document.documentElement.dataset.accent = accent;
+              return ['plan','build','edit','auto','yolo'].map(mode => {
+                chip.className = 'ak-chip ak-chip--compact mode-chip ak-chip--' + mode;
+                return getComputedStyle(chip).backgroundColor;
+              });
+            });
+            chip.className = 'ak-chip ak-chip--compact mode-chip ak-chip--build';
+            delete document.documentElement.dataset.accent;
+            return {modes, controls, controlBg:style('html').getPropertyValue('--bg-control').trim(), running:style('.substatus-running').borderRadius, queued:style('.substatus-queued').borderRadius, runningWidth:document.querySelector('.substatus-running').getBoundingClientRect().width, queuedWidth:document.querySelector('.substatus-queued').getBoundingClientRect().width, text:style('.ak-chip--selected').color, text1:style('html').getPropertyValue('--text-1').trim()};
           };
           const dark=read(); document.documentElement.dataset.theme='light'; const light=read(); document.querySelector('#result').textContent=JSON.stringify({dark,light});
         </script></body></html>`);
@@ -32,11 +42,16 @@ describe("main window controls", () => {
       expect(run.status, run.stderr).toBe(0);
       const match = run.stdout.match(/<pre id="result">([^<]+)<\/pre>/);
       expect(match).not.toBeNull();
-      const result = JSON.parse(match![1]!) as Record<string, {controls:Array<{height:string; background:string; border:string}>; running:string; queued:string; runningWidth:number; queuedWidth:number; text:string}>;
+      const result = JSON.parse(match![1]!) as Record<string, {modes:string[][]; controls:Array<{height:string; background:string; border:string}>; running:string; queued:string; runningWidth:number; queuedWidth:number; text:string}>;
       for (const state of Object.values(result)) {
         expect(state.controls.map(control => control.height)).toEqual(["28px", "28px", "28px"]);
-        expect(new Set(state.controls.map(control => control.background)).size).toBe(1);
-        expect(new Set(state.controls.map(control => control.border)).size).toBe(1);
+        expect(new Set(state.controls.slice(1).map(control => control.background)).size).toBe(1);
+        expect(new Set(state.controls.slice(1).map(control => control.border)).size).toBe(1);
+        for (const [plan, build, edit, auto, yolo] of state.modes) {
+          expect(new Set([plan, build, auto, yolo]).size).toBe(4);
+          expect(edit).toBe(build);
+        }
+        expect(new Set(state.modes.map(colors => colors[1])).size).toBe(state.modes.length);
         expect(state.running).not.toBe(state.queued);
         expect(state.queuedWidth).toBe(2);
         expect(state.runningWidth).toBeGreaterThanOrEqual(6);
@@ -59,7 +74,7 @@ describe("cost popover layout", () => {
     // Expanded: the step rows are part of the same anti-clipping contract.
     const markup = renderToStaticMarkup(createElement(UsageCostBlock, { ledger, turnSummary: formatTurnStepSummary(steps), turnSteps: steps, expanded: true, onToggle: () => {} }));
     const cssRoot = resolve(import.meta.dirname, "..");
-    const css = ["tokens.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
+    const css = ["tokens.css", "ui/ui.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
     const directory = mkdtempSync(resolve(tmpdir(), "anycode-cost-layout-"));
     try {
       const file = resolve(directory, "fixture.html");
@@ -140,7 +155,7 @@ describe("cost popover layout", () => {
       ledger, turnSummary: formatTurnStepSummary(steps), turnSteps: steps, expanded: true, onToggle: () => {},
     }));
     const cssRoot = resolve(import.meta.dirname, "..");
-    const css = ["tokens.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
+    const css = ["tokens.css", "ui/ui.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
     const directory = mkdtempSync(resolve(tmpdir(), "anycode-cost-viewport-"));
     const args = (file: string) => ["--headless", "--no-sandbox", "--disable-gpu", "--disable-features=OverlayScrollbar", "--disable-background-networking", "--no-first-run", "--window-size=1000,480", `--user-data-dir=${directory}/profile`, "--dump-dom", `file://${file}`];
     const dump = (file: string) => {
@@ -274,7 +289,7 @@ describe("cost popover layout", () => {
     // above it that the parser does not treat as a comment silently drops it
     // and the bar stays blue all the way to the limit.
     const cssRoot = resolve(import.meta.dirname, "..");
-    const css = ["tokens.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
+    const css = ["tokens.css", "ui/ui.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
     const directory = mkdtempSync(resolve(tmpdir(), "anycode-ctx-bar-tint-"));
     try {
       const popover = (tint: string, percent: number): string =>
@@ -326,7 +341,7 @@ describe("composer chip row geometry", () => {
    */
   it.skipIf(!existsSync(chrome))("keeps the codex chip row one fixed-height line, no wrap and no overlap, at narrow and wide widths", () => {
     const cssRoot = resolve(import.meta.dirname, "..");
-    const css = ["tokens.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
+    const css = ["tokens.css", "ui/ui.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
     // One codex session row (overflow-hidden footer) and one start-screen
     // codex draft row (overflow-visible footer), each at wide and narrow
     // width — the four surfaces of one contract, verified in a single run.
@@ -335,18 +350,18 @@ describe("composer chip row geometry", () => {
     const row = (id: string, width: number, start: boolean): string =>
       `<div class="composer${start ? " start-composer" : ""}" style="width:${width}px">` +
       `<div class="composer-footer"><div class="composer-footer-left" id="${id}">` +
-      `<button class="orchestrate-toggle" aria-pressed="true" aria-label="Orchestrate"><svg width="16" height="16"></svg></button>` +
-      `<div class="model-pill"><button class="model-pill-chip"><span class="model-pill-label">Full access</span><svg class="model-pill-chevron" width="12" height="12"></svg></button></div>` +
-      `<button class="composer-attach"><svg width="16" height="16"></svg></button>` +
-      `<div class="model-pill"><button class="model-pill-chip"><span class="model-pill-label">GPT-6.1-Sol · medium</span><svg class="model-pill-chevron" width="12" height="12"></svg></button></div>` +
-      `</div><div class="composer-footer-right"><button class="composer-send">Send</button></div></div></div>`;
+      `<button class="ak-toolbar-button ak-toolbar-button--icon orchestrate-toggle" aria-pressed="true" aria-label="Orchestrate"><svg width="16" height="16"></svg></button>` +
+      `<div class="model-pill"><button class="ak-toolbar-button ak-toolbar-button--selector model-pill-chip"><span class="model-pill-label">Full access</span><svg class="model-pill-chevron" width="12" height="12"></svg></button></div>` +
+      `<button class="ak-toolbar-button ak-toolbar-button--icon composer-attach"><svg width="16" height="16"></svg></button>` +
+      `<div class="model-pill"><button class="ak-toolbar-button ak-toolbar-button--selector model-pill-chip"><span class="model-pill-label">GPT-6.1-Sol · medium</span><svg class="model-pill-chevron" width="12" height="12"></svg></button></div>` +
+      `</div><div class="composer-footer-right"><button class="ak-toolbar-button ak-toolbar-button--send composer-send">Send</button></div></div></div>`;
     const coreRow = (id: string, width: number): string =>
       `<div class="composer" style="width:${width}px">` +
       `<div class="composer-footer"><div class="composer-footer-left" id="${id}">` +
-      `<button class="mode-chip mode-chip-build"><span class="mode-chip-label">build</span><svg class="mode-chip-chevron" width="12" height="12"></svg></button>` +
-      `<button class="composer-attach"><svg width="16" height="16"></svg></button>` +
-      `<div class="model-pill"><button class="model-pill-chip"><span class="model-pill-label">Claude Sonnet 4.5 · Thinking high</span><svg class="model-pill-chevron" width="12" height="12"></svg></button></div>` +
-      `</div><div class="composer-footer-right"><button class="composer-send">Send</button></div></div></div>`;
+      `<button class="ak-chip ak-chip--build ak-chip--compact mode-chip"><span class="mode-chip-label">build</span><svg class="mode-chip-chevron" width="12" height="12"></svg></button>` +
+      `<button class="ak-toolbar-button ak-toolbar-button--icon composer-attach"><svg width="16" height="16"></svg></button>` +
+      `<div class="model-pill"><button class="ak-toolbar-button ak-toolbar-button--selector model-pill-chip"><span class="model-pill-label">Claude Sonnet 4.5 · Thinking high</span><svg class="model-pill-chevron" width="12" height="12"></svg></button></div>` +
+      `</div><div class="composer-footer-right"><button class="ak-toolbar-button ak-toolbar-button--send composer-send">Send</button></div></div></div>`;
     const directory = mkdtempSync(resolve(tmpdir(), "anycode-chip-row-layout-"));
     try {
       const file = resolve(directory, "fixture.html");
@@ -519,7 +534,7 @@ describe("ctx popover levels layout", () => {
 
   it.skipIf(!existsSync(chrome))("hint is 216px and inert, the dialog 280px with the context collapsed, Session usage two 440px columns", () => {
     const cssRoot = resolve(import.meta.dirname, "..");
-    const css = ["tokens.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
+    const css = ["tokens.css", "ui/ui.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
     const directory = mkdtempSync(resolve(tmpdir(), "anycode-ctx-levels-"));
     try {
       const file = resolve(directory, "fixture.html");
@@ -634,7 +649,7 @@ describe("ctx popover levels layout", () => {
     // used to be one inline flow (text node + button, zero gap). It is a flex
     // row with tokens now — assert the gap and that the button stays inside.
     const cssRoot = resolve(import.meta.dirname, "..");
-    const css = ["tokens.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
+    const css = ["tokens.css", "ui/ui.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
     const directory = mkdtempSync(resolve(tmpdir(), "anycode-ctx-assumed-"));
     try {
       const file = resolve(directory, "fixture.html");
@@ -643,7 +658,7 @@ describe("ctx popover levels layout", () => {
         <pre id="result"></pre><script>
           const pop = document.querySelector('.ctx-popover');
           const row = pop.querySelector('.ctx-popover-assumed');
-          const btn = row.querySelector('.settings-button');
+          const btn = row.querySelector('.ak-btn');
           const text = row.firstChild;
           const range = document.createRange(); range.selectNodeContents(text);
           const textRect = range.getBoundingClientRect();
@@ -670,8 +685,8 @@ describe("ctx popover levels layout", () => {
       else expect(result.vgap).toBeGreaterThanOrEqual(2);
       expect(result.btnInside).toBe(true);
       expect(result.bodyScroll).toBeLessThanOrEqual(result.bodyClient);
-      // Compact under the popover's density, not a 32px form control.
-      expect(result.btnHeight).toBeLessThanOrEqual(20);
+      // The kit's smallest control (sm, 28px), not a 32px form control.
+      expect(result.btnHeight).toBeLessThanOrEqual(28);
     } finally { rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
   }, chromeTestTimeout());
 
@@ -687,7 +702,7 @@ describe("ctx popover levels layout", () => {
       costUsd: 0.0021, inputTokens: 6_700, cachedInputTokens: 6_400, outputTokens: 120,
     }));
     const cssRoot = resolve(import.meta.dirname, "..");
-    const css = ["tokens.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
+    const css = ["tokens.css", "ui/ui.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
     const directory = mkdtempSync(resolve(tmpdir(), "anycode-ctx-scroll-"));
     try {
       const file = resolve(directory, "fixture.html");
@@ -737,7 +752,7 @@ describe("ctx popover levels layout", () => {
 
   it.skipIf(!existsSync(chrome))("stacks the Session usage columns when the popover is clamped narrower than 400px", () => {
     const cssRoot = resolve(import.meta.dirname, "..");
-    const css = ["tokens.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
+    const css = ["tokens.css", "ui/ui.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
     // #128's mixed-pricing turn in the same stacked box: its value is an
     // amount alone now, so the stack keeps one line per fact.
     const mixedSteps = [
@@ -834,7 +849,7 @@ describe("ctx popover levels layout", () => {
     const longView = mixedView.replace("<b>≥ $0.0144</b>", "<b>≥ $123456789.012345678901234567890</b>");
     expect(longView).not.toBe(mixedView);
     const cssRoot = resolve(import.meta.dirname, "..");
-    const css = ["tokens.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
+    const css = ["tokens.css", "ui/ui.css", "app.css"].map((file) => readFileSync(resolve(cssRoot, file), "utf8")).join("\n");
     // In-page probe for the key–value rows: the label's text rectangles (one
     // per line box) against the width of its longest word, the value's ink
     // against the left column's edge, the stack's full-width rows, and the

@@ -28,6 +28,7 @@ import { useOverlayFlag } from "../preview/overlay-flag.js";
 import { backgroundElapsed } from "./BackgroundAgents.js";
 import { formatElapsed } from "./WorkingRow.js";
 import { Terminal, X } from "./icons.js";
+import { Button, IconButton } from "../ui/index.js";
 
 export const TASK_STATUS_LABELS: Record<BackgroundTaskStatus, string> = {
   running: "Running",
@@ -111,13 +112,13 @@ function TaskRow({
           : backgroundElapsed(task.startedAt, now)}
       </span>
       <div className="background-tasks-actions">
-        <button type="button" className="background-tasks-action" aria-pressed={selected} onClick={onToggleOutput}>
+        <Button size="sm" className="background-tasks-action" aria-pressed={selected} onClick={onToggleOutput}>
           Output
-        </button>
+        </Button>
         {isTaskStoppable(task) && (
-          <button type="button" className="background-tasks-action background-tasks-stop" aria-label={`Stop background task ${task.command}`} onClick={onStop}>
+          <Button size="sm" variant="danger" aria-label={`Stop background task ${task.command}`} onClick={onStop}>
             Stop
-          </button>
+          </Button>
         )}
       </div>
     </div>
@@ -228,9 +229,7 @@ export function BackgroundTasksPanel() {
       <div className="background-tasks-panel-header lsp-panel-header">
         <Terminal />
         <h2 className="lsp-panel-title">Background tasks</h2>
-        <button type="button" className="lsp-panel-close" aria-label="Close background tasks" onClick={close}>
-          <X />
-        </button>
+        <IconButton label="Close background tasks" className="lsp-panel-close" icon={<X />} onClick={close} />
       </div>
 
       <div className="background-tasks-panel-body lsp-panel-body">

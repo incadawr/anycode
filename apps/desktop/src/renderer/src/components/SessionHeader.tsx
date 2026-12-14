@@ -1,3 +1,4 @@
+import { MenuSurface, MenuRow, IconButton } from "../ui/index.js";
 import { ChildWorktreeControl } from "./ChildWorktreeControl.js";
 /**
  * Session header (design ui-redesign-direction.md §2.1/§2.4) — replaces
@@ -226,14 +227,12 @@ export function SessionHeader({ sidebarCollapsed, onToggleSidebar, onToast }: Se
   return (
     <header className="session-header">
       {sidebarCollapsed && (
-        <button
-          type="button"
+        <IconButton
           className="session-header-expand"
-          aria-label="Expand sidebar"
+          label="Expand sidebar"
           onClick={onToggleSidebar}
-        >
-          <Collapse />
-        </button>
+          icon={<Collapse />}
+        />
       )}
 
       <span className={sessionHeaderTitleClass(title)} title={title}>{title}</span>
@@ -270,62 +269,55 @@ export function SessionHeader({ sidebarCollapsed, onToggleSidebar, onToast }: Se
 
       <span className="session-header-spacer" />
 
-      {!externalEngine && supportsTasks && <button
-        type="button"
+      {!externalEngine && supportsTasks && <IconButton
         className={`session-header-panel-toggle${tasksPanelOpen ? " session-header-panel-toggle-active" : ""}`}
-        aria-label="Toggle background tasks"
-        aria-pressed={tasksPanelOpen}
+        label="Toggle background tasks"
+        pressed={tasksPanelOpen}
         title="Background tasks"
         data-running={tasksRunning ? "true" : undefined}
         onClick={toggleTasksPanel}
-      >
-        <TaskList />
-      </button>}
+        icon={<TaskList />}
+      />}
 
 
       {previewMenuVisible && (
         <div ref={previewMenuRootRef} className="session-header-previews">
-          <button
-            type="button"
+          <IconButton
             className={`session-header-panel-toggle${previewMenuOpen ? " session-header-panel-toggle-active" : ""}`}
-            aria-label="Previews"
+            label="Previews"
             aria-haspopup="menu"
             aria-expanded={previewMenuOpen}
             title="Previews"
             onClick={() => setPreviewMenuOpen((current) => !current)}
-          >
-            <Globe />
-          </button>
+            icon={<Globe />}
+          />
           {previewMenuOpen && (
-            <div className="previews-menu" role="menu" aria-label="Previews">
+            <MenuSurface className="previews-menu" aria-label="Previews">
               <div className="previews-menu-title">Previews</div>
               {previewMenuItems.map((item) => (
-                <button
+                <MenuRow
                   key={item.previewId}
-                  type="button"
                   className={`previews-menu-row${item.visible ? " previews-menu-row-active" : ""}`}
                   role="menuitem"
                   onClick={() => pickPreview(item)}
                 >
                   <span className="previews-menu-row-label" title={item.label}>{item.label}</span>
                   <span className="previews-menu-row-container">{item.container === "panel" ? "Panel" : "Window"}</span>
-                </button>
+                </MenuRow>
               ))}
-            </div>
+            </MenuSurface>
           )}
         </div>
       )}
 
-      <button
-        type="button"
+      <IconButton
         className={`session-header-panel-toggle session-header-terminal-toggle${terminalOpen ? " session-header-panel-toggle-active session-header-terminal-toggle-active" : ""}`}
-        aria-label="Toggle terminal"
-        aria-pressed={terminalOpen}
+        label="Toggle terminal"
+        pressed={terminalOpen}
         title="Terminal"
         onClick={toggleTerminal}
-      >
-        <Terminal />
-      </button>
+        icon={<Terminal />}
+      />
     </header>
   );
 }

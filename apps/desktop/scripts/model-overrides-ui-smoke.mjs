@@ -298,7 +298,7 @@ try {
   await poll(async () => { try { const p = await api(reloadedPath); return p.currentModel === "glm-like-52" && p.currentEffort === "off"; } catch { return false; } });
   await api(`${reloadedPath}/pick`, "POST", {kind:"model", value:"glm-like-53"});
   await poll(async () => (await api(reloadedPath)).currentEffort === "low");
-  await poll(() => evaluate("document.querySelector('.notice-toast-text')?.textContent.includes('glm-like-53 reasoning effort adjusted to low')"));
+  await poll(() => evaluate("document.querySelector('.notice-stack .ak-toast__text')?.textContent.includes('glm-like-53 reasoning effort adjusted to low')"));
   const adjustment = await call("Page.captureScreenshot", {format:"png"});
   writeFileSync(join(profile, "effort-adjustment.png"), Buffer.from(adjustment.data, "base64"));
   await api(`${reloadedPath}/pick`, "POST", {kind:"open"});

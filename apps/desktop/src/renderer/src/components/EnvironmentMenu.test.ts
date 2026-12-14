@@ -155,7 +155,7 @@ it("drills into a branch screen, groups and filters in server order, and goes ba
     expect(host.textContent).toContain("Switch branch");
     expect(host.querySelector('section[aria-label="Session access"]')).toBeNull();
     await act(async () => store.setState({ git: { ...store.getState().git, pending: {}, branches: branchItems } }));
-    expect(Array.from(host.querySelectorAll('[role="option"]')).map(n => n.textContent)).toEqual(["main✓", "topic/z", "topic/a"]);
+    expect(Array.from(host.querySelectorAll('[role="option"]')).map(n => n.textContent)).toEqual(["main", "topic/z", "topic/a"]);
     const input = host.querySelector("input")!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "TOPIC/A");
@@ -177,7 +177,7 @@ it("navigates options with arrows and Enter sends the existing switch command", 
     expect(send.mock.calls).toHaveLength(count);
     await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
     const active = input.getAttribute("aria-activedescendant");
-    expect(host.querySelector('[role="option"][aria-selected="true"]')?.textContent).toBe("main✓");
+    expect(host.querySelector('[role="option"][aria-selected="true"]')?.textContent).toBe("main");
     expect(document.getElementById(active!)?.textContent).toBe("topic/z");
     await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     expect(send).toHaveBeenCalledWith("tab", expect.objectContaining({ type: "git_command", command: { op: "switch_branch", name: "topic/z" } }));
@@ -203,7 +203,7 @@ it("shows loading, list error and Retry, then empty results", async () => {
 it.each([{ branch: null, sha: "123456789", detached: true, label: "detached @1234567" }, { branch: "new", sha: null, detached: false, label: "unborn" }])("keeps $label in Current", async head => {
   await branchMenu(async (host, store) => {
     await act(async () => store.setState({ git: { ...store.getState().git, pending: {}, branches: [], status: { ...store.getState().git.status!, head: { ...store.getState().git.status!.head, ...head } } } }));
-    expect(host.querySelector('[role="option"][aria-selected="true"]')?.textContent).toBe(head.label + "✓");
+    expect(host.querySelector('[role="option"][aria-selected="true"]')?.textContent).toBe(head.label);
   });
 });
 
@@ -288,7 +288,7 @@ it("keeps refusals readable inside the panel, retains Current, and retries the r
     const fail = async (reason: string) => act(async () => store.getState().applyHostMessage({ type: "git_result", requestId: switchRequest(send).requestId, outcome: { ok: false, reason } }));
     await fail("Local changes would be overwritten by checkout.");
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("Local changes would be overwritten");
-    expect(host.querySelector('[aria-selected="true"]')?.textContent).toBe("main✓");
+    expect(host.querySelector('[aria-selected="true"]')?.textContent).toBe("main");
     const first = switchRequest(send).requestId;
     await clickText(host, "Retry");
     expect(switchRequest(send).requestId).not.toBe(first);
@@ -482,11 +482,11 @@ it("shows known nonzero git counts and copies the unchanged path with one reset 
         ...store.getState().git.status!, dirtyCount: 3, head: { ...store.getState().git.status!.head, ahead: 2, behind: 1 }
       } } }));
       const trigger = host.querySelector(".environment-trigger")!;
-      expect(trigger.textContent).toContain("●3"); expect(trigger.textContent).toContain("↑2 ↓1");
+      expect(trigger.querySelector('[aria-label="3 changes"] svg')).toBeTruthy(); expect(trigger.textContent).toContain("↑2 ↓1");
       await act(async () => store.setState({ git: { ...store.getState().git, status: {
         ...store.getState().git.status!, dirtyCount: 0, head: { ...store.getState().git.status!.head, ahead: 0, behind: null }
       } } }));
-      expect(trigger.textContent).not.toContain("●"); expect(trigger.textContent).not.toContain("↑");
+      expect(trigger.querySelector(".environment-git-count svg")).toBeNull(); expect(trigger.textContent).not.toContain("↑");
       const copy = host.querySelector<HTMLButtonElement>('[aria-label="Copy path"]')!;
       await act(async () => copy.click());
       expect(writeText).toHaveBeenCalledWith("/fixture/repo");
@@ -499,7 +499,7 @@ it("shows known nonzero git counts and copies the unchanged path with one reset 
       await act(async () => vi.advanceTimersByTime(900));
       expect(host.querySelector('[role="status"]')).toBeNull();
       await act(async () => store.setState({ git: { ...store.getState().git, statusKnown: false } }));
-      expect(trigger.textContent).not.toContain("●3"); expect(trigger.textContent).not.toContain("↑2");
+      expect(trigger.querySelector('[aria-label="3 changes"]')).toBeNull(); expect(trigger.textContent).not.toContain("↑2");
       await act(async () => copy.click()); // unmount must cancel this timer
     });
     expect(vi.getTimerCount()).toBe(0);

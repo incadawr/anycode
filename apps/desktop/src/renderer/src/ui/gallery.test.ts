@@ -17,6 +17,14 @@ it("gallery exposes all overlay launchers and interactive examples",()=>{
   click(byRole(container,"button","Toggle popover"));expect(byRole(container,"menu","Access mode")).toBeTruthy();
 });
 
+it("gallery shows the inline EmptyState without a heading", () => {
+  const {container}=mount(h(Gallery));
+  const inline=container.querySelector(".ak-empty--inline")!;
+  expect(inline).not.toBeNull();
+  expect(inline.querySelector("h1,h2,h3,h4,h5,h6")).toBeNull();
+  expect(inline.textContent).toContain("No MCP servers configured yet.");
+});
+
 it("gallery shows every state of the W1 families", () => {
   const { container } = mount(h(Gallery));
   for (const variant of ["primary", "secondary", "ghost", "danger"]) {

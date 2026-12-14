@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Shrink-only check for the UI guard baselines.
 //
-// typography-tokens.test.ts and overlay-boundary.test.ts keep named legacy
+// The renderer control, typography and overlay tests keep named legacy
 // baselines in JSON files next to them. Their tests stop a PR from adding a
 // violation WITHOUT a baseline entry, but a PR could add the entry too. This
 // script closes that gap: every baseline entry at HEAD (as a multiset) must
@@ -20,6 +20,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const RENDERER = "apps/desktop/src/renderer/src/";
 export const BASELINES = [
   { file: RENDERER + "typography-baseline.json", list: json => json },
+  { file: RENDERER + "raw-controls-baseline.json", list: json => json },
   { file: RENDERER + "overlay-baseline.json", list: json => json.legacy },
 ];
 

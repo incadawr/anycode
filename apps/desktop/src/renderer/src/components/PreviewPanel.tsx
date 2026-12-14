@@ -18,6 +18,7 @@ import { usePreviewStore } from "../preview/preview-store.js";
 import { useOverlayOpenSnapshot } from "../preview/overlay-flag.js";
 import { PREVIEW_TRANSFERRED_TEXT, type ToastKind } from "../toasts.js";
 import { X } from "./icons.js";
+import { Button, IconButton } from "../ui/index.js";
 // M1: the native DOM markdown preview view — rendered inside this
 // panel's body slot when the preview's viewKind is "dom-md" (CUT.md
 // CONTRACTS); bounds publisher below stays untouched, main just never
@@ -135,25 +136,22 @@ export function PreviewPanel({ tabId: _dockTabId, previewId, onToast, publishBou
         <div className="preview-panel-header">
           <span className="preview-panel-title">{title}</span>
           {visible && (
-            <button
-              type="button"
+            <Button
+              size="sm"
               className="preview-panel-open-window"
               aria-label="Open in window"
               title="Open this preview in a separate window"
               onClick={() => openInWindow(visible.previewId)}
             >
               Open in window
-            </button>
+            </Button>
           )}
           {visible && (
-            <button
-              type="button"
-              className="preview-panel-close"
-              aria-label="Close preview"
+            <IconButton
+              label="Close preview"
+              icon={<X />}
               onClick={() => closePreview(visible.previewId)}
-            >
-              <X />
-            </button>
+            />
           )}
         </div>
       )}

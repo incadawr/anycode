@@ -80,7 +80,7 @@ it("opens one portal dialog with scoped configured counts and returns focus on E
   expect(trigger().getAttribute("aria-controls")).toBe(panel.id);
   expect(isOverlayOpen()).toBe(true);
   const rows = [...panel.querySelectorAll<HTMLButtonElement>(".session-extensions-category")];
-  expect(rows.map((row) => row.textContent)).toEqual(["MCP2›", "Plugins1›", "Skills3›", "LSP2›", "HooksNone›"]);
+  expect(rows.map((row) => row.textContent)).toEqual(["MCP2", "Plugins1", "Skills3", "LSP2", "HooksNone"]);
   expect(document.activeElement).toBe(rows[0]);
   expect(panel.querySelector("button button, button input")).toBeNull();
   for (const call of [window.anycode.mcpConfig.get, window.anycode.plugins.list, window.anycode.skills.list, window.anycode.lspConfig.status]) {

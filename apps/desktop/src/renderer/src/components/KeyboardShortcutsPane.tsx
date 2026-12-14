@@ -26,7 +26,7 @@
  * state); the listener is attached/removed by the recording-keyed effect, so
  * there is never a leaked handler.
  */
-import { Button } from "../ui/index.js";
+import { IconButton, Button, EmptyState, SearchInput } from "../ui/index.js";
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "zustand";
 import type { DesktopPlatform } from "../../../shared/window.js";
@@ -45,7 +45,7 @@ import {
   type Chord,
   type KeyStroke,
 } from "../keymap.js";
-import { Pencil, Search, Trash, X } from "./icons.js";
+import { Pencil, Trash, X } from "./icons.js";
 
 // ── binding-string helpers (canonical "mod[+shift]+<key>" grammar, keymap.ts §grammar) ──
 
@@ -381,19 +381,16 @@ export function KeyboardShortcutsPane({ store = useSettingsStore }: KeyboardShor
 
   return (
     <section className="settings-section shortcuts-pane">
-      <label className="settings-search shortcuts-pane-search">
-        <Search className="settings-search-icon" />
-        <input
-          type="text"
-          className="settings-search-input"
+      <div className="settings-search shortcuts-pane-search">
+        <SearchInput
+          label="Search shortcuts"
           placeholder="Search shortcuts…"
-          aria-label="Search shortcuts"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onValueChange={setQuery}
         />
-      </label>
+      </div>
 
-      {rows.length === 0 && <div className="settings-mcp-empty">No matching shortcuts.</div>}
+      {rows.length === 0 && <EmptyState inline title="No matching shortcuts." />}
 
       <div className="shortcuts-list">
         {rows.map((row) => (
@@ -454,15 +451,12 @@ export function KeyboardShortcutsPane({ store = useSettingsStore }: KeyboardShor
                       Reset
                     </Button>
                   )}
-                  <button
+                  <IconButton
                     type="button"
                     className="mcp-icon-button mcp-icon-button-danger shortcuts-row-trash"
-                    aria-label={`Clear all shortcuts for ${row.name}`}
+                    label={`Clear all shortcuts for ${row.name}`}
                     disabled={readOnly}
-                    onClick={() => void handleClearAll(row.action)}
-                  >
-                    <Trash />
-                  </button>
+                    onClick={() => void handleClearAll(row.action)} icon={<Trash />} />
                 </>
               ) : (
                 <>

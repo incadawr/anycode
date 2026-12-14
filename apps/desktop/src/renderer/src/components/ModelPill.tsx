@@ -1,3 +1,4 @@
+import { ToolbarButton, MenuSurface } from "../ui/index.js";
 import { modelSettingsTarget } from "../model-settings-target.js";
 /**
  * ModelPill (design slice-P7.15-cut.md §2.2, F14) — the single footer pill
@@ -1155,9 +1156,9 @@ export function ModelPill() {
 
   return (
     <div className="model-pill" ref={rootRef}>
-      <button
+      <ToolbarButton variant="selector"
         ref={chipRef}
-        type="button"
+
         className="model-pill-chip"
         aria-haspopup="menu"
         aria-expanded={open}
@@ -1173,12 +1174,11 @@ export function ModelPill() {
             tag: nothing is deferred yet. */}
         {(pendingReasoningEffort !== null || (turnInProgress && deferredPick)) && <span className="model-pill-midturn">next turn</span>}
         <Chevron className="model-pill-chevron" />
-      </button>
+      </ToolbarButton>
 
       {open && (
-        <div
+        <MenuSurface
           className="model-pill-popover"
-          role="menu"
           aria-label="Model and effort"
           onKeyDown={onMenuKeyDown}
           style={
@@ -1226,7 +1226,7 @@ export function ModelPill() {
             }}
             isCurrentConnection={(connectionId) => !isForeignPick(connectionId, writeTargetConnectionId)}
           />
-        </div>
+        </MenuSurface>
       )}
 
       {/* GitHub #33: the switch a foreign pick would perform is destructive

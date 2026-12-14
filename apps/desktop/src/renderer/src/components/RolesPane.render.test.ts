@@ -88,7 +88,7 @@ it.each(["claude", "codex"] as const)("renders %s engine options without a secon
   const html = renderToStaticMarkup(createElement(RolePickerDialog, {
     ...base, initialRoles: { executor: { primary: { engine, model: "default" } } },
   }));
-  const row = html.split('data-testid="role-picker-role-executor"')[1]!.split('class="role-picker-entry-effort"')[0]!;
+  const row = html.split('data-testid="role-picker-role-executor"')[1]!.split('role-picker-entry-effort')[0]!;
   expect(row).toContain('<option value="default" selected="">Default</option>');
   expect(row).not.toContain('>Default (recommended)</option>');
   expect(row).not.toContain('custom model');
@@ -97,7 +97,7 @@ it.each(["claude", "codex"] as const)("renders %s engine options without a secon
     expect(row).toContain('>Opus 5.5</option>');
     expect(row).toContain('>Sonnet 5.5</option>');
   } else {
-    const modelSelect = row.split('aria-label="Primary model"')[1]!;
+    const modelSelect = row.split('aria-label="Primary model"')[1]!.split('</select>')[0]!;
     expect(modelSelect.match(/<option/g)).toHaveLength(2);
   }
 });

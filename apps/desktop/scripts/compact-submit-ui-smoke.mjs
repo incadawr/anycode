@@ -169,7 +169,7 @@ const COMPOSER_STATE_JS = `(() => {
       status: el.getAttribute('data-compaction-status'),
       text: el.textContent ?? '',
     })),
-    notices: [...document.querySelectorAll('.notice-toast-text')].map((el) => el.textContent ?? ''),
+    notices: [...document.querySelectorAll('.notice-stack .ak-toast__text')].map((el) => el.textContent ?? ''),
     contextReading: document.querySelector('.composer-ctx-meter')?.textContent ?? null,
     imagePills: [...document.querySelectorAll('.composer-image-pill-name')].map((el) => el.textContent ?? ''),
     permissionOpen: modal !== null && modal.open === true,

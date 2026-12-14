@@ -229,6 +229,7 @@
   --success-border: color-mix(in srgb, var(--success) 40%, transparent);
   --warning-border: color-mix(in srgb, var(--warning) 40%, transparent);
   --danger-border: color-mix(in srgb, var(--danger) 40%, transparent);
+  --bg-scrim-media: rgba(0,0,0,.72);
   --bg-scrim-light: rgba(0,0,0,.35);
 }
 :root[data-theme="dark"] {

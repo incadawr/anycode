@@ -1,6 +1,20 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, type ComponentPropsWithRef, type ReactNode, type RefObject } from "react";
 
 export const MenuCloseContext = createContext<(() => void) | null>(null);
+
+/** Surface for menus that own their anchor, focus order and dismissal. */
+export type MenuSurfaceProps = Omit<ComponentPropsWithRef<"div">, "role">;
+export function MenuSurface({ className, ...props }: MenuSurfaceProps) {
+  return <div {...props} role="menu" className={["ak-menu-surface", className].filter(Boolean).join(" ")} />;
+}
+
+/** Use MenuItem for labelled commands. Rich rows supply their own content and focus index. */
+export type MenuRowProps = Omit<ComponentPropsWithRef<"button">, "type" | "role"> & {
+  role?: "menuitem" | "menuitemcheckbox" | "menuitemradio";
+};
+export function MenuRow({ role = "menuitem", className, ...props }: MenuRowProps) {
+  return <button {...props} type="button" role={role} className={["ak-popover__row", className].filter(Boolean).join(" ")} />;
+}
 
 export interface PopoverPosition { x: number; y: number }
 export interface PopoverProps {
@@ -53,7 +67,7 @@ export function Popover({ open, onClose, position, heading, children, className,
     return () => { document.removeEventListener("mousedown", pointer); document.removeEventListener("keydown", key); };
   }, [open, onClose]);
   if (!open) return null;
-  return <div ref={ref} className={["ak-popover", className].filter(Boolean).join(" ")} role="menu" aria-label={heading}
+  return <MenuSurface ref={ref} className={["ak-popover", className].filter(Boolean).join(" ")} aria-label={heading}
     onFocus={event => { for (const row of rowsIn(event.currentTarget)) row.tabIndex = row === (event.target as Element) ? 0 : -1; }}
     onKeyDown={event => {
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); return; }
@@ -71,7 +85,7 @@ export function Popover({ open, onClose, position, heading, children, className,
       event.preventDefault(); focusRow(event.currentTarget, rows[next]);
     }}>
     {heading && <div className="ak-popover__head">{heading}</div>}{children}
-  </div>;
+  </MenuSurface>;
 }
 export interface MenuItemProps {
   label: string;
@@ -90,10 +104,10 @@ export interface MenuItemProps {
  */
 export function MenuItem({ label, description, selected = false, checkable = false, disabled = false, active = false, onSelect, children }: MenuItemProps): React.ReactElement {
   const closeMenu = useContext(MenuCloseContext);
-  return <button type="button" role={checkable ? "menuitemcheckbox" : "menuitem"} aria-checked={checkable ? selected : undefined}
+  return <MenuRow role={checkable ? "menuitemcheckbox" : "menuitem"} aria-checked={checkable ? selected : undefined}
     aria-disabled={disabled || undefined} aria-current={active ? "true" : undefined} disabled={disabled} tabIndex={-1}
-    className={["ak-popover__row", selected ? "is-on" : "", active ? "is-active" : ""].filter(Boolean).join(" ")} onClick={() => { onSelect?.(); closeMenu?.(); }}>
+    className={[selected ? "is-on" : "", active ? "is-active" : ""].filter(Boolean).join(" ")} onClick={() => { onSelect?.(); closeMenu?.(); }}>
     {children}<span>{label}</span>{description && <span className="ak-popover__desc">{description}</span>}
-  </button>;
+  </MenuRow>;
 }
 export function MenuSeparator(): React.ReactElement { return <div className="ak-popover__sep" role="separator" />; }

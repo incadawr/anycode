@@ -33,7 +33,7 @@ describe("connection drawer field rhythm", () => {
         </label>
         <label class="settings-field connection-drawer-model-curation">
           <legend class="settings-field-label">Models to show in the selector</legend>
-          <label class="settings-field-checkbox connection-drawer-model-curation-row"><input type="checkbox" checked>model-a</label>
+          <label class="connection-drawer-model-curation-row"><input type="checkbox" checked>model-a</label>
         </label>
       </details>
       <div class="custom-provider-row"><span class="custom-provider-name">Local endpoint</span><span class="custom-provider-detail">http://localhost:1234/v1</span></div>

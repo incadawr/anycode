@@ -1,4 +1,4 @@
-import { Button, IconButton, Switch, Input, Textarea } from "../ui/index.js";
+import { InputControl, ChoiceControl, Button, EmptyState, IconButton, Switch, Input, SearchInput, Textarea } from "../ui/index.js";
 /**
  * MCP Servers settings pane (P7.19/F22 W3/W3-FIX, design/slice-P7.19-cut.md
  * §1/§4 W3): replaces the old status-only thin list (slice 3.2/R16) with a
@@ -71,7 +71,7 @@ import type {
 } from "../../../shared/mcp-config.js";
 import { describeMcpServer, type McpRowKind } from "./SettingsScreen.js";
 import { countConfiguredMcp } from "./extensions-model.js";
-import { Pencil, Search, Trash, X } from "./icons.js";
+import { Pencil, Trash, X } from "./icons.js";
 import { RUN_ACTION_EVENT, SETTINGS_SELECT_PANE_EVENT } from "../slash-menu.js";
 import type { McpSecretMutationResult, McpSecretsListResult } from "../../../shared/mcp-secrets.js";
 import {
@@ -619,7 +619,7 @@ export function McpSecretsPanel({
         </ul>
       )}
       <form className="mcp-secret-form" autoComplete="off" onSubmit={submit}>
-        <input
+        <InputControl
           className="settings-field-input"
           type="text"
           aria-label="Secret name"
@@ -628,7 +628,7 @@ export function McpSecretsPanel({
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
-        <input
+        <InputControl
           className="settings-field-input"
           type="password"
           aria-label="Secret value"
@@ -832,24 +832,21 @@ export function McpServersPane({ servers, tabId, bridge = window.anycode.mcpConf
   return (
     <section className="settings-section mcp-pane">
       <div className="mcp-pane-toolbar">
-        <label className="settings-search mcp-pane-search">
-          <Search className="settings-search-icon" />
-          <input
-            type="text"
-            className="settings-search-input"
+        <div className="settings-search mcp-pane-search">
+          <SearchInput
+            label="Search MCP servers"
             placeholder="Search MCP servers…"
-            aria-label="Search MCP servers"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onValueChange={setSearchQuery}
           />
-        </label>
+        </div>
         <div className="mcp-pane-actions">
-          <button type="button" className="settings-button" aria-label="Add MCP server" onClick={openAddForm}>
+          <Button type="button" aria-label="Add MCP server" onClick={openAddForm}>
             Add server
-          </button>
-          <button type="button" className="settings-button" aria-label="Import MCP servers" onClick={() => void openImportDialog()}>
+          </Button>
+          <Button type="button" aria-label="Import MCP servers" onClick={() => void openImportDialog()}>
             Import
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -869,7 +866,7 @@ export function McpServersPane({ servers, tabId, bridge = window.anycode.mcpConf
       <McpDiagnosticRows servers={unmatchedMcpStatuses(snapshot?.entries ?? [], snapshot?.pluginServers ?? [], servers).filter((server) => server.name.toLowerCase().includes(searchQuery.trim().toLowerCase()))} />
 
       {!snapshot ? (
-        <div className="settings-mcp-empty">Loading MCP servers…</div>
+        <div className="settings-mcp-empty" role="status">Loading MCP servers…</div>
       ) : (
         <>
           <div className="mcp-section">
@@ -878,7 +875,7 @@ export function McpServersPane({ servers, tabId, bridge = window.anycode.mcpConf
             </div>
             {configured.length === 0 ? (
               <div className="mcp-empty-state">
-                <div className="settings-mcp-empty">{emptyKind === "no_match" ? "No servers match your search." : "No MCP servers configured yet."}</div>
+                <EmptyState inline title={emptyKind === "no_match" ? "No servers match your search." : "No MCP servers configured yet."} />
                 {emptyKind === "none" && (
                   <div className="mcp-empty-actions">
                     <Button variant="primary" type="button" onClick={openAddForm}>
@@ -942,7 +939,7 @@ export function McpServersPane({ servers, tabId, bridge = window.anycode.mcpConf
                 From plugins <span className="mcp-section-count">{(snapshot.pluginServers ?? []).length} item{(snapshot.pluginServers ?? []).length === 1 ? "" : "s"}</span>
                 <span className="mcp-section-note">
                   Read-only ·{" "}
-                  <button
+                  <Button variant="ghost" size="sm"
                     type="button"
                     className="plugins-manage-link"
                     onClick={() => {
@@ -951,7 +948,7 @@ export function McpServersPane({ servers, tabId, bridge = window.anycode.mcpConf
                     }}
                   >
                     Manage in Plugins
-                  </button>
+                  </Button>
                 </span>
               </div>
               <ul className="mcp-row-list">
@@ -1061,17 +1058,12 @@ export function McpRowItem({
               aria-label={`${entry.enabled ? "Disable" : "Enable"} ${entry.name}`}
               onCheckedChange={onToggle}
              />
-            <button type="button" className="mcp-icon-button" aria-label={`Edit ${entry.name}`} onClick={onEdit}>
-              <Pencil />
-            </button>
-            <button
+            <IconButton type="button" className="mcp-icon-button" label={`Edit ${entry.name}`} onClick={onEdit} icon={<Pencil />} />
+            <IconButton
               type="button"
               className="mcp-icon-button mcp-icon-button-danger"
-              aria-label={`Delete ${entry.name}`}
-              onClick={onRequestDelete}
-            >
-              <Trash />
-            </button>
+              label={`Delete ${entry.name}`}
+              onClick={onRequestDelete} icon={<Trash />} />
           </>
         )}
       </div>
@@ -1173,11 +1165,11 @@ export function McpFormDialog({ mode, fields, error, scopeMode, onChange, onCanc
           <span className="settings-field-label">Transport</span>
           <div className="mcp-radio-row">
             <label>
-              <input type="radio" name="mcp-transport" checked={fields.transport === "stdio"} onChange={() => set("transport", "stdio")} />
+              <ChoiceControl type="radio" name="mcp-transport" checked={fields.transport === "stdio"} onChange={() => set("transport", "stdio")} />
               stdio
             </label>
             <label>
-              <input type="radio" name="mcp-transport" checked={fields.transport === "http"} onChange={() => set("transport", "http")} />
+              <ChoiceControl type="radio" name="mcp-transport" checked={fields.transport === "http"} onChange={() => set("transport", "http")} />
               http
             </label>
           </div>
@@ -1216,7 +1208,7 @@ export function McpFormDialog({ mode, fields, error, scopeMode, onChange, onCanc
               row.locked ? (
                 <div key={`locked-${row.key}-${index}`} className="mcp-env-row">
                   <span className="mcp-env-key settings-mcp-name">{row.key}=••••</span>
-                  <input
+                  <InputControl
                     className="settings-field-input"
                     type="password"
                     autoComplete="off"
@@ -1227,14 +1219,14 @@ export function McpFormDialog({ mode, fields, error, scopeMode, onChange, onCanc
                 </div>
               ) : (
                 <div key={`new-${index}`} className="mcp-env-row">
-                  <input
+                  <InputControl
                     className="settings-field-input mcp-env-key-input"
                     type="text"
                     placeholder="KEY"
                     value={row.key}
                     onChange={(e) => setNewEnvKey(index, e.target.value)}
                   />
-                  <input
+                  <InputControl
                     className="settings-field-input"
                     type="password"
                     autoComplete="off"
@@ -1260,12 +1252,9 @@ export function McpFormDialog({ mode, fields, error, scopeMode, onChange, onCanc
           <Switch
             type="button"
             checked={fields.enabled}
-            aria-labelledby="mcp-form-enabled-caption"
+            label="Enabled"
             onCheckedChange={() => set("enabled", !fields.enabled)}
            />
-          <span id="mcp-form-enabled-caption" className="settings-switch-caption">
-            Enabled
-          </span>
         </div>
 
         {error && (
@@ -1338,9 +1327,9 @@ export function McpImportDialog({
       </div>
       <div className="mcp-dialog-body" data-mcp-scan-loaded={scan !== null}>
         {!scan ? (
-          <div className="settings-mcp-empty">Scanning for MCP servers…</div>
+          <div className="settings-mcp-empty" role="status">Scanning for MCP servers…</div>
         ) : groups.length === 0 ? (
-          <div className="settings-mcp-empty">No MCP servers found in Claude, Codex, zcode, or .mcp.json.</div>
+          <EmptyState inline title="No MCP servers found in Claude, Codex, zcode, or .mcp.json." />
         ) : (
           <>
             {scan.problems.map((problem) => (
@@ -1363,7 +1352,7 @@ export function McpImportDialog({
                     data-mcp-import-harness={candidate.harness}
                     data-mcp-import-already={candidate.alreadyConfigured}
                   >
-                    <input type="checkbox" checked={selection[candidate.id] ?? false} onChange={() => onToggleRow(candidate.id)} />
+                    <ChoiceControl type="checkbox" checked={selection[candidate.id] ?? false} onChange={() => onToggleRow(candidate.id)} />
                     <span className="mcp-import-name settings-mcp-name">{candidate.name}</span>
                     {candidate.alreadyConfigured && <span className="mcp-badge">already configured</span>}
                     {candidate.alreadyActiveViaCompat && <span className="mcp-badge">already active via compat</span>}
@@ -1394,7 +1383,7 @@ export function McpImportDialog({
             </div>
 
             <label className="mcp-consent-row">
-              <input type="checkbox" checked={consent} onChange={(e) => onConsentChange(e.target.checked)} />
+              <ChoiceControl type="checkbox" checked={consent} onChange={(e) => onConsentChange(e.target.checked)} />
               Copy secret values from the source config
             </label>
 
@@ -1452,7 +1441,7 @@ export function McpPluginRowItem({ server, status }: { server: McpPluginServerVi
           {!server.consentGranted && (
             <div className="mcp-row-hint plugins-mcp-approve">
               Needs approval —{" "}
-              <button
+              <Button variant="ghost" size="sm"
                 type="button"
                 className="plugins-manage-link"
                 onClick={() => {
@@ -1461,7 +1450,7 @@ export function McpPluginRowItem({ server, status }: { server: McpPluginServerVi
                 }}
               >
                 approve in Plugins
-              </button>
+              </Button>
             </div>
           )}
         </div>

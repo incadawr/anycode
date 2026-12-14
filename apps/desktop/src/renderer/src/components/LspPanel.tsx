@@ -5,6 +5,7 @@ import { TabContext, useTabSend, useTabStore } from "../tab-context.js";
 import { useTabsStore } from "../tabs-store.js";
 import { useOverlayFlag } from "../preview/overlay-flag.js";
 import { ServerStack, X } from "./icons.js";
+import { Button, IconButton } from "../ui/index.js";
 
 const STATE_LABELS: Record<LspServerState, string> = {
   not_started: "Not started",
@@ -165,14 +166,13 @@ function LspServerRow({ server, lookup, onCopyInstallHint, copiedInstallName }: 
       {row.state === "not_installed" && row.installHint !== null && (
         <div className="lsp-install-hint">
           <span className="lsp-install-command">{row.installHint}</span>
-          <button
-            type="button"
-            className="git-btn"
+          <Button
+            size="sm"
             aria-label={`Copy install command for ${server.name}`}
             onClick={() => onCopyInstallHint(server.name, row.installHint ?? "")}
           >
             {installHintCopied ? "Copied" : "Copy"}
-          </button>
+          </Button>
         </div>
       )}
       {hasStderr && (
@@ -258,12 +258,10 @@ export function LspPanel() {
       <div className="lsp-panel-header">
         <ServerStack />
         <h2 className="lsp-panel-title">LSP status</h2>
-        <button type="button" className="git-btn lsp-panel-refresh" onClick={refresh}>
+        <Button size="sm" className="lsp-panel-refresh" onClick={refresh}>
           Refresh
-        </button>
-        <button type="button" className="lsp-panel-close" autoFocus aria-label="Close LSP status" onClick={close}>
-          <X />
-        </button>
+        </Button>
+        <IconButton label="Close LSP status" className="lsp-panel-close" autoFocus icon={<X />} onClick={close} />
       </div>
 
       {summary.length > 0 && <div className="lsp-panel-summary">{summary}</div>}

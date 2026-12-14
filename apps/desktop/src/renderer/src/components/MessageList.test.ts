@@ -231,7 +231,7 @@ describe("Continue button DOM class (cross-review — must not share the Try-aga
     );
     expect(html).toContain(">Continue</button>");
     const continueTag = html.slice(0, html.indexOf(">Continue</button>"));
-    expect(continueTag.slice(continueTag.lastIndexOf("<button"))).toContain('class="continue-button"');
+    expect(continueTag.slice(continueTag.lastIndexOf("<button"))).toContain("continue-button");
     expect(html.match(/retry-try-again-button/g)).toBeNull();
   });
 });

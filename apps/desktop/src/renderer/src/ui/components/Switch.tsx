@@ -7,7 +7,9 @@ export interface SwitchProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
   onCheckedChange: (checked: boolean) => void;
   /** Text label next to the toggle. */
   label?: string;
-  /** Description under the label (id for aria-describedby). */
+  /** Supporting text below the labelled switch. */
+  description?: ReactNode;
+  /** Optional external description id. */
   describedBy?: string;
   disabled?: boolean;
   children?: ReactNode;
@@ -18,13 +20,14 @@ export interface SwitchProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
  * Keyboard-controlled (Space/Enter) via a native <button>.
  * Name: `label` → aria-labelledby on a separate label node (same pattern
  * as Checkbox/Radio); without a label — aria-label.
- * Geometry matches the app's .settings-switch: 32×18, thumb 12px.
+ * Geometry matches the legacy settings toggle: 32×18, thumb 12px.
  */
 export function Switch({
   checked,
   onCheckedChange,
   label,
   describedBy,
+  description,
   disabled = false,
   className,
   children,
@@ -32,34 +35,43 @@ export function Switch({
   ...rest
 }: SwitchProps): React.ReactElement {
   const labelId = useId();
+  const descriptionId = useId();
+  const controlId = useId();
   const classes = ["ak-switch", className ?? ""].filter(Boolean).join(" ");
 
   const control = (
     <button
       type={type}
+      id={rest.id ?? (label ? controlId : undefined)}
       role="switch"
       aria-labelledby={label ? labelId : undefined}
       aria-label={label ? undefined : rest["aria-label"]}
       className={classes}
       aria-checked={checked}
-      aria-describedby={describedBy}
+      aria-describedby={[describedBy, description ? descriptionId : undefined].filter(Boolean).join(" ") || undefined}
       disabled={disabled}
       onClick={() => onCheckedChange(!checked)}
       {...rest}
     />
   );
 
-  if (!label && !children) return control;
+  if (!label && !children && !description) return control;
 
-  return (
+  const row = (
     <span className="ak-switch__row">
       {control}
       {label ? (
-        <span className="ak-switch__label" id={labelId}>
+        <label className="ak-switch__label" htmlFor={rest.id ?? controlId} id={labelId}>
           {label}
-        </span>
+        </label>
       ) : null}
       {children}
     </span>
   );
+  return description ? (
+    <span className="ak-switch__field">
+      {row}
+      <span className="ak-switch__description" id={descriptionId}>{description}</span>
+    </span>
+  ) : row;
 }

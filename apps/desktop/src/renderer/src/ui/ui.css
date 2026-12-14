@@ -193,6 +193,13 @@
   flex: none;
 }
 
+/* Compact chip: the mode's color without its icon. The label and any trailing
+   affordance (e.g. a chevron) come through `children`. */
+.ak-chip--compact {
+  gap: var(--sp-1);
+  padding: 0 var(--sp-2);
+}
+
 /* Selected chip: accent highlight + `aria-pressed="true"`. */
 .ak-chip--selected {
   background: var(--accent-soft);
@@ -204,7 +211,8 @@
 }
 
 /* Access modes: plan — neutral, build/edit — accent, auto — warning,
-   yolo — danger. Each mode has its OWN icon (not only color). */
+   yolo — danger. Each mode has its OWN icon (not only color). This is the
+   single palette for every mode chip (composer ModeMenu included). */
 .ak-chip--plan {
   background: transparent;
   border-color: var(--border);
@@ -214,14 +222,14 @@
 .ak-chip--edit {
   background: var(--accent-soft);
   border-color: transparent;
-  color: var(--accent-soft-text);
+  color: var(--accent);
 }
 .ak-chip--edit {
   border-color: var(--accent-border);
 }
 .ak-chip--auto {
   background: var(--warning-soft);
-  border-color: transparent;
+  border-color: var(--warning-border);
   color: var(--warning);
 }
 .ak-chip--yolo {
@@ -653,7 +661,7 @@
 }
 .ak-control:disabled {
   color: var(--text-3);
-  background: var(--bg-inset);
+  background-color: var(--bg-inset);
   border-style: dashed;
   cursor: not-allowed;
 }
@@ -707,6 +715,15 @@
   background: var(--bg-inset);
   cursor: pointer;
 }
+.ak-switch__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.ak-switch__description {
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
 .ak-switch__row {
   display: inline-flex;
   align-items: center;
@@ -718,6 +735,7 @@
   color: var(--text-1);
   cursor: pointer;
 }
+.ak-switch:disabled + .ak-switch__label { cursor: default; }
 .ak-switch::after {
   content: "";
   position: absolute;
@@ -751,7 +769,7 @@
   display: inline-flex;
   gap: 2px;
   padding: 2px;
-  height: var(--ctl-h-md);
+  min-height: var(--ctl-h-md);
   border: 1px solid var(--border-control);
   border-radius: var(--ctl-r);
   background: var(--bg-control);
@@ -759,7 +777,7 @@
   flex-wrap: wrap;
 }
 .ak-seg__item {
-  height: 100%;
+  min-height: calc(var(--ctl-h-md) - 6px);
   padding: 0 10px;
   border: 0;
   border-radius: var(--r-chip);
@@ -861,6 +879,8 @@
   padding: var(--sp-4);
 }
 .ak-modal {
+  padding: 0;
+  color: var(--text-1);
   display: flex;
   flex-direction: column;
   width: min(var(--dialog-w), 92vw);
@@ -898,6 +918,8 @@
   color: var(--text-2);
 }
 .ak-modal__body {
+  font-size: var(--fs-md);
+  line-height: var(--lh-body);
   padding: var(--sp-4);
   overflow: auto;
   display: flex;
@@ -906,6 +928,7 @@
 }
 .ak-modal__foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
   padding: var(--sp-3) var(--sp-4);
@@ -1087,6 +1110,34 @@
   color: var(--text-3);
   max-width: 44ch;
 }
+.ak-empty--inline {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-1);
+  margin: 0;
+  padding: 0;
+  text-align: start;
+  color: var(--text-2);
+  font-family: var(--font-ui);
+  font-size: var(--fs-sm);
+  font-style: italic;
+}
+.ak-empty--inline .ak-empty__title,
+.ak-empty--inline .ak-empty__desc {
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  color: inherit;
+  max-width: none;
+}
+.ak-empty--inline .ak-empty__icon {
+  display: inline-flex;
+  margin-bottom: 0;
+}
+.ak-empty--inline .ak-empty__action {
+  margin-top: 0;
+}
 
 /* ── Banner ──────────────────────────────────────────────────────────────── */
 .ak-banner {
@@ -1143,8 +1194,6 @@
 
 /* ── ContextRing ─────────────────────────────────────────────────────────── */
 .ak-ctxring {
-  width: 20px;
-  height: 20px;
   flex: none;
   transform: rotate(-90deg);
 }
@@ -1164,6 +1213,10 @@
 }
 .ak-ctxring--bad .ak-ctxring__fill {
   stroke: var(--danger);
+}
+/* Inline meters inherit the container's warning/danger colour. */
+.ak-ctxring--inherit .ak-ctxring__fill {
+  stroke: currentColor;
 }
 
 /* ── AnchoredPanel ───────────────────────────────────────────────────────── */
@@ -1218,6 +1271,8 @@
   z-index: 50;
   min-width: 220px;
   max-width: var(--popover-max-w);
+}
+.ak-menu-surface {
   padding: var(--sp-1);
   background: var(--bg-overlay);
   border: 1px solid var(--border-strong);
@@ -1238,8 +1293,9 @@
   align-items: center;
   gap: var(--sp-2);
   width: 100%;
-  height: 30px;
-  padding: 0 var(--sp-2);
+  min-height: 30px;
+  flex-shrink: 0;
+  padding: var(--sp-1) var(--sp-2);
   border: 0;
   border-radius: var(--r-ctl);
   background: transparent;
@@ -1250,7 +1306,7 @@
   text-align: left;
   cursor: pointer;
 }
-.ak-popover__row:hover,
+.ak-popover__row:hover:not(:disabled),
 .ak-popover__row:focus-visible {
   background: var(--bg-hover);
   color: var(--text-1);
@@ -1306,6 +1362,10 @@
 .ak-search .ak-control {
   padding-left: 30px;
   padding-right: 30px;
+}
+/* SearchInput supplies its own keyboard-accessible clear button. */
+.ak-search input::-webkit-search-cancel-button {
+  appearance: none;
 }
 .ak-search__clear {
   position: absolute;
@@ -1452,4 +1512,95 @@
 
 .ak-modal::backdrop {
   background: var(--bg-scrim);
+}
+
+/* A compact toolbar keeps icon targets fixed and lets selectors shrink first. */
+.ak-toolbar-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: var(--sp-1);
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-full);
+  background: var(--bg-control);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+.ak-toolbar-button--selector {
+  flex: 0 1 auto;
+  width: auto;
+  height: var(--ctl-h-sm);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0 var(--sp-2);
+}
+.ak-toolbar-button--send {
+  background: var(--bg-inset);
+  border-color: var(--border);
+}
+.ak-toolbar-button:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--text-1);
+}
+.ak-toolbar-button:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+.ak-toolbar-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ak-toolbar-button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-soft-text);
+  border-color: var(--border-strong);
+}
+.ak-toolbar-button--stop {
+  background: var(--danger);
+  color: var(--on-danger);
+  border: none;
+  box-shadow: 0 0 0 3px var(--danger-soft);
+}
+.ak-toolbar-button--stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 85%, var(--text-1));
+  color: var(--on-danger);
+}
+.ak-toolbar-button--send:active:not(:disabled),
+.ak-toolbar-button--stop:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.ak-textarea-embedded {
+  field-sizing: content;
+  resize: none;
+  min-height: 52px;
+  max-height: 12rem;
+  overflow-y: auto;
+  padding: var(--sp-1) var(--sp-1);
+  background: transparent;
+  color: var(--text-1);
+  border: none;
+  font-family: inherit;
+  font-size: var(--fs-md);
+  line-height: var(--lh-body);
+}
+
+.ak-textarea-embedded:focus,
+.ak-textarea-embedded:focus-visible {
+  outline: none;
+}
+
+.ak-textarea-embedded::placeholder {
+  color: var(--text-3);
+}
+
+.ak-textarea-embedded:disabled {
+  opacity: 0.6;
 }

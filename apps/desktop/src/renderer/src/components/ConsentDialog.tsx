@@ -7,17 +7,19 @@
  * accepting means (the key is written obfuscated or plain-text to
  * `~/.anycode/secrets.json` at 0600 — design §1.1) and about the
  * alternative (the `ANYCODE_API_KEY` env var, which always wins over the
-
+ * vault).
  *
- * Fully controlled, the same native-`<dialog>` pattern as PermissionModal/
- * SessionPicker: visibility is driven entirely by `open`, Esc is treated as
- * an explicit decline (fail-closed — an unconfirmed Esc must never leave a
- * secret half-written), and the caller (SettingsScreen, backed by
- * settings-store's `pendingConsent`) owns the actual accept/decline logic —
- * persisting `security.allowWeakSecretStorage` and retrying the `secret-set`
- * happen in settings-store.ts's `acceptWeakStorageConsent`, not here.
+ * Fully controlled, rendered with the kit `Modal` (`md`): visibility is
+ * driven entirely by `open`, Esc and the header close are treated as an
+ * explicit decline (fail-closed — an unconfirmed Esc must never leave a
+ * secret half-written), a backdrop click does nothing, and the caller
+ * (SettingsScreen, backed by settings-store's `pendingConsent`) owns the
+ * actual accept/decline logic — persisting
+ * `security.allowWeakSecretStorage` and retrying the `secret-set` happen in
+ * settings-store.ts's `acceptWeakStorageConsent`, not here.
  */
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
+import { Button, Modal } from "../ui/index.js";
 import { useOverlayFlag } from "../preview/overlay-flag.js";
 
 export interface ConsentDialogProps {
@@ -31,96 +33,56 @@ export interface ConsentDialogProps {
 }
 
 export function ConsentDialog({ open, busy = false, onAccept, onDecline }: ConsentDialogProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
   const declineRef = useRef<HTMLButtonElement>(null);
   // D8 overlay wiring: the preview WebContentsView must hide while this
   // secret-storage consent modal is up.
   useOverlayFlag(open);
 
-  // R17 a11y: capture the pre-open focus when the dialog opens and restore it
-  // when it closes. ProviderSettings renders this unconditionally (the instance
-  // stays mounted while `open` toggles), and on close the `if (!open) return
-  // null` below React-unmounts the <dialog> before its own close()/return-focus
-  // can run — so focus would otherwise drop to <body>. Keyed on `open`, and
-  // declared before the showModal effect so the capture precedes showModal()'s
-  // focus steal.
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const previouslyFocused = document.activeElement as HTMLElement | null;
-    return () => {
-      if (previouslyFocused && previouslyFocused.isConnected) {
-        previouslyFocused.focus();
-      }
-    };
-  }, [open]);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) {
-      return;
-    }
-    if (open && !dialog.open) {
-      dialog.showModal();
-    } else if (!open && dialog.open) {
-      dialog.close();
-    }
-  }, [open]);
-
-  // Fail-closed focus (R12 §3 I-1 analog): opening always arms Cancel.
-  useEffect(() => {
-    if (open) {
-      declineRef.current?.focus();
-    }
-  }, [open]);
+  // R17 a11y: Modal captures the pre-open focus and restores it on close
+  // (the old hand-rolled capture/restore existed because the <dialog> was
+  // unmounted before its own close() could run; the kit owns that lifetime).
+  // While a retry is in flight, Esc/close must not answer the question either.
+  function requestDecline(): void {
+    if (!busy) onDecline();
+  }
 
   if (!open) {
     return null;
   }
 
   return (
-    <dialog
-      ref={dialogRef}
+    <Modal
+      open
+      onClose={requestDecline}
+      title="Store your API key without a keychain?"
+      size="md"
       className="consent-dialog"
-      aria-label="Store your API key without a keychain?"
-      onCancel={(event) => {
-        // Esc fires the dialog's native "cancel" event; prevent the
-        // browser's own close so `open` (not the DOM) stays the single
-        // source of truth for visibility, then treat it as an explicit
-        // decline — same fail-closed pattern as PermissionModal's Esc=deny.
-        event.preventDefault();
-        if (!busy) onDecline();
-      }}
+      initialFocusRef={declineRef}
+      closeOnScrimClick={false}
+      footer={
+        <>
+          <Button ref={declineRef} className="consent-decline-button" disabled={busy} onClick={onDecline}>
+            Cancel
+          </Button>
+          <Button className="consent-accept-button" variant="primary" disabled={busy} onClick={onAccept}>
+            {busy ? "Saving…" : "Store anyway"}
+          </Button>
+        </>
+      }
     >
-      <div className="consent-dialog-header">
-        <span className="consent-dialog-title">Store your API key without a keychain?</span>
-      </div>
-
-      <div className="consent-dialog-body">
-        <p>
-          This system has no OS-encrypted secret storage available right now — common on Linux
-          without a running secret-service/keyring, or in a headless environment.
-        </p>
-        <p>
-          If you continue, your API key will be written to <code>~/.anycode/secrets.json</code>{" "}
-          <strong>obfuscated or in plain text</strong> (file permissions restricted to your user,
-          0600) — not protected by an OS keychain.
-        </p>
-        <p>
-          Alternative: set the <code>ANYCODE_API_KEY</code> environment variable instead. It
-          always takes priority over the vault, and this app never writes it to disk.
-        </p>
-      </div>
-
-      <div className="consent-dialog-actions">
-        <button type="button" ref={declineRef} className="consent-decline-button" disabled={busy} onClick={onDecline}>
-          Cancel
-        </button>
-        <button type="button" className="consent-accept-button" disabled={busy} onClick={onAccept}>
-          {busy ? "Saving…" : "Store anyway"}
-        </button>
-      </div>
-    </dialog>
+      <p>
+        This system has no OS-encrypted secret storage available right now — common on Linux
+        without a running secret-service/keyring, or in a headless environment.
+      </p>
+      <p>
+        If you continue, your API key will be written to <code>~/.anycode/secrets.json</code>{" "}
+        <strong>obfuscated or in plain text</strong> (file permissions restricted to your user,
+        0600) — not protected by an OS keychain.
+      </p>
+      <p>
+        Alternative: set the <code>ANYCODE_API_KEY</code> environment variable instead. It
+        always takes priority over the vault, and this app never writes it to disk.
+      </p>
+    </Modal>
   );
 }

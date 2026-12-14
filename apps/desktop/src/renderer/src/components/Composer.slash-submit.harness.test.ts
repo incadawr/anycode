@@ -13,6 +13,7 @@
  * component are mocked so this harness only exercises Composer's own closures,
  * with `resolveBareSlashSubmit` and the paste helpers kept REAL.
  */
+import { TextareaControl } from "../ui/index.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type HarnessUpdate = Record<string, unknown> | ((state: Record<string, unknown>) => Record<string, unknown>);
@@ -244,7 +245,7 @@ function walk(node: unknown, visit: (element: AnyElement) => void): void {
 function findTextarea(tree: unknown): AnyElement | undefined {
   let found: AnyElement | undefined;
   walk(tree, (element) => {
-    if (element.type === "textarea") {
+    if (element.type === TextareaControl) {
       found = element;
     }
   });

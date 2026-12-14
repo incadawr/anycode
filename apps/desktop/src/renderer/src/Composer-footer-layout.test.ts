@@ -17,7 +17,7 @@ import { chromeTestTimeout, runChrome } from "./chrome-run.test-utils.js";
  */
 const chrome = process.env.CHROME_BIN ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const stylesRoot = import.meta.dirname;
-const css = ["tokens.css", "app.css"].map((file) => readFileSync(resolve(stylesRoot, file), "utf8")).join("\n");
+const css = ["tokens.css", "ui/ui.css", "app.css"].map((file) => readFileSync(resolve(stylesRoot, file), "utf8")).join("\n");
 
 const MODEL_LABEL = "GPT-6.1 Terra · high";
 /** 600 stays under the 640px container query (no hint column), 400/340 squeeze. */
@@ -31,15 +31,15 @@ const fixture = `<!doctype html><html data-theme="dark"><head><meta charset="utf
     (width) => `<div class="composer" style="--probe-width:${width}px">
     <div class="composer-footer">
       <div class="composer-footer-left">
-        <div class="model-pill"><button type="button" class="model-pill-chip"><span class="model-pill-label">Read Only</span></button></div>
-        <button type="button" class="model-pill-chip" title="Standard"><span class="model-pill-label">Standard</span></button>
-        <button type="button" class="composer-attach"><span>+</span></button>
-        <div class="model-pill"><button type="button" class="model-pill-chip" title="${MODEL_LABEL}"><span class="model-pill-label">${MODEL_LABEL}</span><span class="model-pill-chevron">▾</span></button></div>
+        <div class="model-pill"><button type="button" class="ak-toolbar-button ak-toolbar-button--selector model-pill-chip"><span class="model-pill-label">Read Only</span></button></div>
+        <button type="button" class="ak-toolbar-button ak-toolbar-button--selector model-pill-chip" title="Standard"><span class="model-pill-label">Standard</span></button>
+        <button type="button" class="ak-toolbar-button ak-toolbar-button--icon composer-attach"><span>+</span></button>
+        <div class="model-pill"><button type="button" class="ak-toolbar-button ak-toolbar-button--selector model-pill-chip" title="${MODEL_LABEL}"><span class="model-pill-label">${MODEL_LABEL}</span><span class="model-pill-chevron">▾</span></button></div>
       </div>
       <span class="composer-hint visually-hidden">Enter send · Shift+Enter newline</span>
       <div class="composer-footer-right">
-        <div class="ctx-popover-root"><button type="button" class="composer-ctx-meter composer-ctx-meter-danger"><svg class="composer-ctx-ring" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle class="composer-ctx-ring-track" cx="7" cy="7" r="6" fill="none" stroke-width="1.5"/><circle class="composer-ctx-ring-fill" cx="7" cy="7" r="6" fill="none" stroke-width="1.5"/></svg>93% ctx</button></div>
-        <button type="button" class="composer-stop"><span>■</span></button>
+        <div class="ctx-popover-root"><button type="button" class="composer-ctx-meter composer-ctx-meter-danger"><svg class="ak-ctxring ak-ctxring--inherit" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><circle class="ak-ctxring__track" cx="8" cy="8" r="7"/><circle class="ak-ctxring__fill" cx="8" cy="8" r="7"/></svg>93% ctx</button></div>
+        <button type="button" class="ak-toolbar-button ak-toolbar-button--stop composer-stop"><span>■</span></button>
       </div>
     </div>
   </div>`.replace(/\n/g, ""),
@@ -70,6 +70,25 @@ const fixture = `<!doctype html><html data-theme="dark"><head><meta charset="utf
       };
     });
     document.querySelector('#result').textContent = JSON.stringify(rows);
+  </script>
+  <div class="composer-footer" id="mode-chip-probe" style="width:48px">
+    <div class="composer-footer-left">
+      <div class="mode-menu"><button type="button" class="ak-chip ak-chip--build ak-chip--compact mode-chip"><span class="mode-chip-label">build</span><svg class="mode-chip-chevron" width="12" height="12"></svg></button></div>
+    </div>
+  </div>
+  <pre id="mode-chip-result"></pre><script>
+    const probe = document.querySelector('#mode-chip-probe');
+    const chip = probe.querySelector('.mode-chip');
+    const label = chip.querySelector('.mode-chip-label');
+    const chipBox = chip.getBoundingClientRect();
+    document.querySelector('#mode-chip-result').textContent = JSON.stringify({
+      height: chipBox.height,
+      right: chipBox.right,
+      probeRight: probe.getBoundingClientRect().right,
+      labelFloor: parseFloat(getComputedStyle(label).minWidth),
+      labelWidth: label.getBoundingClientRect().width,
+      labelTruncated: label.scrollWidth - label.clientWidth > 0.6,
+    });
   </script></body></html>`;
 
 describe("composer bottom row layout", () => {
@@ -119,6 +138,18 @@ describe("composer bottom row layout", () => {
         if (wide3col!.windowWidth > wide3col!.width + 1) {
           expect(wide3col!.pillRight, `hint underlap at window ${windowWidth}: ${JSON.stringify(rows)}`).toBeLessThanOrEqual(wide3col!.hintLeft + 0.5);
         }
+
+        // The migrated mode chip (kit `Chip` + `.mode-chip` hook) keeps the
+        // footer's 28px surface, stays inside its column and truncates at the
+        // readable 3ch label floor instead of painting past the chip.
+        const chipMatch = run.stdout.match(/<pre id="mode-chip-result">([^<]+)<\/pre>/);
+        expect(chipMatch, run.stdout.slice(-500)).not.toBeNull();
+        const modeChip = JSON.parse(chipMatch![1]!) as { height: number; right: number; probeRight: number; labelFloor: number; labelWidth: number; labelTruncated: boolean };
+        expect(modeChip.height).toBe(28);
+        expect(modeChip.right).toBeLessThanOrEqual(modeChip.probeRight + 0.5);
+        expect(modeChip.labelFloor).toBeGreaterThan(0);
+        expect(modeChip.labelWidth).toBeGreaterThanOrEqual(modeChip.labelFloor - 0.6);
+        expect(modeChip.labelTruncated).toBe(true);
       }
     } finally {
       rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });

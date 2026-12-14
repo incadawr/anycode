@@ -311,7 +311,7 @@ it("shows the subagent turns hint only for a valid value and the error only for 
   const hint = () => field().querySelector(".settings-field-hint")?.textContent ?? null;
   const error = () => field().querySelector(".settings-field-error")?.textContent ?? null;
   await setValue("150");
-  expect(hint()).toBe("Whole number, 1 or more; blank = default.");
+  expect(hint()).toBe("Min. 1 · Default 150");
   expect(error()).toBeNull();
   await setValue("oops");
   expect(hint()).toBeNull();

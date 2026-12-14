@@ -20,7 +20,7 @@
  * config is read once per host boot, so changes apply to NEW sessions and
  * tabs; project entries start only after the folder is trusted.
  */
-import { Button, Input } from "../ui/index.js";
+import { Button, ChoiceControl, Input } from "../ui/index.js";
 import { useContext, useEffect, useState } from "react";
 import { formatLspExtensions, formatLspState } from "./LspPanel.js";
 import {
@@ -187,7 +187,7 @@ export function LanguageServersPane({ tabId, bridge = window.anycode.lspConfig, 
           Catalog <span className="mcp-section-count">{rows.length} server{rows.length === 1 ? "" : "s"}</span>
         </div>
         {!status ? (
-          <div className="settings-mcp-empty">Checking for language servers…</div>
+          <div className="settings-mcp-empty" role="status">Checking for language servers…</div>
         ) : (
           <ul className="mcp-row-list">
             {rows.map((row) => (
@@ -471,7 +471,7 @@ function CustomServerForm({
         <span className="settings-field-label">Scope</span>
         <div className="mcp-radio-row">
           <label>
-            <input
+            <ChoiceControl
               type="radio"
               name="lsp-custom-scope"
               checked={fields.scope === "project"}
@@ -480,7 +480,7 @@ function CustomServerForm({
             This project
           </label>
           <label>
-            <input type="radio" name="lsp-custom-scope" checked={fields.scope === "user"} onChange={() => set("scope", "user")} />
+            <ChoiceControl type="radio" name="lsp-custom-scope" checked={fields.scope === "user"} onChange={() => set("scope", "user")} />
             All projects
           </label>
         </div>

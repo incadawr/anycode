@@ -1,14 +1,14 @@
 /**
- * fully controlled presentational confirm dialog (native
- * `<dialog>`, GitConfirmDialog's `.git-confirm-*` CSS verbatim). The caller
- * owns the pending request state; this component only renders and reports
- * Confirm/Cancel. Cancel is the initially focused button (fail-closed, the
- * same posture as GitConfirmDialog/PermissionModal), Confirm alone runs the
- * destructive action, and the same intent-not-DOM discipline applies: the
- * native "cancel" event (Esc) and a backdrop click only report Cancel —
- * visibility stays the caller's state.
+ * fully controlled presentational confirm dialog built on the kit `Modal`
+ * (`sm`), `Button` and tokens. The caller owns the pending request state; this
+ * component only renders and reports Confirm/Cancel. Cancel is the initially
+ * focused button (fail-closed, the same posture as GitConfirmDialog/
+ * PermissionModal), Confirm alone runs the destructive action, and the same
+ * intent-not-DOM discipline applies: Modal's Escape and backdrop close report
+ * Cancel — visibility stays the caller's state.
  */
 import { useEffect, useRef } from "react";
+import { Button, Modal } from "../ui/index.js";
 import { useOverlayFlag } from "../preview/overlay-flag.js";
 
 export interface ConfirmDialogRequest {
@@ -33,6 +33,9 @@ export interface ConfirmDialogProps {
  * Native "cancel" (Esc) handler: prevent the browser's own close so the
  * caller's request state (not the DOM) stays the single source of truth for
  * visibility, then report Cancel.
+ *
+ * Kept for hand-rolled overlays outside the kit (ImageViewer); `Modal`
+ * provides the same semantics for this dialog.
  */
 export function runDialogCancel(event: { preventDefault(): void }, onCancel: () => void): void {
   event.preventDefault();
@@ -48,22 +51,13 @@ export function isBackdropClick(dialog: unknown, target: unknown): boolean {
 }
 
 export function ConfirmDialog({ request, onConfirm, onCancel }: ConfirmDialogProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   // D8 overlay wiring: the preview WebContentsView must hide while a
   // confirm dialog is up.
   useOverlayFlag(request !== null);
 
-  // Mirrors GitConfirmDialog/PermissionModal's showModal effect: mounts+opens
-  // on a fresh request, unmounts wholesale once cleared.
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (dialog && request && !dialog.open) {
-      dialog.showModal();
-    }
-  }, [request]);
-
-  // A new pending request arms Cancel, never Confirm.
+  // A new pending request arms Cancel, never Confirm. Modal keeps an open
+  // dialog's focus where it is, so re-arm explicitly when the request changes.
   useEffect(() => {
     if (request) {
       cancelRef.current?.focus();
@@ -75,31 +69,25 @@ export function ConfirmDialog({ request, onConfirm, onCancel }: ConfirmDialogPro
   }
 
   return (
-    <dialog
-      ref={dialogRef}
-      className="git-confirm-dialog"
-      aria-label={request.title}
-      onCancel={(event) => {
-        runDialogCancel(event, onCancel);
-      }}
-      onClick={(event) => {
-        if (isBackdropClick(dialogRef.current, event.target)) {
-          onCancel();
-        }
-      }}
+    <Modal
+      open
+      onClose={onCancel}
+      title={request.title}
+      size="sm"
+      initialFocusRef={cancelRef}
+      closeOnScrimClick
+      footer={
+        <>
+          <Button ref={cancelRef} onClick={onCancel}>
+            {request.cancelLabel ?? "Cancel"}
+          </Button>
+          <Button variant="danger" onClick={onConfirm}>
+            {request.confirmLabel}
+          </Button>
+        </>
+      }
     >
-      <div className="git-confirm-header">
-        <span className="git-confirm-title">{request.title}</span>
-      </div>
-      <div className="git-confirm-body">{request.body}</div>
-      <div className="git-confirm-actions">
-        <button type="button" ref={cancelRef} className="git-confirm-cancel" onClick={onCancel}>
-          {request.cancelLabel ?? "Cancel"}
-        </button>
-        <button type="button" className="git-confirm-confirm" onClick={onConfirm}>
-          {request.confirmLabel}
-        </button>
-      </div>
-    </dialog>
+      {request.body}
+    </Modal>
   );
 }

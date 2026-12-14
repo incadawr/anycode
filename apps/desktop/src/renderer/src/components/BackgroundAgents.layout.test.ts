@@ -21,11 +21,9 @@ it("keeps background agent actions visible when labels are long", () => {
   expect(rule("background-agents-item")).toMatch(/grid-template-columns:\s*auto minmax\(14ch, 1fr\) 4em minmax\(0, 36%\)/);
   expect(rule("background-agents-description")).toMatch(/min-width:\s*14ch/);
   expect(rule("background-agents-elapsed")).toMatch(/text-align:\s*right/);
+  // The action is the kit `Button` now: app.css keeps only its grid placement,
+  // the surface, hover and focus ring come from the kit.
   const action = rule("background-agents-action");
   expect(action).toMatch(/grid-column:\s*5/);
-  expect(action).toMatch(/border:\s*1px solid var\(--border\)/);
-  expect(action).toMatch(/color:\s*var\(--text-2\)/);
-  expect(action).toMatch(/text-align:\s*center/);
   expect(rule("background-agents-action:last-child")).toMatch(/grid-column:\s*6/);
-  expect(rule("background-agents-action:focus-visible")).toMatch(/outline:\s*2px solid var\(--focus-ring\)/);
 });

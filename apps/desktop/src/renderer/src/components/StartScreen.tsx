@@ -1,4 +1,4 @@
-import { IconButton } from "../ui/index.js";
+import { ToolbarButton, TextareaControl, IconButton, MenuSurface, MenuRow } from "../ui/index.js";
 import { modelCapabilitiesFor, modelOverrideFor } from "../../../shared/model-overrides.js";
 import { SYSTEM_CODEX_ACCOUNT_ID } from "../../../shared/codex-account.js";
 import { resolveProfileRoles, rolesPatch } from "../../../shared/role-profiles.js";
@@ -1486,40 +1486,38 @@ export function StartScreen({ onToast }: StartScreenProps) {
           </button>
 
           {projectMenuOpen && (
-            <div className="start-project-menu" role="menu" aria-label="Project" onKeyDown={onProjectMenuKeyDown}>
+            <MenuSurface className="start-project-menu" aria-label="Project" onKeyDown={onProjectMenuKeyDown}>
               {recents.length > 0 && (
                 <ul className="start-recents">
                   {recents.map((workspace, index) => (
                     <li key={workspace}>
-                      <button
+                      <MenuRow
                         ref={(el) => {
                           projectItemRefs.current[index] = el;
                         }}
-                        type="button"
                         tabIndex={index === projectFocusIndex ? 0 : -1}
                         className="start-recent-item"
                         title={workspace}
                         onClick={() => selectRecentProject(workspace)}
                       >
                         {basename(workspace)}
-                      </button>
+                      </MenuRow>
                     </li>
                   ))}
                 </ul>
               )}
               {recents.length > 0 && <div className="start-project-menu-divider" />}
-              <button
+              <MenuRow
                 ref={(el) => {
                   projectItemRefs.current[recents.length] = el;
                 }}
-                type="button"
                 tabIndex={recents.length === projectFocusIndex ? 0 : -1}
                 className="start-project-menu-browse"
                 onClick={() => selectBrowse()}
               >
                 Browse…
-              </button>
-            </div>
+              </MenuRow>
+            </MenuSurface>
           )}
         </div>
         {/* Design item 4: the selector is a choice of AGENT (which
@@ -1576,8 +1574,7 @@ export function StartScreen({ onToast }: StartScreenProps) {
             alone has nothing to pick between). */}
         {showCodexProfileChip && (
           <div className="model-pill start-codex-profile" ref={codexProfileRootRef}>
-            <button
-              type="button"
+            <ToolbarButton variant="selector"
               className="model-pill-chip"
               aria-haspopup="menu"
               aria-expanded={codexProfileMenuOpen}
@@ -1586,10 +1583,10 @@ export function StartScreen({ onToast }: StartScreenProps) {
             >
               <span className="model-pill-label">{codexProfileChipLabel}</span>
               <Chevron className="model-pill-chevron" />
-            </button>
+            </ToolbarButton>
 
             {codexProfileMenuOpen && (
-              <div className="model-pill-popover" role="menu" aria-label="Codex account">
+              <MenuSurface className="model-pill-popover" aria-label="Codex account">
                 {codexAccountMenuOptions(codexProfileOptions).map((profile) => {
                   // With no explicit pick the DEFAULT account is what will be
                   // submitted, so it is the row that reads as checked. `system`
@@ -1599,9 +1596,8 @@ export function StartScreen({ onToast }: StartScreenProps) {
                   const current = profile.id === (draft.codexProfileId ?? defaultId);
                   const isDefault = profile.id === defaultId;
                   return (
-                    <button
+                    <MenuRow
                       key={profile.id}
-                      type="button"
                       role="menuitemradio"
                       aria-checked={current}
                       disabled={profile.disabled}
@@ -1613,14 +1609,14 @@ export function StartScreen({ onToast }: StartScreenProps) {
                       </span>
                       <span className="model-pill-item-name">{profile.label}</span>
                       {isDefault && <span className="model-pill-item-default">default</span>}
-                    </button>
+                    </MenuRow>
                   );
                 })}
                 <div className="model-pill-divider" />
-                <button type="button" className="model-pill-row" onClick={openCodexAccountSettings}>
+                <MenuRow className="model-pill-row" onClick={openCodexAccountSettings}>
                   <span className="model-pill-row-name">Add account…</span>
-                </button>
-              </div>
+                </MenuRow>
+              </MenuSurface>
             )}
           </div>
         )}
@@ -1684,15 +1680,13 @@ export function StartScreen({ onToast }: StartScreenProps) {
               <span key={`${image.name}-${index}`} className="composer-image-pill" title={image.name}>
                 <span className="composer-image-pill-name">{image.name}</span>
                 <span className="composer-image-pill-size">{formatImageSize(image.sizeBytes)}</span>
-                <button
+                <IconButton
                   type="button"
                   className="composer-image-pill-remove"
-                  aria-label={`Remove ${image.name}`}
+                  label={`Remove ${image.name}`}
                   title="Remove image"
                   onClick={() => removeDraftImage(index)}
-                >
-                  <X />
-                </button>
+                 icon={<X />} />
               </span>
             ))}
           </div>
@@ -1703,7 +1697,7 @@ export function StartScreen({ onToast }: StartScreenProps) {
             Type <code>/orchestrate</code> and your task to delegate it to child agents.
           </div>
         )}
-        <textarea
+        <TextareaControl embedded
           ref={textareaRef}
           className="composer-textarea"
           aria-label="First message"
@@ -1740,8 +1734,7 @@ export function StartScreen({ onToast }: StartScreenProps) {
                 event.currentTarget.value = "";
               }}
             />
-            <button
-              type="button"
+            <ToolbarButton variant="icon"
               className="composer-attach"
               aria-label="Attach image"
               title="Attach image"
@@ -1749,7 +1742,7 @@ export function StartScreen({ onToast }: StartScreenProps) {
               onClick={openImagePicker}
             >
               <ImageIcon />
-            </button>
+            </ToolbarButton>
             {codexDraft ? (
               // item 1: native Codex model + permission-preset pickers
               // (from the doctor-provided catalog, never AnyCode's provider
@@ -1769,8 +1762,7 @@ export function StartScreen({ onToast }: StartScreenProps) {
                   // chip wrapped to two lines and inflated the row. The state
                   // reads off aria-pressed (accent-highlighted via CSS); the
                   // label rides title/aria-label.
-                  <button
-                    type="button"
+                  <ToolbarButton variant="icon"
                     className="orchestrate-toggle"
                     aria-pressed={draft.orchestrate === true}
                     aria-label={draft.orchestrate === true ? "Orchestration requested" : "Orchestrate: request orchestration when the session starts"}
@@ -1778,7 +1770,7 @@ export function StartScreen({ onToast }: StartScreenProps) {
                     onClick={() => toggleDraftOrchestrate(draft.orchestrate !== true)}
                   >
                     <Orchestrate />
-                  </button>
+                  </ToolbarButton>
                 )}
                 {codexModels.length > 0 && (
                   <EngineModelMenu
@@ -1809,14 +1801,12 @@ export function StartScreen({ onToast }: StartScreenProps) {
               // `initialize` catalog before either reaches the wire.
               <>
                 {claudeOrchestrateEnabled && availableEngines.includes("claude") && (
-                  <IconButton
+                  <ToolbarButton
                     className="orchestrate-toggle"
-                    pressed={draft.orchestrate === true}
-                    label="Orchestrate: request orchestration when the session starts"
+                    aria-pressed={draft.orchestrate === true}
+                    aria-label="Orchestrate: request orchestration when the session starts"
                     title="Request orchestration; availability is checked when the session starts"
-                    onClick={() => toggleDraftOrchestrate(draft.orchestrate !== true)}
-                    icon={<Orchestrate />}
-                  />
+                    onClick={() => toggleDraftOrchestrate(draft.orchestrate !== true)}><Orchestrate /></ToolbarButton>
                 )}
                 <EnginePresetMenu
                   permissions={{ presets: CLAUDE_DRAFT_PRESETS, activePresetId: claudeDraftPreset }}
@@ -1848,9 +1838,9 @@ export function StartScreen({ onToast }: StartScreenProps) {
                   {...(startDraftOrchestrateRowProps(draft.engine, draft.orchestrate, toggleDraftOrchestrate) ?? {})}
                 />
                 <div className="model-pill start-model" ref={modelRootRef}>
-              <button
+              <ToolbarButton variant="selector"
                 ref={modelChipRef}
-                type="button"
+
                 className="model-pill-chip"
                 aria-haspopup="menu"
                 aria-expanded={modelMenuOpen}
@@ -1861,7 +1851,7 @@ export function StartScreen({ onToast }: StartScreenProps) {
                 <ConnectionIcon connection={chipConnection} providerName={snapshot?.catalog?.find(p => p.id === chipConnection?.providerId)?.name ?? "Custom"} />
                 <span className="model-pill-label">{modelChipLabel}</span>
                 <Chevron className="model-pill-chevron" />
-              </button>
+              </ToolbarButton>
 
               {/* (owner decision 17.08): a drill-down, not two panes
                   and not a tab row — rendered by the SHARED popover component
@@ -1901,8 +1891,7 @@ export function StartScreen({ onToast }: StartScreenProps) {
                 Choose a project to send
               </button>
             )}
-            <button
-              type="button"
+            <ToolbarButton variant="send"
               className="composer-send"
               aria-label="Send"
               title={sendDisabledReason}
@@ -1910,7 +1899,7 @@ export function StartScreen({ onToast }: StartScreenProps) {
               onClick={() => void submit()}
             >
               <ArrowUp />
-            </button>
+            </ToolbarButton>
           </div>
         </div>
       </div>

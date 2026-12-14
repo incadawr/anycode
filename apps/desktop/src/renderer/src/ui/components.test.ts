@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cloneElement, createRef, useState, type ButtonHTMLAttributes, type ReactElement } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { Badge, Banner, Button, Chip, ContextRing, Drawer, EmptyState, Field, IconButton, Input, Menu, MenuItem, Modal, Popover, SearchInput, SegmentedControl, Select, Switch, Textarea, Toast, ToastStack, ToolCard } from "./index.js";
+import { Badge, Banner, Button, Chip, ContextRing, Drawer, EmptyState, Field, IconButton, Input, Menu, MenuItem, Modal, Popover, SearchInput, SegmentedControl, Select, Switch, Textarea, TextareaControl, ToolbarButton, Toast, ToastStack, ToolCard } from "./index.js";
 import { accessibleName, byRole, click, createElement as h, key, mount } from "./ui.test-utils.js";
 
 const noop = () => {};
@@ -72,6 +72,17 @@ it("multi segmented control toggles independently",()=>{
   const {container}=mount(h(Harness));click(byRole(container,"button","High"));expect(byRole(container,"button","Low").getAttribute("aria-pressed")).toBe("true");expect(byRole(container,"button","High").getAttribute("aria-pressed")).toBe("true");
 });
 it("Badge and access Chip convey status with icon and word",()=>{const {container}=mount(h("div",null,h(Badge,{status:"bad",label:"Denied"}),h(Chip,{mode:"yolo"})));expect(container.querySelector(".ak-badge--bad svg")).not.toBeNull();expect(byRole(container,"button","yolo").querySelector("svg")).not.toBeNull();});
+it("compact Chip keeps the mode color without the icon and forwards its ref",()=>{
+  const ref = createRef<HTMLButtonElement>();
+  const { container } = mount(h(Chip, { mode: "build", compact: true, ref }, h("span", null, "build"), h("span", { "aria-hidden": true }, "v")));
+  const button = container.querySelector("button")!;
+  expect(ref.current).toBe(button);
+  expect(button.classList.contains("ak-chip--build")).toBe(true);
+  expect(button.classList.contains("ak-chip--compact")).toBe(true);
+  expect(button.querySelector(".ak-chip__icon")).toBeNull();
+  expect(button.querySelector("svg")).toBeNull();
+  expect(button.textContent).toBe("buildv");
+});
 it("loading Button is busy, hides its spinner from a11y and guards activation without native disabled",()=>{
   const onClick=vi.fn();
   const host=Button({loading:true,onClick,children:"Save"}) as ReactElement<ButtonHTMLAttributes<HTMLButtonElement>>;
@@ -88,8 +99,32 @@ it("loading Button is busy, hides its spinner from a11y and guards activation wi
   click(button);expect(onClick).toHaveBeenCalledTimes(1);
 });
 it("Toast uses polite status and assertive alert regions",()=>{const {container,render}=mount(h(Toast,{status:"ok",message:"Saved"}));expect(byRole(container,"status").getAttribute("aria-live")).toBe("polite");render(h(Toast,{status:"bad",message:"Boom",assertive:true}));expect(byRole(container,"alert").getAttribute("aria-live")).toBe("assertive");});
+it("Toast names its dismiss button and reports the root animation name",()=>{
+  const plain=mount(h(Toast,{status:"ok",message:"Saved",onDismiss:noop}));
+  expect(byRole(plain.container,"button","Dismiss")).not.toBeNull();
+  const named=mount(h(Toast,{status:"bad",message:"Refused",onDismiss:noop,dismissLabel:"Dismiss notice"}));
+  expect(byRole(named.container,"button","Dismiss notice")).not.toBeNull();
+  const ended=vi.fn();
+  const {container}=mount(h(Toast,{status:"ok",message:"Saved",onAnimationEnd:ended}));
+  const root=byRole(container,"status");
+  const event=new Event("animationend",{bubbles:true});
+  Object.defineProperty(event,"animationName",{value:"fade-out-down"});
+  root.dispatchEvent(event);
+  expect(ended).toHaveBeenCalledWith("fade-out-down");
+});
 it("Input links label, error and invalid state",()=>{const {container}=mount(h(Input,{label:"Model",error:"Key required"}));const input=byRole(container,"textbox","Model");expect(input.getAttribute("aria-invalid")).toBe("true");expect(document.getElementById(input.getAttribute("aria-describedby")!)?.textContent).toBe("Key required");expect(byRole(container,"alert").textContent).toBe("Key required");});
-it("SearchInput clears controlled text",()=>{function Harness(){const [value,onValueChange]=useState("abc");return h(SearchInput,{label:"Find",value,onValueChange});}const {container}=mount(h(Harness));click(byRole(container,"button","Clear"));expect((byRole(container,"searchbox","Find") as HTMLInputElement).value).toBe("");});
+it("SearchInput clears controlled text and returns focus to the forwarded input", () => {
+  const ref = createRef<HTMLInputElement>();
+  function Harness() {
+    const [value, onValueChange] = useState("abc");
+    return h(SearchInput, { label: "Find", ref, value, onValueChange, clearLabel: "Clear filter" });
+  }
+  const { container } = mount(h(Harness));
+  click(byRole(container, "button", "Clear filter"));
+  expect(ref.current).toBe(byRole(container, "searchbox", "Find"));
+  expect(ref.current?.value).toBe("");
+  expect(document.activeElement).toBe(ref.current);
+});
 it("Drawer closes once on Escape and restores focus",()=>{const trigger=document.createElement("button");document.body.append(trigger);trigger.focus();const onClose=vi.fn();const {container,render}=mount(h(Drawer,{open:true,onClose,title:"Connection"},"Content"));expect(byRole(container,"dialog","Connection").getAttribute("aria-modal")).toBe("true");key("Escape");expect(onClose).toHaveBeenCalledTimes(1);render(h(Drawer,{open:false,onClose,title:"Connection"}));expect(document.activeElement).toBe(trigger);trigger.remove();});
 
 for(const kind of ["Banner","EmptyState"] as const) it(`${kind} preserves a disabled action without calling its handler`,()=>{
@@ -129,4 +164,21 @@ it("Button exposes its native element for composite focus and roving tabindex", 
   expect(button.getAttribute("aria-expanded")).toBe("true");
   unmount();
   expect(ref.current).toBeNull();
+});
+
+it("forwards toolbar focus and preserves native button semantics", () => {
+  const ref = createRef<HTMLButtonElement>();
+  const onClick = vi.fn();
+  mount(h(ToolbarButton, { ref, "aria-pressed": true, disabled: true, onClick }, "Build"));
+  expect(ref.current?.type).toBe("button");
+  expect(ref.current?.getAttribute("aria-pressed")).toBe("true");
+  click(ref.current!);
+  expect(onClick).not.toHaveBeenCalled();
+});
+
+it("leaves the embedded editor surface to the composer", () => {
+  const ref = createRef<HTMLTextAreaElement>();
+  mount(h(TextareaControl, { ref, embedded: true, "aria-label": "Draft" }));
+  expect(ref.current?.classList.contains("ak-textarea-embedded")).toBe(true);
+  expect(ref.current?.classList.contains("ak-control")).toBe(false);
 });

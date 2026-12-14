@@ -15,6 +15,7 @@ import { useTabContextTabId, useTabSend, useTabStore, useTabStoreApi } from "../
 import { useTabsStore } from "../tabs-store.js";
 import { failureLine } from "./background-failure.js";
 import { formatElapsed } from "./WorkingRow.js";
+import { Button } from "../ui/index.js";
 
 /** "45s" / "5m 12s" / "1h 02m" — the same clock as the Working row; ticks every second. */
 export function backgroundElapsed(startedAt: number, now: number, endedAt?: number): string {
@@ -118,8 +119,8 @@ export function BackgroundAgents() {
                 <span className="background-agents-waiting" title={waiting}>{waiting}</span>
               )}
               {spawnToolCallId !== undefined && (
-                <button
-                  type="button"
+                <Button
+                  size="sm"
                   className="background-agents-action"
                   onClick={() =>
                     childLayoutStore
@@ -134,16 +135,16 @@ export function BackgroundAgents() {
                   }
                 >
                   Open
-                </button>
+                </Button>
               )}
-              <button
-                type="button"
+              <Button
+                size="sm"
                 className="background-agents-action"
                 aria-label={isFailed ? `Dismiss failed background agent ${label}` : `Stop background agent ${label}`}
                 onClick={() => (isFailed ? dismiss(child) : stop(child))}
               >
                 {isFailed ? "Dismiss" : "Stop"}
-              </button>
+              </Button>
             </li>
           );
         })}

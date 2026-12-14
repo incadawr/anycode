@@ -1,4 +1,4 @@
-import { Button, IconButton, Switch } from "../ui/index.js";
+import { Button, EmptyState, IconButton, SearchInput, Switch } from "../ui/index.js";
 /**
  * Plugins pane (Settings → Plugins; design 4732 §6, S1-C,
  * reconciled to the S1-B wire contract).
@@ -35,7 +35,7 @@ import type {
   PluginsMutationResult,
   PluginsSnapshot,
 } from "../../../shared/plugins-config.js";
-import { Search, X } from "./icons.js";
+import { Check, X } from "./icons.js";
 import {
   availableRowState,
   filterPluginRows,
@@ -380,7 +380,7 @@ export function PluginsPane({
   if (catalogOriginUnavailable) {
     return <section className="settings-section plugins-pane" data-plugins-state="no-origin">
       <p role="status">The original session is no longer available. Reload to view the current plugins catalog.</p>
-      <Button className="settings-button" onClick={onCatalogReset}>Reload plugins</Button>
+      <Button onClick={onCatalogReset}>Reload plugins</Button>
     </section>;
   }
   if (isPluginsServiceUnavailable(loadState, snapshot)) {
@@ -391,46 +391,41 @@ export function PluginsPane({
     <section className="settings-section plugins-pane" data-plugins-state={loadState}>
       {/* header: check-now, last check, index status, auto-update toggle (design §6) */}
       <div className="plugins-pane-toolbar">
-        <button
+        <Button
           type="button"
-          className="settings-button"
           disabled={snapshot === null || checking}
           onClick={() => void checkNow()}
         >
           {checking ? "Checking…" : "Check for updates"}
-        </button>
+        </Button>
         {snapshot && indexHeader && (
           <span className={`plugins-index-status plugins-index-${indexHeader.tone}`} data-plugins-index={snapshot.index.status}>
             {pluginIndexHeaderText(snapshot.index.status, snapshot.index.checkedAt)}
           </span>
         )}
-        <label className="plugins-auto-update">
+        <div className="plugins-auto-update">
           <Switch
             type="button"
             checked={autoUpdate}
-            aria-label="Auto-update official plugins"
+            label="Auto-update official plugins"
             onCheckedChange={() => void toggleAutoUpdate()}
            />
-          <span className="settings-switch-caption">Auto-update official plugins</span>
-        </label>
+        </div>
       </div>
 
       <div className="mcp-pane-toolbar">
-        <label className="settings-search mcp-pane-search">
-          <Search className="settings-search-icon" />
-          <input
-            type="text"
-            className="settings-search-input"
+        <div className="settings-search mcp-pane-search">
+          <SearchInput
+            label="Search plugins"
             placeholder="Search plugins…"
-            aria-label="Search plugins"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onValueChange={setSearchQuery}
           />
-        </label>
+        </div>
         <div className="mcp-pane-actions">
-          <button type="button" className="settings-button" onClick={() => openInstall()}>
+          <Button type="button" onClick={() => openInstall()}>
             Install…
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -449,7 +444,7 @@ export function PluginsPane({
       )}
 
       {snapshot === null ? (
-        <div className="settings-mcp-empty">Loading plugins…</div>
+        <div className="settings-mcp-empty" role="status">Loading plugins…</div>
       ) : (
         <PluginsPaneBody
           snapshot={snapshot}
@@ -507,7 +502,7 @@ export function PluginsUnavailableCard({ onRetry }: { onRetry?: () => void } = {
         channels yet. Hand-placed plugin directories under <code>~/.anycode/plugins</code> and
         <code> .anycode/plugins</code> keep working as before.
       </div>
-      {onRetry && <Button className="settings-button" onClick={onRetry}>Retry</Button>}
+      {onRetry && <Button onClick={onRetry}>Retry</Button>}
     </section>
   );
 }
@@ -568,9 +563,7 @@ export function PluginsPaneBody({
           Installed <span className="mcp-section-count">{rows.length} item{rows.length === 1 ? "" : "s"}</span>
         </div>
         {rows.length === 0 ? (
-          <div className="settings-mcp-empty">
-            {emptyKind === "no_match" ? "No plugins match your search." : "No plugins installed yet."}
-          </div>
+          <EmptyState inline title={emptyKind === "no_match" ? "No plugins match your search." : "No plugins installed yet."} />
         ) : (
           <ul className="mcp-row-list plugins-row-list">
             {rows.map((row) => (
@@ -716,7 +709,7 @@ function PluginCard({
         <div className="mcp-row-lines">
           <div className="mcp-row-line1">
             <span className="mcp-row-name settings-mcp-name">{row.displayName || row.name}</span>
-            <span className={`mcp-badge plugins-tier-${row.tier}`}>{pluginTierLabel(row.tier)}</span>
+            <span className={`mcp-badge plugins-tier-${row.tier}`}>{pluginTierLabel(row.tier)}{row.tier === "official" && <Check />}</span>
             {row.version !== undefined && <span className="mcp-badge">{row.version}</span>}
             {pinned && <span className="mcp-badge">pinned</span>}
           </div>

@@ -8,14 +8,14 @@ import { PromptQueue } from "./PromptQueue.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-async function mount(setup: (store: ReturnType<typeof createDesktopStore>) => void): Promise<{ element: HTMLElement; unmount(): Promise<void> }> {
+async function mount(setup: (store: ReturnType<typeof createDesktopStore>) => void): Promise<{ element: HTMLElement; store: ReturnType<typeof createDesktopStore>; unmount(): Promise<void> }> {
   const store = createDesktopStore();
   setup(store);
   const element = document.createElement("div");
   document.body.append(element);
   const root = createRoot(element);
   await act(async () => root.render(createElement(TabContext.Provider, { value: { tabId: "tab", store } }, createElement(PromptQueue, {}))));
-  return { element, unmount: async () => { await act(async () => root.unmount()); element.remove(); } };
+  return { element, store, unmount: async () => { await act(async () => root.unmount()); element.remove(); } };
 }
 
 function delivery(overrides: Partial<OrchestrationDelivery>): OrchestrationDelivery {
@@ -56,6 +56,39 @@ it("gives a queued system report the full text as its title", async () => {
   try {
     const row = view.element.querySelector<HTMLElement>(".prompt-queue-list .prompt-queue-item")!;
     expect(row.title).toBe("Child report with a very long body\nSystem report · delivered after this turn");
+  } finally { await view.unmount(); }
+});
+
+it("keeps the queue editor keyboard contract on the kit textarea: Enter saves, Escape cancels", async () => {
+  const view = await mount((store) => store.setState({
+    promptQueue: [{ id: "q1", text: "original", images: [] }],
+    queueEditDraft: { id: "q1", text: "edited text" },
+  }));
+  try {
+    const field = view.element.querySelector<HTMLTextAreaElement>(".prompt-queue-edit-textarea")!;
+    expect(field.value).toBe("edited text");
+    expect(field.getAttribute("aria-label")).toBe("Edit queued message 1");
+    await act(async () => {
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(view.store.getState().promptQueue[0]?.text).toBe("edited text");
+    expect(view.store.getState().queueEditDraft).toBeNull();
+  } finally { await view.unmount(); }
+});
+
+it("cancels the queue edit on Escape from the kit textarea without touching the queued text", async () => {
+  const view = await mount((store) => store.setState({
+    promptQueue: [{ id: "q1", text: "original", images: [] }],
+    queueEditDraft: { id: "q1", text: "edited text" },
+  }));
+  try {
+    const field = view.element.querySelector<HTMLTextAreaElement>(".prompt-queue-edit-textarea")!;
+    await act(async () => {
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(view.store.getState().queueEditDraft).toBeNull();
+    expect(view.store.getState().promptQueue[0]?.text).toBe("original");
+    expect(view.element.querySelector<HTMLElement>(".prompt-queue-text")!.textContent).toBe("original");
   } finally { await view.unmount(); }
 });
 

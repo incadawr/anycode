@@ -25,6 +25,7 @@
  * `snapshot.catalog` + `modelMenuItems` ModelPill.tsx/StartScreen.tsx already
  * use for a core session's model chip, reused here rather than re-derived.
  */
+import { Button, ChoiceControl, EmptyState, SelectControl } from "../ui/index.js";
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 import type { CodexProfileRecord, SettingsSnapshot } from "../../../shared/settings.js";
@@ -536,7 +537,7 @@ export function CodexRolloutImportDialog({
       <div className="mcp-dialog-body">
         <div className="settings-field-row">
           <span className="settings-field-label">Profile</span>
-          <select className="settings-field-select" value={profileId ?? ""} onChange={(event) => setProfileId(event.target.value || null)}>
+          <SelectControl className="settings-field-select" value={profileId ?? ""} onChange={(event) => setProfileId(event.target.value || null)}>
             <option value="" disabled>
               Choose a profile…
             </option>
@@ -545,24 +546,24 @@ export function CodexRolloutImportDialog({
                 {option.label}
               </option>
             ))}
-          </select>
+          </SelectControl>
         </div>
 
         {profileId !== null && (
           <div className="codex-rollout-list" data-rollouts-for={rolloutListProvenance({ profileId, listResult })}>
-            {listState.kind === "loading" && <div className="settings-mcp-empty">Loading sessions…</div>}
+            {listState.kind === "loading" && <div className="settings-mcp-empty" role="status">Loading sessions…</div>}
             {listState.kind === "error" && (
               <div className="settings-notice" role="alert">
                 {describeRolloutListFailure(listState.reason)}
               </div>
             )}
-            {listState.kind === "empty" && <div className="settings-mcp-empty">No Codex sessions found for this profile.</div>}
+            {listState.kind === "empty" && <EmptyState inline title="No Codex sessions found for this profile." />}
             {listState.kind === "loaded" && (
               <ul className="settings-mcp-list">
                 {listState.rollouts.map((entry) => (
                   <li key={entry.fileName} className="settings-mcp-row codex-rollout-row" data-file-name={entry.fileName}>
                     <label className="codex-rollout-row-label">
-                      <input type="radio" name="codex-rollout-pick" checked={selectedFileName === entry.fileName} onChange={() => selectRollout(entry.fileName)} />
+                      <ChoiceControl type="radio" name="codex-rollout-pick" checked={selectedFileName === entry.fileName} onChange={() => selectRollout(entry.fileName)} />
                       <span className="settings-mcp-name">{deriveRolloutRowLabel(entry)}</span>
                       <span className="codex-rollout-size">{formatRolloutSize(entry.sizeBytes)}</span>
                     </label>
@@ -578,7 +579,7 @@ export function CodexRolloutImportDialog({
 
         {selectedFileName !== null && (
           <div className="codex-rollout-preview" data-preview-for={rolloutPreviewProvenance({ selectedFileName, previewResult })}>
-            {previewState.kind === "loading" && <div className="settings-mcp-empty">Loading preview…</div>}
+            {previewState.kind === "loading" && <div className="settings-mcp-empty" role="status">Loading preview…</div>}
             {previewState.kind === "error" && (
               <div className="settings-notice" role="alert">
                 {describeRolloutStageFailure(previewState.reason)}
@@ -603,13 +604,13 @@ export function CodexRolloutImportDialog({
                 ))}
                 <div className="settings-field-row">
                   <span className="settings-field-label">Model for the new session</span>
-                  <select className="settings-field-select" value={model} onChange={(event) => setSelectedModel(event.target.value)}>
+                  <SelectControl className="settings-field-select" value={model} onChange={(event) => setSelectedModel(event.target.value)}>
                     {modelItems.map((item) => (
                       <option key={item.id} value={item.id}>
                         {item.name}
                       </option>
                     ))}
-                  </select>
+                  </SelectControl>
                 </div>
               </>
             )}
@@ -622,12 +623,12 @@ export function CodexRolloutImportDialog({
         )}
       </div>
       <div className="mcp-dialog-actions">
-        <button type="button" className="settings-button" onClick={onClose}>
+        <Button type="button" onClick={onClose}>
           Close
-        </button>
-        <button type="button" className="settings-button settings-button-primary" disabled={importDisabled(previewState.kind, importing, model)} onClick={() => void importAndOpen()}>
+        </Button>
+        <Button variant="primary" type="button" disabled={importDisabled(previewState.kind, importing, model)} onClick={() => void importAndOpen()}>
           {importing ? "Importing…" : "Import & open"}
-        </button>
+        </Button>
       </div>
     </dialog>
   );

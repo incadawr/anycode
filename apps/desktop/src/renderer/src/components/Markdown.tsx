@@ -48,6 +48,7 @@ import {
   artifactChipState,
   type ConsentAttemptStatus,
 } from "./artifact-messages.js";
+import { Button, IconButton } from "../ui/index.js";
 import { Check, Copy } from "./icons.js";
 import { TabContext } from "../tab-context.js";
 import { PREVIEWABLE_DOC_EXTENSIONS } from "../../../shared/previewable.js";
@@ -933,7 +934,7 @@ function ArtifactPreview({ path, alt }: { path: string; alt?: string }) {
 
   return (
     <span ref={rootRef} className="md-artifact" data-status={state.status}>
-      {state.status === "idle" && <button type="button" className="md-artifact-load" onClick={startLoad}>Load preview</button>}
+      {state.status === "idle" && <Button variant="ghost" className="md-artifact-load" onClick={startLoad}>Load preview</Button>}
       {state.status === "loading" && <span className="md-artifact-loading">Loading preview…</span>}
       {state.status === "ready" && (
         <img className="md-artifact-img" src={state.url} alt={label} onClick={openable ? open : undefined}
@@ -947,14 +948,15 @@ function ArtifactPreview({ path, alt }: { path: string; alt?: string }) {
           <span className="md-artifact-error">{chip.label}</span>
           {chip.showPath && <code className="md-artifact-path">{resolvedPath}</code>}
           {chip.showAllow && (
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="sm"
               className="md-artifact-btn"
               disabled={consentAttempt === "pending"}
               onClick={() => void allowPreview()}
             >
               {consentAttempt === "pending" ? "Allowing…" : "Allow preview"}
-            </button>
+            </Button>
           )}
         </>
       )}
@@ -964,11 +966,11 @@ function ArtifactPreview({ path, alt }: { path: string; alt?: string }) {
           {state.status === "ready" ? ` — ${state.dimensions ? `${state.dimensions} ` : ""}${formatBytes(state.sizeBytes)}` : ""}
         </span>
         <span className="md-artifact-actions">
-          {openable && chip.showOpen && <button type="button" className="md-artifact-btn" onClick={open}>Open</button>}
+          {openable && chip.showOpen && <Button variant="ghost" size="sm" className="md-artifact-btn" onClick={open}>Open</Button>}
           {chip.showReveal && (
-            <button type="button" className="md-artifact-btn" onClick={reveal}>
+            <Button variant="ghost" size="sm" className="md-artifact-btn" onClick={reveal}>
               Reveal
-            </button>
+            </Button>
           )}
           {actionError !== null && <span className="md-artifact-error">{actionError}</span>}
         </span>
@@ -996,7 +998,7 @@ function ArtifactReveal({ path }: { path: string }) {
   };
   return (
     <>
-      <button type="button" className="md-artifact-btn md-artifact-reveal-link" onClick={() => void reveal()}>Reveal in folder</button>
+      <Button variant="ghost" size="sm" className="md-artifact-btn md-artifact-reveal-link" onClick={() => void reveal()}>Reveal in folder</Button>
       {failure !== null && <span className="md-artifact-error">{failure}</span>}
     </>
   );
@@ -1055,15 +1057,13 @@ function CodeBlock({ code, langId, label }: { code: string; langId: string | nul
     <div className="md-codeblock">
       <div className="md-codeblock-head">
         {label && <span className="md-codeblock-lang">{label}</span>}
-        <button
-          type="button"
+        <IconButton
+          label="Copy code"
           className="md-codeblock-copy"
           data-copied={copied}
-          aria-label="Copy code"
+          icon={copied ? <Check /> : <Copy />}
           onClick={onCopy}
-        >
-          {copied ? <Check /> : <Copy />}
-        </button>
+        />
       </div>
       <pre className="md-codeblock-pre">
         <code>

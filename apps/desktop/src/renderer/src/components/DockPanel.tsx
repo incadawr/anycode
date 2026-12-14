@@ -1,3 +1,4 @@
+import { IconButton } from "../ui/index.js";
 /**
  * The right-side tabbed dock (docs/development/dock.md):
  * one column, one tab per side surface (preview:<id> / subagents / git), a
@@ -196,10 +197,9 @@ export function DockPanel({ mode, width, onToast, subagents, canSplitNow, splitT
                   {activity.done > 0 && <span className="dock-activity-dot dock-activity-done" aria-hidden="true" />}
                 </>}
               </button>
-              {splittable && <button
-                type="button"
+              {splittable && <IconButton
                 className={"dock-tab-split" + (pinned ? " dock-tab-split-active" : "")}
-                aria-label={`Split ${tab.title} right`}
+                label={`Split ${tab.title} right`}
                 title={pinned ? "Pinned to split pane" : reason ?? "Split right"}
                 data-split-for={tab.id}
                 disabled={!pinned && !splitAllowed}
@@ -213,21 +213,18 @@ export function DockPanel({ mode, width, onToast, subagents, canSplitNow, splitT
                   if (primary && primary.id !== activeTabId) focusDockTab(primary, tabId);
                   splitRight(tab.id, splitAllowed);
                 }}
-              >
-                <Split />
-              </button>}
-              <button
-                type="button"
+                icon={<Split />}
+              />}
+              <IconButton
                 className="dock-tab-close"
-                aria-label={`Close ${tab.title}`}
+                label={`Close ${tab.title}`}
                 title={`Close ${tab.title}`}
                 onClick={() => {
                   closeDockTab(tab, tabId, store);
                   if (tab.kind !== "preview") close(tab.id);
                 }}
-              >
-                <X />
-              </button>
+                icon={<X />}
+              />
             </div>
           );
         })}
@@ -241,15 +238,13 @@ export function DockPanel({ mode, width, onToast, subagents, canSplitNow, splitT
             <div key={tab.id} className={pinned ? "dock-split-pane" : "dock-split-pane-body"} data-split-tab-id={pinned ? tab.id : undefined} style={!active && !pinned ? { display: "none" } : undefined}>
               {pinned && <div className="dock-split-pane-header">
                 <span className="dock-tab-title">{tab.title}</span>
-                <button
-                  type="button"
+                <IconButton
                   className="dock-split-merge"
-                  aria-label="Merge split pane"
+                  label="Merge split pane"
                   title="Merge back into tabs"
                   onClick={() => mergeSplit()}
-                >
-                  <X />
-                </button>
+                  icon={<X />}
+                />
               </div>}
               <div className="dock-split-pane-body">{(tab.id !== "subagents" || active || pinned) && renderTabBody(tab, active)}</div>
             </div>

@@ -24,6 +24,8 @@ it("fails when the head baseline gains an entry and ignores layout exceptions", 
   run("init", "-q");
   run("config", "user.email", "t@example.test");
   run("config", "user.name", "t");
+  const controls = join(renderer, "raw-controls-baseline.json");
+  writeFileSync(controls, JSON.stringify(["Menu | button", "Menu | button"]));
   put(["t1", "t2"], ["o1"], {});
   run("add", "-A");
   run("commit", "-q", "-m", "base");
@@ -34,14 +36,17 @@ it("fails when the head baseline gains an entry and ignores layout exceptions", 
   expect(check(dir, "does-not-exist").notes).toEqual([]);
   // Only a genuinely absent file at an existing base is skipped.
   const empty = run("commit-tree", run("hash-object", "-t", "tree", "/dev/null"), "-m", "empty");
-  expect(check(dir, empty)).toEqual({ problems: [], notes: [expect.stringContaining("skipped"), expect.stringContaining("skipped")] });
+  expect(check(dir, empty)).toEqual({ problems: [], notes: [expect.stringContaining("skipped"), expect.stringContaining("skipped"), expect.stringContaining("skipped")] });
 
+  writeFileSync(controls, JSON.stringify(["Menu | button"]));
   put(["t1"], ["o1"], { "new layout": "documented layout reason" });
   expect(check(dir, base).problems).toEqual([]);
 
+  writeFileSync(controls, JSON.stringify(["Menu | button", "Menu | input"]));
   put(["t1", "t3"], ["o1", "o2"], {});
   expect(check(dir, base).problems.map((p: string) => p.replace(/^.*\/(?=[\w-]+\.json)/, ""))).toEqual([
     expect.stringContaining("typography-baseline.json: entry not in"),
+    expect.stringContaining("raw-controls-baseline.json: entry not in"),
     expect.stringContaining("overlay-baseline.json: entry not in"),
   ]);
 });

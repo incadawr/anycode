@@ -29,6 +29,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { TranscriptBlock } from "../store.js";
 import { COMPACTION_INSTRUCTION_MIRROR } from "../compaction-prompt.js";
+import { Button } from "../ui/index.js";
 import { Markdown } from "./Markdown.js";
 import { formatElapsed } from "./WorkingRow.js";
 import { Check, Chevron, Copy } from "./icons.js";
@@ -239,16 +240,17 @@ export function CompactionDetail({ block, id }: { block: CompactionBlock; id?: s
         <section className="compaction-section">
           <div className="compaction-section-head">
             <span className="compaction-section-title">Summary</span>
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="sm"
               className="compaction-copy"
               data-copied={copied}
               aria-label="Copy summary"
+              icon={copied ? <Check /> : <Copy />}
               onClick={onCopy}
             >
-              {copied ? <Check /> : <Copy />}
               {copied ? "Copied" : "Copy"}
-            </button>
+            </Button>
           </div>
           <div className="compaction-summary">
             <Markdown text={block.summary} />

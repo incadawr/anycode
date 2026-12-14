@@ -19,6 +19,7 @@
  * is what keeps every rule of this picker unit-testable in a `node`
  * environment that renders nothing.
  */
+import { MenuRow, MenuSurface } from "../ui/index.js";
 import { Fragment } from "react";
 import { ConnectionIcon } from "./ConnectionIcon.js";
 import type { CSSProperties, KeyboardEvent, MutableRefObject, ReactElement } from "react";
@@ -98,9 +99,8 @@ export function ModelDrillMenu(props: ModelDrillMenuProps): ReactElement {
     const tabIndex = index === focusIndex ? 0 : -1;
     if (row.kind === "group") {
       return (
-        <button
+        <MenuRow
           ref={attach}
-          type="button"
           role="menuitem"
           aria-haspopup="menu"
           tabIndex={tabIndex}
@@ -115,14 +115,13 @@ export function ModelDrillMenu(props: ModelDrillMenuProps): ReactElement {
           {row.subtitle !== undefined && <span className="start-model-row-sub">{row.subtitle}</span>}
           <span className="start-model-row-value">{row.count}</span>
           <Chevron className="start-model-row-chevron" />
-        </button>
+        </MenuRow>
       );
     }
     if (row.kind === "effort-open") {
       return (
-        <button
+        <MenuRow
           ref={attach}
-          type="button"
           role="menuitem"
           aria-haspopup="menu"
           tabIndex={tabIndex}
@@ -133,7 +132,7 @@ export function ModelDrillMenu(props: ModelDrillMenuProps): ReactElement {
           <span className="start-model-row-name">Effort</span>
           <span className="start-model-row-value">{modelDrillEffortLabel(row.value)}</span>
           <Chevron className="start-model-row-chevron" />
-        </button>
+        </MenuRow>
       );
     }
     const current = row.current;
@@ -141,9 +140,8 @@ export function ModelDrillMenu(props: ModelDrillMenuProps): ReactElement {
     const owned = row.kind === "effort" ? undefined : bindings?.find((b) => b.connectionId === row.connectionId)?.ownership[row.modelId];
     const priceLabel = model ? accountModelPrice(model, true) : undefined;
     return (
-      <button
+      <MenuRow
         ref={attach}
-        type="button"
         role="menuitemradio"
         aria-checked={current}
         tabIndex={tabIndex}
@@ -166,14 +164,13 @@ export function ModelDrillMenu(props: ModelDrillMenuProps): ReactElement {
         {row.kind === "popular" && !props.isCurrentConnection(row.connectionId) && (
           <span className="start-model-item-sub">{row.groupLabel}</span>
         )}
-      </button>
+      </MenuRow>
     );
   }
 
   return (
-    <div
+    <MenuSurface
       className={`start-model-menu${placement?.flipUp ? " start-model-menu-flipped" : ""}`}
-      role="menu"
       aria-label="Model"
       data-level={page.kind}
       onKeyDown={props.onKeyDown}
@@ -183,11 +180,11 @@ export function ModelDrillMenu(props: ModelDrillMenuProps): ReactElement {
           the chip allows — so a level shorter than that renders with no
           scrollbar at all (the owner's standing requirement). */}
       {page.kind !== "root" && (
-        <button type="button" className="start-model-back" onClick={props.onBack}>
+        <MenuRow className="start-model-back" onClick={props.onBack}>
           <Chevron className="start-model-back-chevron" />
           {page.kind === "group" && iconFor(page.connectionId)}
           {backLabel ?? "Models"}
-        </button>
+        </MenuRow>
       )}
       {/* the running-turn timing note (see the prop's doc). A
           plain line, not a row — it is not focusable and never enters the
@@ -216,8 +213,7 @@ export function ModelDrillMenu(props: ModelDrillMenuProps): ReactElement {
           the host handler out of it. Escape is deliberately NOT touched, so it
           still bubbles to the host and closes/backs out as before. */}
       {rows.length === 0 && page.kind === "root" && (
-        <button
-          type="button"
+        <MenuRow
           role="menuitem"
           className="start-model-item"
           ref={(el) => {
@@ -235,7 +231,7 @@ export function ModelDrillMenu(props: ModelDrillMenuProps): ReactElement {
         >
           <span className="start-model-item-check" aria-hidden="true" />
           <span className="start-model-item-name">Add connection</span>
-        </button>
+        </MenuRow>
       )}
       {rows.map((row, index) => {
         // The root's three sections are separated by hairlines; the levels
@@ -255,6 +251,6 @@ export function ModelDrillMenu(props: ModelDrillMenuProps): ReactElement {
           </Fragment>
         );
       })}
-    </div>
+    </MenuSurface>
   );
 }

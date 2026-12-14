@@ -8,6 +8,17 @@
  */
 import type { SVGProps } from "react";
 
+// Keep existing screen imports while sharing the kit's glyphs and geometry.
+export {
+  IconChevron as ChevronRight,
+  IconClose as X,
+  IconInfo as Info,
+  IconSearch as Search,
+  IconSpinner as Spinner,
+  IconSuccess as Check,
+  IconWarning as Warning,
+} from "../ui/index.js";
+
 type IconProps = SVGProps<SVGSVGElement>;
 
 /** Shared base: 16px viewBox, no fill, `currentColor` stroke, decorative. */
@@ -38,6 +49,14 @@ export function Plus(props: IconProps) {
       <path d="M8 3.25v9.5M3.25 8h9.5" />
     </Icon>
   );
+}
+
+export function Pause(props: IconProps) {
+  return <Icon {...props}><path d="M5.5 3.5v9M10.5 3.5v9" /></Icon>;
+}
+
+export function ChevronLeft(props: IconProps) {
+  return <Icon {...props}><path d="M10 4L6 8l4 4" /></Icon>;
 }
 
 /** Minus — centered horizontal bar (R14: skipped workflow step). */
@@ -159,15 +178,6 @@ export function Code(props: IconProps) {
   );
 }
 
-/** X — close. */
-export function X(props: IconProps) {
-  return (
-    <Icon {...props}>
-      <path d="M4 4l8 8M12 4l-8 8" />
-    </Icon>
-  );
-}
-
 /** ArrowUp — send. */
 export function ArrowUp(props: IconProps) {
   return (
@@ -240,25 +250,6 @@ export function Restore(props: IconProps) {
   );
 }
 
-/** Spinner — indeterminate progress (270° arc). Rotation comes from the
- *  shared `spin` keyframe: pair with the `icon-spin` class (app.css). */
-export function Spinner(props: IconProps) {
-  return (
-    <Icon {...props}>
-      <path d="M14 8a6 6 0 1 1-6-6" />
-    </Icon>
-  );
-}
-
-/** Check — selection marker / success confirmation. */
-export function Check(props: IconProps) {
-  return (
-    <Icon {...props}>
-      <path d="M3.5 8.5l3 3 6-7" />
-    </Icon>
-  );
-}
-
 /** Copy — duplicate to clipboard (front card over a tucked-behind sheet). */
 export function Copy(props: IconProps) {
   return (
@@ -275,38 +266,6 @@ export function Clear(props: IconProps) {
     <Icon {...props}>
       <circle cx="8" cy="8" r="5.75" />
       <path d="M3.95 3.95l8.1 8.1" />
-    </Icon>
-  );
-}
-
-/** Info — neutral/informational notice (ring + i: stem below, dot above). */
-export function Info(props: IconProps) {
-  return (
-    <Icon {...props}>
-      <circle cx="8" cy="8" r="6" />
-      <path d="M8 7.25v3.5" />
-      <circle cx="8" cy="5.1" r="0.95" fill="currentColor" stroke="none" />
-    </Icon>
-  );
-}
-
-/** Warning — attention/risk notice (triangle + !: stem high, dot low). */
-export function Warning(props: IconProps) {
-  return (
-    <Icon {...props}>
-      <path d="M8 2.75L14 13H2z" />
-      <path d="M8 6.25v2.75" />
-      <circle cx="8" cy="11.25" r="0.9" fill="currentColor" stroke="none" />
-    </Icon>
-  );
-}
-
-/** Search — magnifier (sidebar filter, R9). */
-export function Search(props: IconProps) {
-  return (
-    <Icon {...props}>
-      <circle cx="7.25" cy="7.25" r="3.75" />
-      <path d="M10 10l3 3" />
     </Icon>
   );
 }
@@ -512,8 +471,8 @@ export function Sparkle(props: IconProps) {
 export function Package(props: IconProps) {
   return (
     <Icon {...props}>
-      <path d="M8 2.5l5.25 2.75v5.5L8 13.5l-5.25-2.75v-5.5z" />
-      <path d="M2.75 5.25L8 8l5.25-2.75M8 8v5.5" />
+      <rect x="2" y="3" width="12" height="10" rx="1.5" />
+      <path d="M2 6h12M6.5 3v5.5L8 7.5l1.5 1V3" />
     </Icon>
   );
 }

@@ -22,6 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BackgroundTaskSnapshot } from "@anycode/core";
 import type { ReactNode } from "react";
 import { Fragment } from "react";
+import { Button } from "../ui/index.js";
 
 /* ------------------------------------------------------------------ mocks */
 
@@ -282,10 +283,11 @@ function renderRow(element: AnyElement | undefined): unknown {
   return (element.type as (props: Record<string, unknown>) => ReactNode)(element.props);
 }
 
+/** TaskRow actions are kit Buttons now, so match the component or a raw host button. */
 function findButtons(rowTree: unknown): AnyElement[] {
   const buttons: AnyElement[] = [];
   walk(rowTree, (element) => {
-    if (element.type === "button") {
+    if (element.type === "button" || element.type === Button) {
       buttons.push(element);
     }
   });
@@ -503,7 +505,8 @@ describe("BackgroundTasksPanel accordion + Stop affordance", () => {
     const running = runningTask();
     const tree = mountPanel([running]);
     const rowTree = renderRow(findRowElement(tree, "task-1"));
-    const stopRunning = findButtons(rowTree).filter((button) => (button.props.className as string).includes("background-tasks-stop"));
+    const isStop = (button: AnyElement): boolean => typeof button.props["aria-label"] === "string" && (button.props["aria-label"] as string).startsWith("Stop background task");
+    const stopRunning = findButtons(rowTree).filter(isStop);
     expect(stopRunning).toHaveLength(1);
     expect((stopRunning[0]!.props as { "aria-label": string })["aria-label"]).toBe("Stop background task npm run watch");
 
@@ -513,7 +516,7 @@ describe("BackgroundTasksPanel accordion + Stop affordance", () => {
     const updated = mountPanel([settled]);
     const rowTreeAfter = renderRow(findRowElement(updated, "task-1"));
     const buttonsAfter = findButtons(rowTreeAfter);
-    expect(buttonsAfter.filter((button) => (button.props.className as string).includes("background-tasks-stop"))).toHaveLength(0);
+    expect(buttonsAfter.filter(isStop)).toHaveLength(0);
     expect(buttonsAfter.filter((button) => button.props.children === "Output")).toHaveLength(1);
   });
 

@@ -1,6 +1,7 @@
+import { Chevron } from "./icons.js";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Button, Select } from "../ui/index.js";
+import { ToolbarButton, Button, Select } from "../ui/index.js";
 import type { EngineId } from "../../../shared/engines.js";
 import type { EngineModelChoice, EngineSwitchTarget } from "../../../shared/protocol.js";
 import type { SettingsSnapshot } from "../../../shared/settings.js";
@@ -72,7 +73,7 @@ export function EngineSwitchPicker() {
   const choices = engineSwitchChoices(current, ready, snapshot, models, claudeModels);
   const rect = trigger.current?.getBoundingClientRect();
   return <>
-    <span ref={trigger}><Button type="button" variant="ghost" size="sm" className="model-pill-chip" aria-label="Switch engine" aria-expanded={open} disabled={!idle || pending !== null} onClick={() => setOpen(value => !value)}>{current}{pending ? " · switching…" : " ▾"}</Button></span>
+    <span ref={trigger}><ToolbarButton variant="selector" className="model-pill-chip" aria-label="Switch engine" aria-expanded={open} disabled={!idle || pending !== null} onClick={() => setOpen(value => !value)}>{current}{pending ? " · switching…" : <Chevron />}</ToolbarButton></span>
     {open && createPortal(<div className="model-pill-popover" role="dialog" aria-label="Switch engine and model" style={{ position: "fixed", left: Math.max(8, Math.min(rect?.left ?? 8, window.innerWidth - 360)), bottom: window.innerHeight - (rect?.top ?? 40) + 8, width: 340, maxHeight: "70vh", overflowY: "auto", padding: 12, zIndex: 1000 }}>
       <p>{ENGINE_SWITCH_CONSEQUENCE}</p>
       <Select label="Target engine and model" aria-label="Target engine and model" value={selection} onChange={event => setSelection(event.target.value)} options={[

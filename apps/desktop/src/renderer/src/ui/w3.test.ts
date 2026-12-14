@@ -127,6 +127,19 @@ describe("EmptyState", () => {
     const { container } = mount(h(EmptyState, { title: "Empty", icon: h("svg", { "data-testid": "icon" }) }));
     expect(container.querySelector(".ak-empty__icon")!.getAttribute("aria-hidden")).toBe("true");
   });
+  it("renders the inline variant as a compact message without a heading", () => {
+    const { container } = mount(h(EmptyState, { inline: true, title: "No servers configured yet." }));
+    const message = container.querySelector(".ak-empty--inline")!;
+    expect(message.tagName).toBe("P");
+    expect(message.querySelector("h1,h2,h3,h4,h5,h6")).toBeNull();
+    expect(message.textContent).toBe("No servers configured yet.");
+    expect(accessibleName(message)).toBe("No servers configured yet.");
+  });
+  it("keeps the inline description inside the same message", () => {
+    const { container } = mount(h(EmptyState, { inline: true, title: "No matches.", description: "Try another query." }));
+    expect(container.querySelectorAll(".ak-empty--inline").length).toBe(1);
+    expect(container.querySelector(".ak-empty__desc")!.textContent).toBe("Try another query.");
+  });
   it("renders with and without an action", () => {
     const { container, render } = mount(h(EmptyState, { title: "Empty" }));
     expect(container.querySelector(".ak-empty__action")).toBeNull();

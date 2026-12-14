@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { Button, Checkbox, Field, IconButton, Input, Radio, RadioGroup, Select, Switch, Textarea } from "./index.js";
+import { Button, Checkbox, ChoiceControl, Field, IconButton, Input, Radio, RadioGroup, Select, Switch, Textarea } from "./index.js";
 import { accessibleName, byRole, click, createElement as h, key, mount } from "./ui.test-utils.js";
 
 const noop = () => {};
@@ -332,6 +332,40 @@ describe("Choice (W1)", () => {
     expect(radio.getAttribute("aria-checked")).toBe("true");
     expect((radio as HTMLInputElement).labels?.[0]?.textContent).toContain("Solo");
   });
+
+  it("renders a checkbox control for an external label", () => {
+    const { container } = mount(h("div", null,
+      h("label", { htmlFor: "external-checkbox" }, "Pets"),
+      h(ChoiceControl, { id: "external-checkbox", type: "checkbox" }),
+    ));
+    const box = byRole(container, "checkbox", "Pets") as HTMLInputElement;
+    expect(box.type).toBe("checkbox");
+    expect(box.classList.contains("ak-choice__control")).toBe(true);
+    expect(box.classList.contains("ak-choice__control--radio")).toBe(false);
+  });
+
+  it("renders a radio control for an external label and forwards native state", () => {
+    const changed = vi.fn();
+    const { container } = mount(h("div", null,
+      h("label", { htmlFor: "external-radio" }, "Ship it"),
+      h(ChoiceControl, { id: "external-radio", type: "radio", name: "confirm", value: "yes", checked: false, onChange: changed }),
+    ));
+    const radio = byRole(container, "radio", "Ship it") as HTMLInputElement;
+    expect(radio.classList.contains("ak-choice__control--radio")).toBe(true);
+    expect(radio.name).toBe("confirm");
+    expect(radio.value).toBe("yes");
+    click(radio);
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards a native ref through a choice control", () => {
+    let input: HTMLInputElement | null = null;
+    const { container } = mount(h(ChoiceControl, {
+      type: "checkbox",
+      ref: element => { input = element; },
+    }));
+    expect(input).toBe(container.querySelector("input"));
+  });
 });
 
 it("supports compact inputs and selects and a tall monospaced textarea", () => {
@@ -394,7 +428,7 @@ describe("style contract (W1)", () => {
   const css = readFileSync(kitFile("ui.css"), "utf8");
   const tokens = readFileSync(kitFile("../tokens.css"), "utf8");
 
-  it("keeps the switch geometry of .settings-switch (32x18, 12px thumb)", () => {
+  it("keeps the switch geometry of the legacy settings toggle (32x18, 12px thumb)", () => {
     expect(tokens).toMatch(/--switch-w:\s*2rem/);
     expect(tokens).toMatch(/--switch-h:\s*1\.125rem/);
     expect(tokens).toMatch(/--switch-knob:\s*0\.75rem/);

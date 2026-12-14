@@ -17,6 +17,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import type { WorkspaceTrustListResult, WorkspaceTrustListedFolder } from "../../../shared/workspace-trust.js";
+import { Button, EmptyState } from "../ui/index.js";
 
 /** Rows for the Settings list; empty array renders the muted empty state. */
 export function trustedFolderRows(
@@ -88,8 +89,8 @@ export function TrustedFoldersSection({ api }: TrustedFoldersSectionProps = {}) 
         next time a tab opens it. Open tabs keep their current state until restarted.
       </p>
 
-      {rows.length === 0 && !error && <div className="settings-rule-empty">No remembered folders.</div>}
-      {error && <div className="settings-rule-empty">{error}</div>}
+      {rows.length === 0 && !error && <EmptyState inline title="No remembered folders." />}
+      {error && <p className="settings-notice" role="alert">{error}</p>}
 
       {rows.length > 0 && (
         <ul className="settings-mcp-list">
@@ -101,13 +102,14 @@ export function TrustedFoldersSection({ api }: TrustedFoldersSectionProps = {}) 
               <span className="settings-page-description">
                 {trustingLabel(row.decision)} {new Date(row.decidedAt).toLocaleDateString()}
               </span>
-              <button
+              <Button
+                variant="danger"
                 type="button"
-                className="settings-button settings-button-danger trusted-folder-forget"
+                className="trusted-folder-forget"
                 onClick={() => void handleForget(row.key)}
               >
                 Forget
-              </button>
+              </Button>
             </li>
           ))}
         </ul>

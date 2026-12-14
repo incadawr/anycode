@@ -187,8 +187,8 @@ describe("header toggles", () => {
   // and the terminal toggle, so the two read as the same control.
   it("background tasks and terminal do not share one glyph", () => {
     const source = readFileSync(new URL("./SessionHeader.tsx", import.meta.url), "utf8");
-    const tasks = source.slice(source.indexOf('aria-label="Toggle background tasks"'), source.indexOf("</button>", source.indexOf('aria-label="Toggle background tasks"')));
-    const terminal = source.slice(source.indexOf('aria-label="Toggle terminal"'), source.indexOf("</button>", source.indexOf('aria-label="Toggle terminal"')));
+    const tasks = source.split('label="Toggle background tasks"')[1]!.split("<IconButton")[0];
+    const terminal = source.split('label="Toggle terminal"')[1]!.split("<IconButton")[0];
     expect(tasks).toContain("<TaskList />");
     expect(tasks).not.toContain("<Terminal />");
     expect(terminal).toContain("<Terminal />");

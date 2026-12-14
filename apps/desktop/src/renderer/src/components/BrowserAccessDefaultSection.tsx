@@ -7,6 +7,7 @@
 import { useStore } from "zustand";
 import type { AnycodeSettings, SettingsPatch } from "../../../shared/settings.js";
 import { useSettingsStore, type SettingsStoreApi } from "../settings-store.js";
+import { Switch } from "../ui/index.js";
 
 export const BROWSER_DEFAULT_LABEL = "Full browser access for new sessions";
 export const BROWSER_DEFAULT_WARNING =
@@ -33,27 +34,15 @@ export function BrowserAccessDefaultSection({ store = useSettingsStore }: { stor
   return (
     <section className="settings-section browser-access-default-section">
       <div className="settings-section-title">Browser</div>
-      <div className="settings-field">
-        <div className="settings-field-row">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={on}
-            aria-labelledby="settings-browser-full-access-caption"
-            className={`settings-switch${on ? " settings-switch-on" : ""}`}
-            disabled={readOnly}
-            onClick={() => {
-              void store.getState().setPatch(browserDefaultPatch(!on));
-            }}
-          >
-            <span className="settings-switch-thumb" />
-          </button>
-          <span id="settings-browser-full-access-caption" className="settings-switch-caption">
-            {BROWSER_DEFAULT_LABEL}
-          </span>
-        </div>
-        <p className="settings-page-description">{BROWSER_DEFAULT_WARNING}</p>
-      </div>
+      <Switch
+        label={BROWSER_DEFAULT_LABEL}
+        description={BROWSER_DEFAULT_WARNING}
+        checked={on}
+        disabled={readOnly}
+        onCheckedChange={(next) => {
+          void store.getState().setPatch(browserDefaultPatch(next));
+        }}
+      />
     </section>
   );
 }

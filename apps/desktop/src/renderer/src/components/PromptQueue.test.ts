@@ -71,9 +71,17 @@ describe("delivery status layout", () => {
     expect(tsx).toContain('<span className="prompt-queue-badge">Reviewed; delivery remains unconfirmed.</span>');
   });
 
-  it("lets delivery rows wrap and shrink badges instead of overflowing the card", () => {
-    expect(css).toMatch(/\.prompt-queue-item-delivery\s*\{[^}]*flex-wrap:\s*wrap/);
-    expect(css).toMatch(/\.prompt-queue-item-delivery \.prompt-queue-badge\s*\{[^}]*overflow-wrap:\s*anywhere/);
-    expect(css).toMatch(/\.prompt-queue-delivery-action\s*\{[^}]*border-radius:\s*var\(--r-full\)/);
+  it("keeps the delivery actions shrinkable and their labels wrappable inside the card", () => {
+    // Chrome (pill shape, type scale) is the kit's; this layout rule is the
+    // only prompt-queue rule left for the buttons.
+    expect(css).toMatch(/\.prompt-queue-delivery-action\s*\{[^}]*flex:\s*0 1 auto/);
+    expect(css).toMatch(/\.prompt-queue-delivery-action\s*\{[^}]*max-width:\s*100%/);
+    expect(css).toMatch(/\.prompt-queue-delivery-action\s*\{[^}]*white-space:\s*normal/);
+  });
+
+  it("keeps the queue editor's fixed geometry", () => {
+    expect(css).toMatch(/\.prompt-queue-edit-textarea\s*\{[^}]*min-height:\s*4\.5rem/);
+    expect(css).toMatch(/\.prompt-queue-edit-textarea\s*\{[^}]*max-height:\s*6rem/);
+    expect(css).toMatch(/\.prompt-queue-edit-textarea\s*\{[^}]*resize:\s*none/);
   });
 });

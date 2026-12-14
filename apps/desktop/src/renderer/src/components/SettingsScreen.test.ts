@@ -1399,8 +1399,8 @@ describe("wiring: the empty-menu action reaches the add drawer", () => {
       addConnectionRequest: 0,
       onAddConnectionConsumed: consumed,
     });
-    const search = findByProp(first.tree, (props) => props.className === "settings-search-input")!;
-    (search.props.onChange as (event: { target: { value: string } }) => void)({ target: { value: "zzz-no-such-pane" } });
+    const search = findByProp(first.tree, (props) => props.label === "Search settings" && typeof props.onValueChange === "function")!;
+    (search.props.onValueChange as (value: string) => void)("zzz-no-such-pane");
     const filtered = first.rerender({
       store,
       initialPane: "tools",
@@ -1492,13 +1492,9 @@ describe("scope dropdown panes", () => {
 });
 
 describe("Tools pane layout", () => {
-  // A bare checkbox in a column stretched itself across the field and read as
-  // a centred box with no label beside it.
-  it("Adaptive turn budget is a labelled checkbox row, not a lone checkbox under a label", () => {
+  it("uses a labelled switch for Adaptive turn budget", () => {
     const source = readFileSync(new URL("./SettingsScreen.tsx", import.meta.url), "utf8");
-    expect(source).toContain('<label className="settings-field-checkbox">');
-    expect(source).toMatch(/<input type="checkbox" checked=\{adaptiveTurnBudget === true\}/);
-    expect(source).not.toContain('<span className="settings-field-label">Adaptive turn budget</span>');
+    expect(source).toMatch(/<Switch\s+label="Adaptive turn budget"[^>]+checked=\{adaptiveTurnBudget === true\}/);
   });
 });
 

@@ -28,7 +28,7 @@ import { goModelMatchesTransport, isAutomaticGo } from "../../../shared/provider
  * and stay in the field on refusal so the user can retry.
  */
 import { ConnectionIcon, CONNECTION_ICON_COLORS } from "./ConnectionIcon.js";
-import { Button, IconButton, Input } from "../ui/index.js";
+import { InputControl, SelectControl, ChoiceControl, Switch, Button, IconButton, Input, SegmentGroup, SegmentButton } from "../ui/index.js";
 import { useEffect, useId, useReducer, useRef, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
 import { findKnownModel, isGatewayProvider } from "@anycode/core/model-dictionary";
@@ -73,7 +73,7 @@ import {
   transportOptions,
   type CustomProviderBridge,
 } from "./SettingsScreen.js";
-import { X } from "./icons.js";
+import { Chevron, X } from "./icons.js";
 import { startModelEffortLevels } from "./start-model-picker.js";
 
 export function retainedModelSelection(open: boolean, draft: readonly string[], pending: string[] | null): string[] | null {
@@ -1387,23 +1387,21 @@ export interface MaxOutputSegmentedProps {
 export function MaxOutputSegmented({ value, custom, disabled, title, onSelect, onCustom }: MaxOutputSegmentedProps) {
   const selected = maxOutputSegmentSelection(value, custom);
   const segment = (id: string, onPress: () => void) => (
-    <button
+    <SegmentButton
       key={id}
-      type="button"
       data-segment={id}
-      className={`connection-drawer-segmented-btn${selected === id ? " connection-drawer-segmented-btn-selected" : ""}`}
       aria-pressed={selected === id}
       disabled={disabled}
       onClick={onPress}
     >
       {MAX_OUTPUT_SEGMENT_LABEL[id]}
-    </button>
+    </SegmentButton>
   );
   return (
-    <div className="connection-drawer-segmented" role="group" aria-label="Max output tokens" title={title}>
+    <SegmentGroup className="connection-drawer-segmented" aria-label="Max output tokens" title={title}>
       {MAX_OUTPUT_TOKEN_PRESETS.map((preset) => segment(preset.id, () => onSelect(preset.value)))}
       {segment("custom", onCustom)}
-    </div>
+    </SegmentGroup>
   );
 }
 
@@ -2560,7 +2558,7 @@ export function ConnectionDrawerFields({
   const labelField = (
     <label className="settings-field">
       <span className="settings-field-label">Label (optional)</span>
-      <input
+      <InputControl
         ref={labelInputRef}
         className="settings-field-input"
         type="text"
@@ -2603,7 +2601,7 @@ export function ConnectionDrawerFields({
       {isNewCustomEndpoint && noAuth ? "API key (not needed)" : "API key"}</label>
       {compactSubscription && subscriptionKeyUrl && <a className="welcome-key-link" href={subscriptionKeyUrl} target="_blank" rel="noreferrer">Get your key ↗</a>}
     </div>
-    <input
+    <InputControl
       id={keyInputId}
       ref={secretInputRef}
       className="settings-field-input connection-drawer-create-key"
@@ -2655,26 +2653,26 @@ export function ConnectionDrawerFields({
         </div>}
       </div>;
     }
-    return <tr key={id}><th scope="row">{id}<small>{pricingMode === "subscription" ? (custom ? "Subscription · custom rate inactive" : "Subscription") : custom ? "Custom" : source}</small><button type="button" className="settings-button connection-drawer-rate-mode" disabled={readOnly || saving || pricingMode === "subscription"} aria-label={`${id} ${custom ? "use inherited price" : "set custom price"}`} onClick={() => { setModelRates(previous => { const next = { ...previous }; if (custom) delete next[id]; else next[id] = { ...inheritedDraft }; return next; }); setDirtyRates(previous => new Set(previous).add(id)); }}>{custom ? "Use inherited" : "Customize"}</button></th>
-      {([ ["input", "Input"], ["cachedInput", "Cached input"], ["output", "Output"], ["cacheWrite", "Cache write (optional)"] ] as const).map(([key, label]) => <td key={key}><input aria-label={`${id} ${label}`} className="settings-field-input" type="number" min="0" step="any" placeholder={key === "cacheWrite" ? "Not set" : "—"} value={pricingMode === "subscription" ? "" : draft[key]} disabled={readOnly || saving || pricingMode === "subscription" || !custom} onChange={(e) => { const value = e.target.value; setModelRates((previous) => ({ ...previous, [id]: { ...draft, [key]: value } })); setDirtyRates((previous) => new Set(previous).add(id)); }} /></td>)}
+    return <tr key={id}><th scope="row">{id}<small>{pricingMode === "subscription" ? (custom ? "Subscription · custom rate inactive" : "Subscription") : custom ? "Custom" : source}</small><Button size="sm" type="button" className="connection-drawer-rate-mode" disabled={readOnly || saving || pricingMode === "subscription"} aria-label={`${id} ${custom ? "use inherited price" : "set custom price"}`} onClick={() => { setModelRates(previous => { const next = { ...previous }; if (custom) delete next[id]; else next[id] = { ...inheritedDraft }; return next; }); setDirtyRates(previous => new Set(previous).add(id)); }}>{custom ? "Use inherited" : "Customize"}</Button></th>
+      {([ ["input", "Input"], ["cachedInput", "Cached input"], ["output", "Output"], ["cacheWrite", "Cache write (optional)"] ] as const).map(([key, label]) => <td key={key}><InputControl aria-label={`${id} ${label}`} className="settings-field-input" type="number" min="0" step="any" placeholder={key === "cacheWrite" ? "Not set" : "—"} value={pricingMode === "subscription" ? "" : draft[key]} disabled={readOnly || saving || pricingMode === "subscription" || !custom} onChange={(e) => { const value = e.target.value; setModelRates((previous) => ({ ...previous, [id]: { ...draft, [key]: value } })); setDirtyRates((previous) => new Set(previous).add(id)); }} /></td>)}
     </tr>;
   });
   const pricingBlock = (
       <section className={`connection-drawer-pricing${compactSubscription ? "" : " connection-drawer-band"}`} data-section={compactSubscription ? undefined : "04 · Money"} aria-label="Pricing">
         <div className="connection-drawer-pricing-heading">
           <span className="settings-field-label">Pricing · USD / 1M tokens <FieldHelp text={sharedBillingEndpoint ? SHARED_BILLING_ONELINER : PRICING_ONELINER} /></span>
-          <select aria-label="Billing mode" className="settings-field-select" value={pricingMode} disabled={readOnly} onChange={(e) => setPricingMode(e.target.value as "unset" | "catalog" | "subscription" | "rates")}>
+          <SelectControl aria-label="Billing mode" className="settings-field-select" value={pricingMode} disabled={readOnly} onChange={(e) => setPricingMode(e.target.value as "unset" | "catalog" | "subscription" | "rates")}>
             <option value="unset">{sharedBillingEndpoint ? "Unknown — choose how you are billed" : "Catalog or unknown"}</option>
             {sharedBillingEndpoint && <option value="catalog">Catalog API rate</option>}
             <option value="subscription">By subscription</option><option value="rates">Custom rates</option>
-          </select>
+          </SelectControl>
         </div>
         <div className={compactSubscription ? "connection-drawer-current-price" : "connection-drawer-pricing-scroll"}>
           {!compactSubscription && <table className="connection-drawer-pricing-table">
             <thead><tr><th scope="col">Model</th>{["Input", "Cached input", "Output", "Cache write (optional)"].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
             <tbody>
               <tr><th scope="row">Connection fallback <small>{pricingMode === "rates" ? "Custom" : pricingMode === "subscription" ? "Subscription" : "Catalog or unknown"}</small></th>
-                {([["Input", priceInput, setPriceInput], ["Cached input", priceCached, setPriceCached], ["Output", priceOutput, setPriceOutput], ["Cache write (optional)", priceWrite, setPriceWrite]] as const).map(([label, value, set]) => <td key={label}><input aria-label={`Connection fallback ${label}`} className="settings-field-input" type="number" min="0" step="any" value={value} placeholder={label.startsWith("Cache write") ? "Not set" : "—"} disabled={readOnly || pricingMode !== "rates"} onChange={(e) => set(e.target.value)} /></td>)}
+                {([["Input", priceInput, setPriceInput], ["Cached input", priceCached, setPriceCached], ["Output", priceOutput, setPriceOutput], ["Cache write (optional)", priceWrite, setPriceWrite]] as const).map(([label, value, set]) => <td key={label}><InputControl aria-label={`Connection fallback ${label}`} className="settings-field-input" type="number" min="0" step="any" value={value} placeholder={label.startsWith("Cache write") ? "Not set" : "—"} disabled={readOnly || pricingMode !== "rates"} onChange={(e) => set(e.target.value)} /></td>)}
               </tr>
               {modelPriceRows}
             </tbody>
@@ -2686,8 +2684,8 @@ export function ConnectionDrawerFields({
           {([["Input", priceInput, setPriceInput], ["Cached input", priceCached, setPriceCached], ["Output", priceOutput, setPriceOutput], ["Cache write (optional)", priceWrite, setPriceWrite]] as const).map(([label, value, set]) => <Input key={label} label={`Fallback ${label}`} aria-label={`Connection fallback ${label}`} className="settings-field-input" type="number" min="0" step="any" value={value} disabled={readOnly} onChange={e => set(e.target.value)} />)}
         </div>}
         {compactSubscription && pricingModelIds.some(id => id !== currentPricingModel) && <>
-          <Button type="button" aria-expanded={showAllPrices} onClick={() => setShowAllPrices(value => !value)}>{showAllPrices ? "Hide other models ▴" : `Show all models (${pricingModelIds.filter(id => id !== currentPricingModel).length} more) ▾`}</Button>
-          {showAllPrices && <div className="connection-drawer-price-list" aria-label="All models">{pricingModelIds.map(id => <Button type="button" className="settings-button" key={id} aria-pressed={id === currentPricingModel} disabled={readOnly} onClick={() => changeModel(id, id, undefined)}>{id}</Button>)}</div>}
+          <Button type="button" aria-expanded={showAllPrices} onClick={() => setShowAllPrices(value => !value)}>{showAllPrices ? "Hide other models" : `Show all models (${pricingModelIds.filter(id => id !== currentPricingModel).length} more)`}<Chevron style={{ transform: showAllPrices ? "rotate(180deg)" : undefined }} /></Button>
+          {showAllPrices && <div className="connection-drawer-price-list" aria-label="All models">{pricingModelIds.map(id => <Button type="button" key={id} aria-pressed={id === currentPricingModel} disabled={readOnly} onClick={() => changeModel(id, id, undefined)}>{id}</Button>)}</div>}
         </>}
 
       </section>
@@ -2715,7 +2713,7 @@ export function ConnectionDrawerFields({
 
       {!automaticGo && <label className="settings-field">
         <span className="settings-field-label">Transport</span>
-        <select
+        <SelectControl
           className="settings-field-select"
           value={transport}
           disabled={readOnly}
@@ -2732,7 +2730,7 @@ export function ConnectionDrawerFields({
               {TRANSPORT_LABEL[t]}
             </option>
           ))}
-        </select>
+        </SelectControl>
       </label>}
 
       {/* GitHub #15: opt-in implicit prompt caching, shown only for the two
@@ -2747,7 +2745,7 @@ export function ConnectionDrawerFields({
             <span className="settings-field-label">
               Prompt caching <FieldHelp text={PROMPT_CACHE_HELP} />
             </span>
-            <select
+            <SelectControl
               className="settings-field-select"
               value={promptCacheEnabled ? "implicit" : "off"}
               disabled={readOnly}
@@ -2755,7 +2753,7 @@ export function ConnectionDrawerFields({
             >
               <option value="off">Off (default)</option>
               <option value="implicit">Implicit · 30 minutes</option>
-            </select>
+            </SelectControl>
           </label>
             </>
       )}
@@ -2763,7 +2761,7 @@ export function ConnectionDrawerFields({
       {effectiveProviderId === "openrouter" && (
         <label className="settings-field">
           <span className="settings-field-label">OpenRouter providers</span>
-          <input className="settings-field-input" value={openRouterProviders} disabled={readOnly} onChange={e => setOpenRouterProviders(e.target.value)} placeholder="Provider slugs, comma-separated" />
+          <InputControl className="settings-field-input" value={openRouterProviders} disabled={readOnly} onChange={e => setOpenRouterProviders(e.target.value)} placeholder="Provider slugs, comma-separated" />
           <span className="settings-field-hint">Only these providers will be used; fallback is disabled. Leave empty for automatic routing.</span>
         </label>
       )}
@@ -2777,7 +2775,7 @@ export function ConnectionDrawerFields({
             <span className="settings-field-label">
               Request token usage <FieldHelp text={USAGE_HELP} />
             </span>
-            <select
+            <SelectControl
               className="settings-field-select"
               value={usageSelection}
               disabled={readOnly}
@@ -2786,7 +2784,7 @@ export function ConnectionDrawerFields({
               <option value="auto">Automatic (default)</option>
               <option value="on">On</option>
               <option value="off">Off</option>
-            </select>
+            </SelectControl>
           </label>
               {usageEnvHintText !== null && (
             <div className="settings-field-hint" role="note">
@@ -2820,7 +2818,7 @@ export function ConnectionDrawerFields({
           }}
         />
         {maxOutputInputShown && (
-          <input
+          <InputControl
             ref={maxOutputTokensInputRef}
             className="settings-field-input"
             aria-label="Max output tokens"
@@ -2852,7 +2850,7 @@ export function ConnectionDrawerFields({
             <span className="settings-field-label">
               Reasoning replay <FieldHelp text={REASONING_REPLAY_HELP} />
             </span>
-            <select
+            <SelectControl
               className="settings-field-select"
               value={replaySelection}
               disabled={readOnly || effectiveFormModel.trim() === ""}
@@ -2861,7 +2859,7 @@ export function ConnectionDrawerFields({
               <option value="auto">{reasoningReplayAutoLabel(targetConnection, effectiveFormModel.trim(), replayBaseUrl, replaySelection)}</option>
               <option value="on">On</option>
               <option value="off">Off</option>
-            </select>
+            </SelectControl>
             <span className="settings-field-hint">{REASONING_REPLAY_ONELINER}</span>
           </label>
           {replayEnvHintText !== null && (
@@ -2876,7 +2874,7 @@ export function ConnectionDrawerFields({
         <span className="settings-field-label">
           Context window (tokens) <FieldHelp text={CONTEXT_WINDOW_HELP} />
         </span>
-        <input
+        <InputControl
           ref={contextWindowTokensInputRef}
           className="settings-field-input"
           type="number"
@@ -2899,24 +2897,29 @@ export function ConnectionDrawerFields({
         </div>
       )}
 
-      {dictionaryMatch && <div className="settings-field">
-        <label><input type="checkbox" disabled={readOnly} checked={!catalogMatchDisabled} onChange={(e) => { setCatalogMatchDisabled(!e.target.checked); setCatalogMatchDirty(true); }} /> Recognized as {dictionaryMatch.name ?? dictionaryMatch.id} — use catalog defaults</label>
-        {!catalogMatchDisabled && dictionaryMatch.pricing && dictionaryMatch.pricing.tariff === undefined && <div className="settings-field-hint">Catalog reference for {dictionaryMatch.name ?? dictionaryMatch.id}: input ${dictionaryMatch.pricing.input}, cached input ${dictionaryMatch.pricing.cachedInput}{dictionaryMatch.pricing.cacheWrite !== undefined && <>, cache write ${dictionaryMatch.pricing.cacheWrite}</>}, output ${dictionaryMatch.pricing.output} per million tokens. Your endpoint may charge differently.</div>}
-      </div>}
+      {dictionaryMatch && (
+        <Switch
+          label={`Recognized as ${dictionaryMatch.name ?? dictionaryMatch.id} — use catalog defaults`}
+          description={!catalogMatchDisabled && dictionaryMatch.pricing && dictionaryMatch.pricing.tariff === undefined && <>Catalog reference for {dictionaryMatch.name ?? dictionaryMatch.id}: input ${dictionaryMatch.pricing.input}, cached input ${dictionaryMatch.pricing.cachedInput}{dictionaryMatch.pricing.cacheWrite !== undefined && <>, cache write ${dictionaryMatch.pricing.cacheWrite}</>}, output ${dictionaryMatch.pricing.output} per million tokens. Your endpoint may charge differently.</>}
+          disabled={readOnly}
+          checked={!catalogMatchDisabled}
+          onCheckedChange={(checked) => { setCatalogMatchDisabled(!checked); setCatalogMatchDirty(true); }}
+        />
+      )}
       {!knownCatalogModel && <label className="settings-field">
         <span className="settings-field-label">Reasoning support (this model)</span>
-        <select className="settings-field-input" aria-label="Reasoning support" disabled={readOnly}
+        <SelectControl className="settings-field-input" aria-label="Reasoning support" disabled={readOnly}
           value={reasoningSupported === false ? "off" : reasoningSupported || effortLevels.length > 0 ? "on" : "auto"} onChange={(e) => { setReasoningSupportedDirty(true); setReasoningSupported(e.target.value === "auto" ? undefined : e.target.value === "on"); if (e.target.value !== "on") { setEffortLevels([]); setEffortLevelsDirty(true); } }}>
           <option value="auto">Auto — catalog or provider metadata</option>
           <option value="on">Supported</option>
           <option value="off">Not supported</option>
-        </select>
+        </SelectControl>
       </label>}
       {!knownCatalogModel && (reasoningSupported || effortLevels.length > 0) && <fieldset className="settings-field">
         <legend className="settings-field-label">Supported effort levels (empty uses automatic levels)</legend>
         <div className="connection-drawer-effort-levels">
         {(["off", "low", "medium", "high", "xhigh", "max"] as ReasoningEffort[]).map((level) => <label key={level}>
-          <input type="checkbox" disabled={readOnly} checked={effortLevels.includes(level)} onChange={(e) => {
+          <ChoiceControl type="checkbox" disabled={readOnly} checked={effortLevels.includes(level)} onChange={(e) => {
             setEffortLevelsDirty(true);
             setReasoningSupported(true);
             setReasoningSupportedDirty(true);
@@ -2927,12 +2930,12 @@ export function ConnectionDrawerFields({
       </fieldset>}
       <label className="settings-field">
         <span className="settings-field-label">Reasoning effort (this model)</span>
-        <select className="settings-field-input" aria-label="Reasoning effort" disabled={readOnly}
+        <SelectControl className="settings-field-input" aria-label="Reasoning effort" disabled={readOnly}
           value={modelEffort} onChange={(e) => { setModelEffortDirty(true); setModelEffort(e.target.value as ReasoningEffort | ""); }}>
           <option value="">{editConnection?.reasoningEffort === undefined ? "Default" : `Default (connection: ${editConnection.reasoningEffort})`}</option>
           {(effectiveReasoningLevels ?? []).map((level) => <option key={level} value={level}>{level}</option>)}
           {modelEffort !== "" && !effectiveReasoningLevels?.includes(modelEffort) && <option value={modelEffort} disabled>{modelEffort} (unavailable)</option>}
-        </select>
+        </SelectControl>
       </label>
 
       {/* per-model image input. Three states: Auto
@@ -2945,7 +2948,7 @@ export function ConnectionDrawerFields({
         <span className="settings-field-label">
           Image input <FieldHelp text={IMAGE_INPUT_HELP} />
         </span>
-        <select
+        <SelectControl
           className="settings-field-input"
           value={imageInput}
           disabled={readOnly}
@@ -2954,7 +2957,7 @@ export function ConnectionDrawerFields({
           <option value="auto">{imageInputAutoLabel(imageInputHint)}</option>
           <option value="on">On</option>
           <option value="off">Off</option>
-        </select>
+        </SelectControl>
       </label>
       {/* shown while the live-modality feed rides the env. */}
       {imageInputFeedHint !== null && (
@@ -2989,7 +2992,7 @@ export function ConnectionDrawerFields({
       <h3>Identity</h3>
       <label className="settings-field">
         <span className="settings-field-label">Provider</span>
-        <select
+        <SelectControl
           className="settings-field-select"
           value={selectDisplayValue}
           disabled={readOnly || templateLocked}
@@ -3018,7 +3021,7 @@ export function ConnectionDrawerFields({
               </optgroup>
             ),
           )}
-        </select>
+        </SelectControl>
       </label>
 
       {/* NEW custom endpoint (pre-create): the record's own name/baseUrl/kind. */}
@@ -3026,7 +3029,7 @@ export function ConnectionDrawerFields({
         <div className="connection-drawer-custom-fields">
           <label className="settings-field">
             <span className="settings-field-label">Provider name</span>
-            <input
+            <InputControl
               className="settings-field-input"
               type="text"
               value={customName}
@@ -3038,7 +3041,7 @@ export function ConnectionDrawerFields({
           </label>
           <label className="settings-field">
             <span className="settings-field-label">Base URL</span>
-            <input
+            <InputControl
               className="settings-field-input"
               type="text"
               value={customBaseUrl}
@@ -3049,7 +3052,7 @@ export function ConnectionDrawerFields({
           </label>
           <label className="settings-field">
             <span className="settings-field-label">Kind</span>
-            <select
+            <SelectControl
               className="settings-field-select"
               value={customKind}
               disabled={readOnly}
@@ -3058,7 +3061,7 @@ export function ConnectionDrawerFields({
               <option value="openai-compatible">{customProviderKindLabel("openai-compatible")}</option>
               <option value="openai">{customProviderKindLabel("openai")}</option>
               <option value="anthropic">{customProviderKindLabel("anthropic")}</option>
-            </select>
+            </SelectControl>
           </label>
         </div>
       )}
@@ -3069,7 +3072,7 @@ export function ConnectionDrawerFields({
       {showBaseUrl && (
         <label className="settings-field">
           <span className="settings-field-label">Base URL</span>
-          <input
+          <InputControl
             className="settings-field-input"
             type="text"
             value={baseUrl}
@@ -3086,7 +3089,7 @@ export function ConnectionDrawerFields({
         <div className="settings-field">
           <label className="settings-field-label" htmlFor={modelInputId}>Model</label>
           <div className={compactSubscription ? "connection-drawer-model-line" : undefined}>
-          <input id={modelInputId} className="settings-field-input" type="text" list="welcome-model-suggestions"
+          <InputControl id={modelInputId} className="settings-field-input" type="text" list="welcome-model-suggestions"
             value={modelAfterCatalogPrefill(model, modelSuggestions)} disabled={readOnly}
             placeholder="Enter a model ID"
             onChange={(e) =>
@@ -3114,7 +3117,7 @@ export function ConnectionDrawerFields({
       {createdConnectionId === null && isNewCustomEndpoint && !selectedEntry && (
         <label className="settings-field">
           <span className="settings-field-label">Model</span>
-          <input className="settings-field-input" type="text"
+          <InputControl className="settings-field-input" type="text"
             value={model} disabled={readOnly}
             placeholder="Enter a model ID"
             onChange={(e) =>
@@ -3127,13 +3130,12 @@ export function ConnectionDrawerFields({
 
       </section>}
       {isNewCustomEndpoint && (
-        <label className="settings-field-checkbox connection-drawer-no-auth">
-          <input
-            type="checkbox"
+        <div className="connection-drawer-no-auth">
+          <Switch
+            label="This endpoint doesn't need an API key (local server, open proxy)"
             checked={noAuth}
             disabled={readOnly || transport === "anthropic-messages" || (transport === "" && customKind === "anthropic")}
-            onChange={(e) => {
-              const checked = e.target.checked;
+            onCheckedChange={(checked) => {
               setNoAuth(checked);
               setTransport(transportAfterNoAuthToggle(checked, transport));
               // Checking "no API key" clears any key already typed so a keyless
@@ -3144,8 +3146,7 @@ export function ConnectionDrawerFields({
               }
             }}
           />
-          <span>This endpoint doesn't need an API key (local server, open proxy)</span>
-        </label>
+        </div>
       )}
       {isNewCustomEndpoint && (transport === "anthropic-messages" || (transport === "" && customKind === "anthropic")) && (
         <div className="settings-field-hint" role="note">
@@ -3207,15 +3208,15 @@ export function ConnectionDrawerFields({
             }}>
               {error !== null && <p className="settings-notice" role="alert">{error}</p>}
               <div className="connection-drawer-model-heading"><strong>Choose models</strong><Button type="button" disabled={readOnly || fetchingModels} onClick={() => void doFetchModels()}>{fetchingModels ? "Fetching…" : "Refresh"}</Button></div>
-              <input className="settings-field-input" aria-label="Filter models" autoFocus placeholder="Filter models" value={modelFilter} onChange={e => setModelFilter(e.target.value)} />
+              <InputControl className="settings-field-input" aria-label="Filter models" autoFocus placeholder="Filter models" value={modelFilter} onChange={e => setModelFilter(e.target.value)} />
               <div className="connection-drawer-model-heading"><Button type="button" disabled={readOnly || fetchingModels} onClick={() => setVisibleModelDraft(current => mergeModelIds(current, filteredPickerModels))}>Select all</Button><Button type="button" disabled={readOnly || fetchingModels} onClick={() => setVisibleModelDraft(current => current.filter(id => !filteredPickerModels.includes(id)))}>Clear all</Button></div>
               <div className="connection-drawer-popup-list">
                 {filteredPickerModels.map(id => <div className="connection-drawer-popup-row" key={id}>
-                  <label><input type="checkbox" checked={visibleModelDraft.includes(id)} disabled={readOnly || fetchingModels} onChange={e => setVisibleModelDraft(current => e.target.checked ? mergeModelIds(current, [id]) : current.filter(item => item !== id))} /> {id}</label>
+                  <label><ChoiceControl type="checkbox" checked={visibleModelDraft.includes(id)} disabled={readOnly || fetchingModels} onChange={e => setVisibleModelDraft(current => e.target.checked ? mergeModelIds(current, [id]) : current.filter(item => item !== id))} /> {id}</label>
                   <Button size="sm" type="button" aria-label={`Set ${id} as default`} aria-pressed={draftDefaultModel === id} disabled={readOnly || fetchingModels} onClick={() => { setVisibleModelDraft(current => mergeModelIds(current, [id])); setDraftDefaultModel(id); }}>{draftDefaultModel === id ? "★" : "☆"}</Button>
                 </div>)}
               </div>
-              <div className="connection-drawer-popup-manual"><input className="settings-field-input" aria-label="Manual model ID" placeholder="Enter a model ID" value={manualModel} onChange={e => setManualModel(e.target.value)} /><Button type="button" className="connection-drawer-model-add" disabled={readOnly || normalizeModelId(manualModel) === null} onClick={() => { const id = normalizeModelId(manualModel); if (id) { setVisibleModelDraft(current => mergeModelIds(current, [id])); setManualModel(""); } }}>Add</Button></div>
+              <div className="connection-drawer-popup-manual"><InputControl className="settings-field-input" aria-label="Manual model ID" placeholder="Enter a model ID" value={manualModel} onChange={e => setManualModel(e.target.value)} /><Button type="button" className="connection-drawer-model-add" disabled={readOnly || normalizeModelId(manualModel) === null} onClick={() => { const id = normalizeModelId(manualModel); if (id) { setVisibleModelDraft(current => mergeModelIds(current, [id])); setManualModel(""); } }}>Add</Button></div>
               <div className="connection-drawer-model-heading"><span>{visibleModelDraft.length} selected</span><Button type="button" className="connection-drawer-model-done" disabled={readOnly || fetchingModels || visibleModelDraft.length === 0} onClick={() => {
                 modelSelectionRevision.current++;
                 const defaultModel = visibleModelDraft.includes(draftDefaultModel) ? draftDefaultModel : visibleModelDraft[0]!;
@@ -3267,7 +3268,7 @@ export function ConnectionDrawerFields({
                         actually exists to replace. */}
                     {credentialStatus?.set ? "Replace key (never displayed once saved)" : "API key"}
                   </span>
-                  <input
+                  <InputControl
                     ref={secretInputRef}
                     className="settings-field-input"
                     type="password"
@@ -3438,12 +3439,12 @@ export function ConnectionDrawer({ open, onClose, ...fieldsProps }: ConnectionDr
     >
       <div className="connection-drawer-header" inert={confirmDiscard || undefined} aria-hidden={confirmDiscard || undefined}>
         <span className="connection-drawer-title">{connectionDrawerTitle(fieldsProps.mode, createdId !== null)}</span>
-        <IconButton className="connection-drawer-close" label="Close" icon={<X aria-hidden="true" />} disabled={busy} onClick={requestClose} />
+        <IconButton className="connection-drawer-close" label="Close" icon={<X size={14} />} disabled={busy} onClick={requestClose} />
       </div>
       {/* Re-mounted (keyed) on every open so a prior connection's local form
           state (label/model/…) never leaks into the next Add/Edit — matches
           SettingsScreen's own `key={activePane}` remount discipline. */}
-      <div inert={confirmDiscard || undefined} aria-hidden={confirmDiscard || undefined}>
+      <div className="connection-drawer-scroll" inert={confirmDiscard || undefined} aria-hidden={confirmDiscard || undefined}>
       <ConnectionDrawerFields
         key={fieldsProps.editConnection?.id ?? "add"}
         {...fieldsProps}
@@ -3462,7 +3463,7 @@ export function ConnectionDrawer({ open, onClose, ...fieldsProps }: ConnectionDr
       {confirmDiscard && <div className="connection-drawer-discard" role="alertdialog" aria-modal="true" aria-labelledby="connection-discard-title">
         <p id="connection-discard-title">Discard unsaved changes?</p>
         <div className="settings-field-row">
-          <button ref={keepEditingRef} type="button" className="settings-button" onClick={() => setConfirmDiscard(false)}>Keep editing</button>
+          <Button ref={keepEditingRef} type="button" onClick={() => setConfirmDiscard(false)}>Keep editing</Button>
           <Button variant="danger" type="button" disabled={busy} onClick={() => { if (!busy) onClose(); }}>Discard changes</Button>
         </div>
       </div>}

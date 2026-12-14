@@ -63,7 +63,7 @@ async function input(selector,value) {
   await delay(120);
 }
 async function selectLabel(label,value) {
-  await evaluate(`(() => {const label=[...document.querySelectorAll('label.settings-field')].find(e=>e.querySelector('.settings-field-label')?.textContent.trim()===${JSON.stringify(label)});const el=label?.querySelector('select');if(!el)throw Error('select missing');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(el,${JSON.stringify(value)});el.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+  await evaluate(`(() => {const el=[...document.querySelectorAll('select')].find(select=>[...select.labels].some(label=>(label.querySelector('.settings-field-label')??label).textContent.trim()===${JSON.stringify(label)}));if(!el)throw Error('select missing');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(el,${JSON.stringify(value)});el.dispatchEvent(new Event('change',{bubbles:true}))})()`);
   await delay(200);
 }
 async function screenshot(name) {
@@ -192,7 +192,7 @@ try {
   await selectLabel("Provider","custom");
   await poll(()=>evaluate("!![...document.querySelectorAll('.connection-drawer label')].find(e=>e.textContent.includes('Provider name'))"));
   await selectLabel("Kind","anthropic");
-  assert(await evaluate("document.querySelector('.connection-drawer-no-auth input').disabled"),"Anthropic keyless toggle must be disabled");
+  assert(await evaluate("document.querySelector('.connection-drawer-no-auth button[role=switch]').disabled"),"Anthropic keyless toggle must be disabled");
   assert(await evaluate("document.querySelector('.connection-drawer').textContent.includes('always requires an API key')"));
   await screenshot("08-new-anthropic-no-key-light.png");
   console.log(`PASS independent connection editor acceptance; evidence: ${profile}`);

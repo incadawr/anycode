@@ -54,7 +54,8 @@ import { PreviewConsoleRow } from "./PreviewConsoleRow.js";
 import { ToolCallCard } from "./ToolCallCard.js";
 import { ToolCallStack } from "./ToolCallStack.js";
 import { WorkingRow, formatElapsed } from "./WorkingRow.js";
-import { Button } from "../ui/index.js";
+import { ArrowUp } from "./icons.js";
+import { Button, IconButton } from "../ui/index.js";
 import { formatBlockTime } from "../block-time.js";
 import { escapeSelector, findLaidOutAnchor, isLaidOut, type AnchorElementLike } from "../block-anchor.js";
 import { isOutcomeLost, settledStatus } from "../child-layout.js";
@@ -871,31 +872,33 @@ export function UsageLimitBlock({
         </div>
       )}
       {codexContinue !== undefined && !pickerOpen && (
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="sm"
           className="usage-limit-switch-account"
           onClick={() => void openPicker()}
         >
           Choose another account…
-        </button>
+        </Button>
       )}
       {codexContinue !== undefined && pickerOpen && (
         <div className="usage-limit-account-picker" role="group" aria-label="Continue on another Codex account">
           {loading && <div className="usage-limit-account-hint">Reading accounts…</div>}
           {choices?.map((account) => (
-            <button
+            <Button
               key={account.id}
-              type="button"
+              variant="secondary"
+              size="sm"
               className="usage-limit-account-choice"
               disabled={busyId !== null}
               onClick={() => void pick(account)}
             >
               {busyId === account.id ? "Opening…" : `Go to ${account.label}`}
-            </button>
+            </Button>
           ))}
-          <button type="button" className="usage-limit-switch-account" disabled={busyId !== null} onClick={() => setPickerOpen(false)}>
+          <Button variant="ghost" size="sm" className="usage-limit-switch-account" disabled={busyId !== null} onClick={() => setPickerOpen(false)}>
             Cancel
-          </button>
+          </Button>
         </div>
       )}
       {error !== null && <div className="usage-limit-account-hint">{error}</div>}
@@ -1621,14 +1624,14 @@ export function MessageList({
                 >
                   {formatLoopEndLine(block, Date.now())}
                   {showTryAgainButton(retry, block.id, connection) && (
-                    <button type="button" className="retry-try-again-button" onClick={onTryAgain}>
+                    <Button variant="secondary" size="sm" className="retry-try-again-button" onClick={onTryAgain}>
                       Try again
-                    </button>
+                    </Button>
                   )}
                   {showContinueButton(continueOffer, block.id, connection, promptQueueLength) && (
-                    <button type="button" className="continue-button" onClick={onContinue}>
+                    <Button variant="secondary" size="sm" className="continue-button" onClick={onContinue}>
                       Continue
-                    </button>
+                    </Button>
                   )}
                 </div>
               );
@@ -1703,23 +1706,21 @@ export function MessageList({
             data-block-id={retry.loopEndBlockId}
           >
             The last message failed before any response.
-            <button type="button" className="retry-try-again-button" onClick={onTryAgain}>
+            <Button variant="secondary" size="sm" className="retry-try-again-button" onClick={onTryAgain}>
               Try again
-            </button>
+            </Button>
           </div>
         )}
       </div>
       {/* Sibling of the role="log" column (not nested): SR never announces
           this chip as transcript content (design §3.1 spec c). */}
       {shouldShowJumpButton(follow, blocks.length) && (
-        <button
-          type="button"
+        <IconButton
+          label="Scroll to latest"
           className="jump-to-latest"
-          aria-label="Scroll to latest"
+          icon={<ArrowUp className="jump-to-latest-arrow" />}
           onClick={jumpToLatest}
-        >
-          ↓
-        </button>
+        />
       )}
       {/* the full-size internal viewer — last child of
           the root, a SIBLING of the role="log" column. follow-up:

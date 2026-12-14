@@ -7,6 +7,7 @@
  * Written through the generic `settings-set` patch; clearing sends the `""`
  * sentinel the settings-set gate defines (deepMerge cannot delete a key).
  */
+import { InputControl } from "../ui/index.js";
 import { useEffect, useState } from "react";
 import { useStore } from "zustand";
 import type { AnycodeSettings, SettingsPatch } from "../../../shared/settings.js";
@@ -99,7 +100,7 @@ export function ClaudeContextWindowSection({ store = useSettingsStore }: { store
       <div className="settings-section-title">Context window limit</div>
       <label className="settings-field">
         <span className="settings-field-label">{CLAUDE_CONTEXT_WINDOW_LABEL}</span>
-        <input
+        <InputControl
           className="settings-field-input"
           type="text"
           inputMode="numeric"

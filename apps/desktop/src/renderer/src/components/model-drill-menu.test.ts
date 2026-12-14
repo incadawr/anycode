@@ -9,6 +9,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { Fragment, createElement, type MutableRefObject, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { MenuRow, MenuSurface } from "../ui/index.js";
 import type { ModelDrillRow } from "./model-drill-rows.js";
 import { ModelDrillMenu, type ModelDrillMenuProps } from "./model-drill-menu.js";
 
@@ -78,11 +79,11 @@ function findButton(node: ReactNode, needle: string): ReactElement<ButtonProps> 
     return undefined;
   }
   const element = node as ReactElement<ButtonProps>;
-  if (element.type === "button" && textOf(element.props.children).includes(needle)) {
+  if (element.type === MenuRow && textOf(element.props.children).includes(needle)) {
     return element;
   }
   // Fragment and host/element wrappers both carry their children on props.
-  const recurseInto = element.type === Fragment || typeof element.type === "string" ? element.props.children : undefined;
+  const recurseInto = element.type === MenuSurface || element.type === Fragment || typeof element.type === "string" ? element.props.children : undefined;
   return recurseInto === undefined ? undefined : findButton(recurseInto as ReactNode, needle);
 }
 
@@ -91,7 +92,7 @@ describe("ModelDrillMenu — empty-root 'Add connection'", () => {
     const html = renderToStaticMarkup(createElement(ModelDrillMenu, baseProps()));
     expect(html).toContain("No connected providers yet.");
     expect(html).toContain("Add connection");
-    expect(html).toContain('class="start-model-item"');
+    expect(html).toContain('class="ak-popover__row start-model-item"');
     expect(html).toContain('role="menuitem"');
     expect(html).not.toContain("disabled");
   });

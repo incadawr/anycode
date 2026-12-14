@@ -25,7 +25,7 @@
  * the terminal and language servers do not receive a proxy URL that contains
  * credentials at all — the hint states exactly that split.
  */
-import { Button, Input, Select } from "../ui/index.js";
+import { Button, ChoiceControl, Input, Select, Switch } from "../ui/index.js";
 import { useState } from "react";
 import type { ProviderConnection, SecretStatus } from "../../../shared/settings.js";
 import type { ProxyCheckVerdict, ProxyProfile, ProxyProfileUpsertRequest } from "../../../shared/proxy.js";
@@ -555,7 +555,7 @@ export function ProxySection({
         <span className="settings-field-label">Mode</span>
         <div className="mcp-radio-row">
           <label>
-            <input
+            <ChoiceControl
               type="radio"
               name={`proxy-mode-${draft.id ?? "new"}`}
               checked={draft.mode === "system"}
@@ -565,7 +565,7 @@ export function ProxySection({
             <span>System proxy</span>
           </label>
           <label>
-            <input
+            <ChoiceControl
               type="radio"
               name={`proxy-mode-${draft.id ?? "new"}`}
               checked={manual}
@@ -601,15 +601,13 @@ export function ProxySection({
               onChange={(e) => patch({ port: e.target.value })}
         />
 
-          <label className="settings-field-checkbox">
-            <input
-              type="checkbox"
-              checked={draft.https}
-              disabled={readOnly}
-              onChange={(e) => patch({ https: e.target.checked })}
-            />
-            <span>HTTPS proxy (the connection to the proxy itself uses TLS)</span>
-          </label>
+          <Switch
+            label="HTTPS proxy"
+            description="Use TLS for the connection to the proxy itself."
+            checked={draft.https}
+            disabled={readOnly}
+            onCheckedChange={(https) => patch({ https })}
+          />
         </>
       )}
 

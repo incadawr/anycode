@@ -13,6 +13,7 @@ import type { CSSProperties } from "react";
 import type { ToolCallSnapshot } from "../store.js";
 import { computeDiff, type DiffHunk, type DiffLine } from "../diff/compute.js";
 import { highlightSource, type DiffTheme, type HighlightedLine } from "../diff/highlight.js";
+import { IconButton } from "../ui/index.js";
 import { useResolvedTheme } from "../theme.js";
 import { Check, Chevron, Copy } from "./icons.js";
 
@@ -263,15 +264,13 @@ export function DiffView({ before, after, path }: DiffViewProps) {
         {result.tooLargeForHighlight && (
           <span className="diff-view-badge diff-view-badge-warning">Large diff — highlighting disabled</span>
         )}
-        <button
-          type="button"
+        <IconButton
+          label="Copy file contents"
           className="diff-view-copy"
           data-copied={copied}
-          aria-label="Copy file contents"
+          icon={copied ? <Check /> : <Copy />}
           onClick={onCopy}
-        >
-          {copied ? <Check /> : <Copy />}
-        </button>
+        />
       </div>
       {expanded && (
         <div id={hunksId} className={`diff-view-hunks${userExpanded === true ? " disclosure-open" : ""}`}>

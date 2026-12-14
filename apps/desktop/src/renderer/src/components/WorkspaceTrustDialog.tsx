@@ -2,13 +2,15 @@
  * Project-trust dialog. Shown when the host reports that a
  * folder's own spawn declarations (project MCP servers, hooks, LSP servers,
  * project-tier plugin MCP) are waiting for a decision. Copy follows
- * BinaryTrustDialog: a native controlled <dialog>, Esc writes nothing.
+ * BinaryTrustDialog: a fully controlled kit `Modal` (`md`), Esc writes
+ * nothing, and a backdrop click does nothing.
  *
  * The answer is `{ tabId, decision }` only. Main resolves the folder and the
  * hash from the tab's own record, so this component never sends or displays a
  * hash, and the rows show command lines and env KEY names (never values).
  */
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
+import { Button, Modal } from "../ui/index.js";
 import { useOverlayFlag } from "../preview/overlay-flag.js";
 import { useTabStore, useTabStoreApi } from "../tab-context.js";
 import type { WorkspaceTrustRequest } from "../store.js";
@@ -58,24 +60,9 @@ export interface WorkspaceTrustDialogProps {
 }
 
 export function WorkspaceTrustDialog({ tabId, request, onDone }: WorkspaceTrustDialogProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
   const declineRef = useRef<HTMLButtonElement>(null);
   const open = request !== null;
   useOverlayFlag(open);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (open && !dialog.open) {
-      dialog.showModal();
-    } else if (!open && dialog.open) {
-      dialog.close();
-    }
-  }, [open]);
-
-  useEffect(() => {
-    if (open) declineRef.current?.focus();
-  }, [open]);
 
   if (!open) return null;
   const copy = describeWorkspaceTrust(request);
@@ -86,44 +73,40 @@ export function WorkspaceTrustDialog({ tabId, request, onDone }: WorkspaceTrustD
   };
 
   return (
-    <dialog
-      ref={dialogRef}
-      className="consent-dialog"
-      aria-label={copy.title}
-      data-workspace-trust-dialog="true"
-      data-trust-state={request.state}
-      onCancel={(event) => {
-        // Esc writes nothing; the question returns on the next ui_ready.
-        event.preventDefault();
-        onDone();
-      }}
+    <Modal
+      open
+      onClose={onDone}
+      title={copy.title}
+      size="md"
+      className="consent-dialog workspace-trust-dialog"
+      // Smoke probes `[data-workspace-trust-dialog][open]` on the dialog root.
+      data={{ "workspace-trust-dialog": true, "trust-state": request.state }}
+      initialFocusRef={declineRef}
+      closeOnScrimClick={false}
+      footer={
+        <>
+          <Button ref={declineRef} className="consent-decline-button" onClick={() => answer("deny")}>
+            {copy.buttons[2]}
+          </Button>
+          <Button className="consent-once-button" onClick={() => answer("once")}>
+            {copy.buttons[1]}
+          </Button>
+          <Button className="consent-accept-button" variant="primary" onClick={() => answer("trust")}>
+            {copy.buttons[0]}
+          </Button>
+        </>
+      }
     >
-      <div className="consent-dialog-header">
-        <span className="consent-dialog-title">{copy.title}</span>
-      </div>
-      <div className="consent-dialog-body">
-        <p>{copy.intro}</p>
-        {copy.changedLine !== null && <p>{copy.changedLine}</p>}
-        <ul>
-          {copy.rows.map((row) => (
-            <li key={row}>
-              <code>{row}</code>
-            </li>
-          ))}
-        </ul>
-      </div>
-      <div className="consent-dialog-actions">
-        <button ref={declineRef} type="button" onClick={() => answer("deny")}>
-          {copy.buttons[2]}
-        </button>
-        <button type="button" onClick={() => answer("once")}>
-          {copy.buttons[1]}
-        </button>
-        <button type="button" onClick={() => answer("trust")}>
-          {copy.buttons[0]}
-        </button>
-      </div>
-    </dialog>
+      <p>{copy.intro}</p>
+      {copy.changedLine !== null && <p>{copy.changedLine}</p>}
+      <ul>
+        {copy.rows.map((row) => (
+          <li key={row}>
+            <code>{row}</code>
+          </li>
+        ))}
+      </ul>
+    </Modal>
   );
 }
 

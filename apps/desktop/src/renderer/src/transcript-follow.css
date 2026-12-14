@@ -23,25 +23,29 @@
   transform: translateX(-50%);
   margin-inline: auto;
   z-index: 5;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   width: 2.25rem;
   height: 2.25rem;
-  border-radius: 999px;
-  border: 1px solid var(--border);
+  border-radius: var(--r-full);
+  border-color: var(--border);
   background: var(--bg-card);
-  color: var(--text);
-  font-size: 1rem;
-  line-height: 1;
-  cursor: pointer;
   box-shadow: var(--shadow-menu);
-  transition: transform 0.12s ease, background 0.12s ease;
+  transition: transform var(--dur-1) var(--ease-out);
 }
 
-.jump-to-latest:hover {
+.jump-to-latest-arrow {
+  transform: rotate(180deg);
+}
+
+/* The kit's translucent hover and pressed fills need a solid layer over chat text. */
+.jump-to-latest:hover:not(:disabled),
+.jump-to-latest:active:not(:disabled) {
+  --jump-tint: var(--bg-hover);
+  background: linear-gradient(var(--jump-tint), var(--jump-tint)), var(--bg-card);
   transform: translateX(-50%) translateY(-2px);
-  background: var(--bg-hover);
+}
+
+.jump-to-latest:active:not(:disabled) {
+  --jump-tint: var(--bg-active);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -49,7 +53,8 @@
     transition: none;
   }
 
-  .jump-to-latest:hover {
+  .jump-to-latest:hover:not(:disabled),
+  .jump-to-latest:active:not(:disabled) {
     transform: translateX(-50%);
   }
 }

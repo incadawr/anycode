@@ -9,6 +9,7 @@
 import type { KeyboardEvent } from "react";
 import { useTabStore, useTabStoreApi, useTabSend } from "../tab-context.js";
 import { canDismissRejectedDelivery, systemRetrySafe, type QueuedPrompt } from "../store.js";
+import { Button, IconButton, TextareaControl } from "../ui/index.js";
 import { X } from "./icons.js";
 
 /** "N img" badge for a queued item's attachment count; null when there are none. */
@@ -105,27 +106,27 @@ export function PromptQueue({ onRestore }: { onRestore?: (item: QueuedPrompt, de
         <span className="prompt-queue-badge">{statusText}</span>
         {item.images.length > 0 && <span className="prompt-queue-badge">{queueImageBadge(item.images.length)}</span>}
         {systemText !== null && <span className="prompt-queue-badge">{systemText}</span>}
-        {item.origin === "system" && item.status === "rejected" && !item.retryQueued && <button type="button" className="prompt-queue-delivery-action system-delivery-retry" disabled={connection !== "ready" || !systemRetrySafe(deliveries,item.requestId)} onClick={() => tabStore.getState().retryRejectedSystemDelivery(item.requestId)}>Retry rejected report</button>}
+        {item.origin === "system" && item.status === "rejected" && !item.retryQueued && <Button variant="secondary" size="sm" type="button" className="prompt-queue-delivery-action system-delivery-retry" disabled={connection !== "ready" || !systemRetrySafe(deliveries,item.requestId)} onClick={() => tabStore.getState().retryRejectedSystemDelivery(item.requestId)}>Retry rejected report</Button>}
         {item.origin === "system" && item.retryQueued && item.status === "rejected" && <span className="prompt-queue-badge">Retry requested.</span>}
-        {item.origin !== "system" && !item.payloadOmitted && item.requestId !== activeDeliveryId && (item.status === "unknown" || item.status === "rejected" || item.status === "conflict") && <button type="button" className="prompt-queue-delivery-action orchestration-delivery-restore" onClick={() => {
+        {item.origin !== "system" && !item.payloadOmitted && item.requestId !== activeDeliveryId && (item.status === "unknown" || item.status === "rejected" || item.status === "conflict") && <Button variant="secondary" size="sm" type="button" className="prompt-queue-delivery-action orchestration-delivery-restore" onClick={() => {
           const state = tabStore.getState();
           const current = state.orchestrationDeliveries.find(entry => entry.requestId === item.requestId);
           if (!current || state.restoredComposerDraft?.deliveryRequestId === current.requestId || (current.status !== "unknown" && current.status !== "rejected" && current.status !== "conflict")) return;
           if (onRestore?.({id:current.requestId,text:current.text,images:current.images,...(current.orchestrate ? {orchestrate:current.orchestrate} : {}),...(current.initialPicks ? {initialPicks:current.initialPicks} : {}),requiresRestore:true}, current.requestId) === true) {
             tabStore.setState((state) => ({orchestrationDeliveries:state.orchestrationDeliveries.map(entry => entry.requestId === current.requestId ? {...entry,restored:true} : entry)}));
           }
-        }}>Restore for review</button>}
-        {item.origin !== "system" && (item.status === "rejected" || item.status === "finished") && !item.payloadOmitted && <button type="button" className="prompt-queue-delivery-action orchestration-delivery-dismiss" onClick={() => {
+        }}>Restore for review</Button>}
+        {item.origin !== "system" && (item.status === "rejected" || item.status === "finished") && !item.payloadOmitted && <Button variant="secondary" size="sm" type="button" className="prompt-queue-delivery-action orchestration-delivery-dismiss" onClick={() => {
           const state = tabStore.getState();
           if (!canDismissRejectedDelivery(state, item.requestId)) {
             state.setNotice({ kind: "slash_command_rejected", text: "Finish or discard the linked draft and dependent attempts before dismissing this message." });
             return;
           }
           state.dismissRejectedDelivery(item.requestId);
-        }}>{item.status === "finished" ? "Dismiss finished message" : "Dismiss rejected message"}</button>}
-        {!item.reviewed && (item.status === "unknown" || item.status === "conflict") && <button type="button" className="prompt-queue-delivery-action orchestration-delivery-reviewed" onClick={() => {
+        }}>{item.status === "finished" ? "Dismiss finished message" : "Dismiss rejected message"}</Button>}
+        {!item.reviewed && (item.status === "unknown" || item.status === "conflict") && <Button variant="secondary" size="sm" type="button" className="prompt-queue-delivery-action orchestration-delivery-reviewed" onClick={() => {
           tabStore.setState((state) => ({orchestrationDeliveries:state.orchestrationDeliveries.map(entry => entry.requestId === item.requestId && (entry.status === "unknown" || entry.status === "conflict") ? {...entry,reviewed:true} : entry)}));
-        }}>Mark delivery reviewed</button>}
+        }}>Mark delivery reviewed</Button>}
         {item.reviewed && (item.status === "unknown" || item.status === "conflict") && <span className="prompt-queue-badge">Reviewed; delivery remains unconfirmed.</span>}
       </div>;
       })}
@@ -139,14 +140,18 @@ export function PromptQueue({ onRestore }: { onRestore?: (item: QueuedPrompt, de
                 : "Queue paused — turn was cancelled/failed"}
           </span>
           <div className="prompt-queue-paused-actions">
-            <button
+            <Button
+              variant="secondary"
+              size="sm"
               type="button"
               className="prompt-queue-resume"
               onClick={() => tabStore.getState().resumeQueue()}
             >
               Resume
-            </button>
-            <button
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
               type="button"
               className="prompt-queue-clear"
               onClick={() => {
@@ -155,7 +160,7 @@ export function PromptQueue({ onRestore }: { onRestore?: (item: QueuedPrompt, de
               }}
             >
               Clear
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -179,7 +184,7 @@ export function PromptQueue({ onRestore }: { onRestore?: (item: QueuedPrompt, de
               <li key={item.id} className="prompt-queue-item" title={queuedTitle}>
                 {editing?.id === item.id ? (
                   <div className="prompt-queue-edit">
-                    <textarea
+                    <TextareaControl
                       className="prompt-queue-edit-textarea"
                       aria-label={`Edit queued message ${ordinal}`}
                       value={editing.text}
@@ -191,12 +196,12 @@ export function PromptQueue({ onRestore }: { onRestore?: (item: QueuedPrompt, de
                       onKeyDown={(event) => handleEditKeyDown(event, item.id)}
                     />
                     <div className="prompt-queue-edit-actions">
-                      <button type="button" className="prompt-queue-save" onClick={() => saveEdit(item.id)}>
+                      <Button variant="primary" size="sm" type="button" className="prompt-queue-save" onClick={() => saveEdit(item.id)}>
                         Save
-                      </button>
-                      <button type="button" className="prompt-queue-cancel" onClick={cancelEdit}>
+                      </Button>
+                      <Button variant="secondary" size="sm" type="button" className="prompt-queue-cancel" onClick={cancelEdit}>
                         Cancel
-                      </button>
+                      </Button>
                     </div>
                   </div>
                 ) : (
@@ -206,11 +211,13 @@ export function PromptQueue({ onRestore }: { onRestore?: (item: QueuedPrompt, de
                     {badge !== null && <span className="prompt-queue-badge">{badge}</span>}
                     {item.retryOf && item.requiresRestore && <span className="prompt-queue-badge">Waiting for retry</span>}
                     {!item.retryOf && (item.orchestrate === "enable" || item.requiresRestore === true) && (
-                      <button type="button" className="prompt-queue-restore" onClick={() => {
+                      <Button variant="secondary" size="sm" type="button" className="prompt-queue-restore" onClick={() => {
                         if (onRestore?.(item,item.recoverySourceId) === true) remove(item);
-                      }}>Restore draft</button>
+                      }}>Restore draft</Button>
                     )}
-                    {!item.retryOf && <button
+                    {!item.retryOf && <Button
+                      variant="ghost"
+                      size="sm"
                       type="button"
                       className="prompt-queue-edit-button"
                       aria-label={`Edit queued message ${ordinal}`}
@@ -218,16 +225,13 @@ export function PromptQueue({ onRestore }: { onRestore?: (item: QueuedPrompt, de
                       onClick={() => startEdit(item)}
                     >
                       Edit
-                    </button>}
-                    <button
-                      type="button"
+                    </Button>}
+                    <IconButton
                       className="prompt-queue-delete"
-                      aria-label={`Delete queued message ${ordinal}`}
-                      title="Delete"
+                      label={`Delete queued message ${ordinal}`}
+                      icon={<X />}
                       onClick={() => remove(item)}
-                    >
-                      <X />
-                    </button>
+                    />
                   </>
                 )}
               </li>

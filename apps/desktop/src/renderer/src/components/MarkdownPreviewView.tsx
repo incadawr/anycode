@@ -42,6 +42,7 @@
  * `state.doc.sourceText` completely raw, unedited file content.
  */
 import { useCallback, useEffect, useMemo, useReducer, type ReactNode } from "react";
+import { IconButton, SegmentGroup, SegmentButton } from "../ui/index.js";
 import { Markdown, MdDocContext } from "./Markdown.js";
 import { Folder, Maximize, Refresh, Restore, X } from "./icons.js";
 import {
@@ -161,46 +162,33 @@ export function MarkdownPreviewView({ tabId, previewId, container, sourcePath, d
           {title}
         </span>
         {picker}
-        <div className="md-preview-view-mode-toggle" role="group" aria-label="View mode">
-          <button
-            type="button"
-            className={state.mode === "rendered" ? "md-preview-mode-btn active" : "md-preview-mode-btn"}
+        <SegmentGroup className="md-preview-view-mode-toggle" aria-label="View mode">
+          <SegmentButton
             aria-pressed={state.mode === "rendered"}
             title={mdViewModeLabel("rendered")}
             aria-label={mdViewModeLabel("rendered")}
             onClick={() => dispatch({ type: "TOGGLE" })}
           >
             Rendered
-          </button>
-          <button
-            type="button"
-            className={state.mode === "source" ? "md-preview-mode-btn active" : "md-preview-mode-btn"}
+          </SegmentButton>
+          <SegmentButton
             aria-pressed={state.mode === "source"}
             title={mdViewModeLabel("source")}
             aria-label={mdViewModeLabel("source")}
             onClick={() => dispatch({ type: "TOGGLE" })}
           >
             Source
-          </button>
-        </div>
-        <button type="button" className="md-preview-icon-btn" title="Reload" aria-label="Reload" onClick={reload}>
-          <Refresh />
-        </button>
-        <button type="button" className="md-preview-icon-btn" title="Reveal in folder" aria-label="Reveal in folder" onClick={reveal}>
-          <Folder />
-        </button>
-        <button
-          type="button"
+          </SegmentButton>
+        </SegmentGroup>
+        <IconButton label="Reload" className="md-preview-icon-btn" icon={<Refresh />} onClick={reload} />
+        <IconButton label="Reveal in folder" className="md-preview-icon-btn" icon={<Folder />} onClick={reveal} />
+        <IconButton
+          label={transferControl.label}
           className="md-preview-icon-btn"
-          title={transferControl.label}
-          aria-label={transferControl.label}
+          icon={transferControl.target === "window" ? <Maximize /> : <Restore />}
           onClick={onTransfer}
-        >
-          {transferControl.target === "window" ? <Maximize /> : <Restore />}
-        </button>
-        <button type="button" className="md-preview-icon-btn" title="Close preview" aria-label="Close preview" onClick={onClose}>
-          <X />
-        </button>
+        />
+        <IconButton label="Close preview" className="md-preview-icon-btn" icon={<X />} onClick={onClose} />
       </div>
       <div className="md-preview-view-body">
         {state.doc === null ? (

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createRef, type HTMLAttributes } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { Button, Drawer, MenuItem, Modal, Popover } from "./index.js";
+import { Button, Drawer, MenuItem, MenuRow, MenuSurface, Modal, Popover } from "./index.js";
 import { byRole, createElement as h, key, mount } from "./ui.test-utils.js";
 
 afterEach(()=>vi.restoreAllMocks());
@@ -18,6 +18,7 @@ it("Modal 3: initialFocusRef wins over autofocus and body order",()=>{const init
 it("Modal 3: data-autofocus precedes the first body control",()=>{const {container}=mount(h(Modal,{open:true,title:"Confirm",onClose:noop},h("button",null,"First"),h("button",{"data-autofocus":true},"Preferred")));expect(document.activeElement).toBe(byRole(container,"button","Preferred"));});
 it("Modal 3: focuses first body control, then Close for empty bodies",()=>{const {container,render}=mount(h(Modal,{open:true,title:"Confirm",onClose:noop},h(Button,null,"Run")));expect(document.activeElement).toBe(byRole(container,"button","Run"));render(h(Modal,{open:false,title:"Confirm",onClose:noop}));render(h(Modal,{open:true,title:"Confirm",onClose:noop},"Empty"));expect(document.activeElement).toBe(byRole(container,"button","Close"));});
 it("Modal 4: layout belongs to CSS and supports wide/className",()=>{const {container}=mount(h(Modal,{open:true,title:"Confirm",onClose:noop,wide:true,className:"extra"}));const dialog=container.querySelector("dialog")!;expect(dialog.getAttribute("style")).toBeNull();expect(dialog.classList.contains("ak-modal--wide")).toBe(true);expect(dialog.classList.contains("extra")).toBe(true);expect(dialog.querySelector(".ak-modal__heading")?.getAttribute("style")).toBeNull();});
+it("Modal 4b: forwards data-* hooks on the dialog root, stringified, skipping undefined",()=>{const {container}=mount(h(Modal,{open:true,title:"Confirm",onClose:noop,data:{"workspace-trust-dialog":true,"trust-state":"changed","skip-me":undefined}}));const dialog=container.querySelector("dialog")!;expect(dialog.getAttribute("data-workspace-trust-dialog")).toBe("true");expect(dialog.getAttribute("data-trust-state")).toBe("changed");expect(dialog.hasAttribute("data-skip-me")).toBe(false);});
 it("Modal 5: calls showModal and exposes dialog name and description",()=>{
   const show=vi.fn(function(this:HTMLDialogElement){this.open=true;});
   Object.defineProperty(HTMLDialogElement.prototype,"showModal",{configurable:true,value:show});
@@ -109,4 +110,20 @@ for (const kind of ["Modal", "Drawer"] as const) it(`Escape closes a popover ins
   const {container}=mount(kind === "Modal" ? h(Modal,props,menu(closeMenu)) : h(Drawer,props,menu(closeMenu)));
   const row=byRole(container,"menuitem","A"); row.focus(); key("Escape",row);
   expect(closeMenu).toHaveBeenCalledOnce(); expect(closeParent).not.toHaveBeenCalled();
+});
+
+it("controlled menus preserve refs, selection semantics and the owner's focus order", () => {
+  const root = createRef<HTMLDivElement>();
+  const row = createRef<HTMLButtonElement>();
+  const onKeyDown = vi.fn();
+  const { container } = mount(h(MenuSurface, { ref: root, "aria-label": "Modes", onKeyDown },
+    h(MenuRow, { role: "menuitemradio", "aria-checked": true, tabIndex: 0, ref: row }, "Build"),
+    h(MenuRow, { role: "menuitemcheckbox", "aria-checked": false, disabled: true }, "Orchestrate")));
+  expect(byRole(container, "menu", "Modes")).toBe(root.current);
+  expect(byRole(container, "menuitemradio", "Build")).toBe(row.current);
+  expect(row.current?.tabIndex).toBe(0);
+  expect(row.current?.getAttribute("aria-checked")).toBe("true");
+  expect(byRole(container, "menuitemcheckbox", "Orchestrate").hasAttribute("disabled")).toBe(true);
+  key("ArrowDown", row.current!);
+  expect(onKeyDown).toHaveBeenCalledOnce();
 });

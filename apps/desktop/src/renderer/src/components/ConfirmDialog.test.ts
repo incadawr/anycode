@@ -1,38 +1,24 @@
 /**
- * tests for the presentational ConfirmDialog. Same jsdom-free
- * discipline as ToolCallStack.test.ts: `react-dom/server`'s
- * `renderToStaticMarkup` walks the React tree to an HTML string, so it works
- * under this package's plain "node" vitest environment. For the event-prop
- * wiring (Confirm/Cancel/Esc/backdrop), React's useEffect/useRef and
- * useOverlayFlag are locally mocked (vi.mock, other exports retained) so
- * invoking ConfirmDialog as a plain function returns its element tree with
- * the real event props attached — they are then invoked directly. No DOM
- * dependency is introduced.
+ * Tests for the presentational ConfirmDialog, now a kit `Modal` (`sm`) with
+ * `Button` actions. Two layers:
+ *  - static markup via `react-dom/server` (structure, a11y wiring, copy);
+ *  - a jsdom mount that drives the real semantics the callers rely on:
+ *    Cancel armed first, click/Esc/backdrop report Cancel, Confirm alone
+ *    reports Confirm, a fresh request re-arms Cancel, focus returns to the
+ *    opener, and nothing is reported for a null request.
  */
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
-import { createElement } from "react";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ConfirmDialog, isBackdropClick, runDialogCancel, type ConfirmDialogRequest } from "./ConfirmDialog.js";
-
-vi.mock("react", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("react")>();
-  // ONE shared ref holder for the module, pointed at a per-test value via
-  // __setRefValue — ConfirmDialog's useRef calls observe it, so a test can
-  // make the dialog ref equal a known element and drive the backdrop branch.
-  const sharedRef = { current: null as unknown };
-  return {
-    ...actual,
-    useEffect: () => {},
-    useRef: () => sharedRef,
-    __setRefValue: (value: unknown) => {
-      sharedRef.current = value;
-    },
-  };
-});
 
 vi.mock("../preview/overlay-flag.js", () => ({
   useOverlayFlag: vi.fn(),
 }));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const request: ConfirmDialogRequest = {
   title: "Delete task",
@@ -51,24 +37,24 @@ function renderDialog(props: Partial<Parameters<typeof ConfirmDialog>[0]> = {}):
   );
 }
 
-describe("ConfirmDialog (SSR render)", () => {
+describe("ConfirmDialog (static markup)", () => {
   it("renders nothing for a null request", () => {
     expect(renderDialog({ request: null })).toBe("");
   });
 
-  it("renders the native dialog with aria-label, git-confirm classes, copy and both buttons", () => {
+  it("renders the kit modal with the title, body, accessible name and both actions", () => {
     const html = renderDialog();
-    expect(html).toContain("git-confirm-dialog");
-    expect(html).toContain('aria-label="Delete task"');
-    expect(html).toContain("git-confirm-header");
-    expect(html).toContain("git-confirm-title");
-    expect(html).toContain("git-confirm-body");
-    expect(html).toContain("git-confirm-actions");
+    expect(html).toContain("ak-modal ak-modal--sm");
+    expect(html).toContain('aria-modal="true"');
+    expect(html).toContain("aria-labelledby=");
+    expect(html).toContain(">Delete task</h2>");
     expect(html).toContain("Delete “Fix login” permanently? This cannot be undone.");
-    expect(html).toContain('class="git-confirm-cancel"');
+    expect(html).toContain("ak-btn--danger");
     expect(html).toContain(">Cancel<");
-    expect(html).toContain('class="git-confirm-confirm"');
     expect(html).toContain(">Delete<");
+    // The legacy hand-rolled dialog markup is gone.
+    expect(html).not.toContain("git-confirm-dialog");
+    expect(html).not.toContain("git-confirm-actions");
   });
 
   // GitHub #33: "Wait" names declining better than "Cancel" when the action is
@@ -100,117 +86,153 @@ describe("isBackdropClick", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Event-prop wiring against the ACTUAL rendered component (mocked hooks).
-// ConfirmDialog is invoked as a plain function and its returned element tree
-// traversed, so the REAL event props are invoked — not just the helpers.
+// Mounted wiring: the real Modal/Button event paths.
 
-type AnyProps = Record<string, unknown> & { children?: unknown };
-type TestElement = { type: unknown; props: AnyProps };
-
-function findElements(element: unknown, visit: (el: TestElement) => void): void {
-  if (!element || typeof element !== "object") {
-    return;
-  }
-  const candidate = element as { type?: unknown; props?: AnyProps };
-  if (typeof candidate.type === "string" || typeof candidate.type === "function") {
-    visit(candidate as TestElement);
-  }
-  const children = candidate.props?.children;
-  if (Array.isArray(children)) {
-    for (const child of children) {
-      findElements(child, visit);
-    }
-  } else if (children !== undefined && children !== null && typeof children === "object") {
-    findElements(children, visit);
-  }
+interface Mounted {
+  container: HTMLDivElement;
+  dialog: HTMLDialogElement;
+  cancel: HTMLButtonElement;
+  confirm: HTMLButtonElement;
+  rerender(next: Partial<Parameters<typeof ConfirmDialog>[0]>): Promise<void>;
+  unmount(): Promise<void>;
 }
 
-function findDialog(root: unknown): TestElement | null {
-  let found: TestElement | null = null;
-  findElements(root, (el) => {
-    if (found === null && el.type === "dialog") {
-      found = el;
-    }
-  });
-  return found;
+async function mount(initial: Partial<Parameters<typeof ConfirmDialog>[0]> = {}): Promise<Mounted> {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  let props: Parameters<typeof ConfirmDialog>[0] = {
+    request,
+    onConfirm: () => {},
+    onCancel: () => {},
+    ...initial,
+  };
+  const render = (next: typeof props) => act(async () => root.render(createElement(ConfirmDialog, next)));
+  await render(props);
+  const dialog = container.querySelector("dialog");
+  const cancel = container.querySelector<HTMLButtonElement>(".ak-modal__foot button");
+  const confirm = [...container.querySelectorAll<HTMLButtonElement>(".ak-modal__foot button")].at(-1);
+  if (!dialog || !cancel || !confirm) {
+    throw new Error("confirm dialog did not render its kit modal actions");
+  }
+  return {
+    container,
+    dialog,
+    cancel,
+    confirm,
+    async rerender(next) {
+      props = { ...props, ...next };
+      await render(props);
+    },
+    async unmount() {
+      await act(async () => root.unmount());
+      container.remove();
+    },
+  };
 }
 
-function findButton(root: unknown, className: string): TestElement | null {
-  let found: TestElement | null = null;
-  findElements(root, (el) => {
-    if (found === null && el.type === "button" && el.props.className === className) {
-      found = el;
+describe("ConfirmDialog behavior (mounted)", () => {
+  it("arms Cancel first and never the destructive action", async () => {
+    const onConfirm = vi.fn();
+    const view = await mount({ onConfirm });
+    try {
+      expect(document.activeElement).toBe(view.cancel);
+      expect(view.cancel.textContent).toBe("Cancel");
+      expect(view.confirm.textContent).toBe("Delete");
+      expect(onConfirm).not.toHaveBeenCalled();
+    } finally {
+      await view.unmount();
     }
   });
-  return found;
-}
 
-describe("ConfirmDialog event wiring (mocked hooks, real event props)", () => {
-  it("Confirm button fires onConfirm once and never onCancel", async () => {
+  it("reports Confirm once from the danger button and never Cancel", async () => {
     const onConfirm = vi.fn();
     const onCancel = vi.fn();
-    const react = (await import("react")) as unknown as { __setRefValue: (value: unknown) => void };
-    const { ConfirmDialog: Comp } = await import("./ConfirmDialog.js");
-    react.__setRefValue(null);
-    const root = Comp({ request, onConfirm, onCancel });
-    const confirmBtn = findButton(root, "git-confirm-confirm");
-    expect(confirmBtn).not.toBeNull();
-    (confirmBtn!.props.onClick as () => void)();
-    expect(onConfirm).toHaveBeenCalledTimes(1);
-    expect(onCancel).not.toHaveBeenCalled();
+    const view = await mount({ onConfirm, onCancel });
+    try {
+      await act(async () => view.confirm.click());
+      expect(onConfirm).toHaveBeenCalledTimes(1);
+      expect(onCancel).not.toHaveBeenCalled();
+    } finally {
+      await view.unmount();
+    }
   });
 
-  it("Cancel button fires onCancel once and never onConfirm", async () => {
+  it("reports Cancel once from the declining button and Esc, and never Confirm", async () => {
     const onConfirm = vi.fn();
     const onCancel = vi.fn();
-    const react = (await import("react")) as unknown as { __setRefValue: (value: unknown) => void };
-    const { ConfirmDialog: Comp } = await import("./ConfirmDialog.js");
-    react.__setRefValue(null);
-    const root = Comp({ request, onConfirm, onCancel });
-    const cancelBtn = findButton(root, "git-confirm-cancel");
-    expect(cancelBtn).not.toBeNull();
-    (cancelBtn!.props.onClick as () => void)();
-    expect(onCancel).toHaveBeenCalledTimes(1);
-    expect(onConfirm).not.toHaveBeenCalled();
+    const view = await mount({ onConfirm, onCancel });
+    try {
+      await act(async () => view.cancel.click());
+      expect(onCancel).toHaveBeenCalledTimes(1);
+      expect(onConfirm).not.toHaveBeenCalled();
+
+      await act(async () => view.dialog.dispatchEvent(new Event("cancel", { cancelable: true })));
+      expect(onCancel).toHaveBeenCalledTimes(2);
+      expect(onConfirm).not.toHaveBeenCalled();
+    } finally {
+      await view.unmount();
+    }
   });
 
-  it("dialog onCancel prevents default and reports cancel once", async () => {
+  it("treats a backdrop click as Cancel but ignores clicks that bubbled from the body", async () => {
     const onConfirm = vi.fn();
     const onCancel = vi.fn();
-    const react = (await import("react")) as unknown as { __setRefValue: (value: unknown) => void };
-    const { ConfirmDialog: Comp } = await import("./ConfirmDialog.js");
-    react.__setRefValue(null);
-    const root = Comp({ request, onConfirm, onCancel });
-    const dialog = findDialog(root);
-    expect(dialog).not.toBeNull();
-    const preventDefault = vi.fn();
-    (dialog!.props.onCancel as (event: { preventDefault(): void }) => void)({ preventDefault });
-    expect(preventDefault).toHaveBeenCalledTimes(1);
-    expect(onCancel).toHaveBeenCalledTimes(1);
-    expect(onConfirm).not.toHaveBeenCalled();
+    const view = await mount({ onConfirm, onCancel });
+    try {
+      const body = view.container.querySelector(".ak-modal__body");
+      expect(body).not.toBeNull();
+      body!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(onCancel).not.toHaveBeenCalled();
+
+      view.dialog.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(onCancel).toHaveBeenCalledTimes(1);
+      expect(onConfirm).not.toHaveBeenCalled();
+    } finally {
+      await view.unmount();
+    }
   });
 
-  it("dialog onClick cancels for a backdrop target and not for a child target", async () => {
-    const onConfirm = vi.fn();
+  it("re-arms Cancel and shows fresh copy when the request changes", async () => {
     const onCancel = vi.fn();
-    const react = (await import("react")) as unknown as { __setRefValue: (value: unknown) => void };
-    const { ConfirmDialog: Comp } = await import("./ConfirmDialog.js");
-    const dialogElement = { fake: "dialog-element" };
-    // Point the (shared) dialog ref at a known element: the dialog's own
-    // onClick then sees isBackdropClick(ref.current, event.target).
-    react.__setRefValue(dialogElement);
-    const root = Comp({ request, onConfirm, onCancel });
-    const dialog = findDialog(root);
-    expect(dialog).not.toBeNull();
-    const onClick = dialog!.props.onClick as (event: { target: unknown }) => void;
+    const view = await mount({ onCancel });
+    try {
+      view.confirm.focus();
+      expect(document.activeElement).toBe(view.confirm);
 
-    // Child target — a click that bubbled up from dialog content: no cancel.
-    onClick({ target: { fake: "child-element" } });
-    expect(onCancel).not.toHaveBeenCalled();
+      await view.rerender({
+        request: {
+          title: "Close tab",
+          body: "A turn is still running.",
+          confirmLabel: "Close anyway",
+          cancelLabel: "Wait",
+        },
+      });
 
-    // Backdrop target — the click's target IS the dialog element: cancel.
-    onClick({ target: dialogElement });
-    expect(onCancel).toHaveBeenCalledTimes(1);
-    expect(onConfirm).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(view.cancel);
+      expect(view.cancel.textContent).toBe("Wait");
+      expect(view.confirm.textContent).toBe("Close anyway");
+      expect(view.container.textContent).toContain("A turn is still running.");
+      expect(onCancel).not.toHaveBeenCalled();
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it("returns focus to the opener once the request is cleared", async () => {
+    const trigger = document.createElement("button");
+    trigger.textContent = "open";
+    document.body.append(trigger);
+    trigger.focus();
+    const view = await mount();
+    try {
+      expect(document.activeElement).toBe(view.cancel);
+      await view.rerender({ request: null });
+      expect(view.container.querySelector("dialog")).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      await view.unmount();
+      trigger.remove();
+    }
   });
 });

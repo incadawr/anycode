@@ -21,7 +21,8 @@ import type { GitDestructiveIntent, GitDiffState, GitPanelView, GitPendingReques
 import { TabContext, useTabSend, useTabStore, useTabStoreApi } from "../tab-context.js";
 import { branchLockReason, useTabsStore } from "../tabs-store.js";
 import { GitDiffPane } from "./GitDiffPane.js";
-import { Chevron, Plus, Search, X } from "./icons.js";
+import { Chevron, Plus, X } from "./icons.js";
+import { Button, Checkbox, IconButton, InputControl, SearchInput, SelectControl, TextareaControl } from "../ui/index.js";
 
 const VIEWS: readonly GitPanelView[] = ["changes", "history", "diff"];
 const VIEW_LABELS: Record<GitPanelView, string> = { changes: "Changes", history: "History", diff: "Diff" };
@@ -107,15 +108,15 @@ function GitFileRow({
       {badge && <span className="git-file-badge">{badge}</span>}
       <span className="git-file-actions">
         {actions.map((action) => (
-          <button
+          <Button
             key={action.label}
-            type="button"
-            className={`git-btn${action.destructive ? " git-btn-destructive" : ""}`}
+            size="sm"
+            variant={action.destructive ? "danger" : "secondary"}
             disabled={action.disabled}
             onClick={action.onClick}
           >
             {action.label}
-          </button>
+          </Button>
         ))}
       </span>
     </div>
@@ -260,10 +261,9 @@ function GitFileNavigator({
 
   return (
     <aside className="git-file-navigator" aria-label="Changed files">
-      <label className="git-navigator-search">
-        <Search />
-        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter files…" aria-label="Filter changed files" />
-      </label>
+      <div className="git-navigator-search">
+        <SearchInput label="Filter changed files" placeholder="Filter files…" value={query} onValueChange={setQuery} />
+      </div>
       <div className="git-navigator-tree">
         {entries.length === 0 ? (
           <div className="git-navigator-empty">No matching files.</div>
@@ -343,9 +343,9 @@ function GitChangesView({ status, turnRunning, dispatch, onDiff }: ChangesViewPr
       <div className="git-changes-section">
         <div className="git-changes-section-header">
           <span>Staged ({staged.length})</span>
-          <button type="button" className="git-btn git-btn-link" onClick={handleUnstageAll} disabled={staged.length === 0}>
+          <Button size="sm" variant="ghost" onClick={handleUnstageAll} disabled={staged.length === 0}>
             Unstage all
-          </button>
+          </Button>
         </div>
         {staged.length === 0 ? (
           <div className="git-changes-empty">No staged changes.</div>
@@ -368,14 +368,14 @@ function GitChangesView({ status, turnRunning, dispatch, onDiff }: ChangesViewPr
       <div className="git-changes-section">
         <div className="git-changes-section-header">
           <span>Unstaged ({unstaged.length})</span>
-          <button
-            type="button"
-            className="git-btn git-btn-link git-btn-destructive"
+          <Button
+            size="sm"
+            variant="danger"
             onClick={handleDiscardAll}
             disabled={turnRunning || unstaged.length === 0}
           >
             Discard all
-          </button>
+          </Button>
         </div>
         {unstaged.length === 0 ? (
           <div className="git-changes-empty">No unstaged changes.</div>
@@ -410,19 +410,20 @@ function GitChangesView({ status, turnRunning, dispatch, onDiff }: ChangesViewPr
       </div>
 
       <div className="git-commit-form">
-        <textarea
+        <TextareaControl
           className="git-commit-message"
+          aria-label="Commit message"
           placeholder="Commit message"
           value={message}
           onChange={(event) => setMessage(event.target.value)}
         />
         <div className="git-commit-actions">
-          <button type="button" className="git-btn" onClick={handleStageAll}>
+          <Button size="sm" onClick={handleStageAll}>
             Stage all
-          </button>
-          <button type="button" className="git-btn git-btn-primary" onClick={handleCommit} disabled={message.trim().length === 0}>
+          </Button>
+          <Button size="sm" variant="primary" onClick={handleCommit} disabled={message.trim().length === 0}>
             Commit
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -444,27 +445,19 @@ function GitStashResetControls({ turnRunning, onStashPush, onStashPop, onReset }
 
   return (
     <div className="git-stash-controls">
-      <input
-        type="text"
-        className="git-stash-message"
+      <InputControl
+        size="sm"
+        aria-label="Stash message"
         placeholder="Stash message (optional)"
         value={stashMessage}
         onChange={(event) => setStashMessage(event.target.value)}
         disabled={turnRunning}
       />
-      <label className="git-stash-untracked">
-        <input
-          type="checkbox"
-          checked={includeUntracked}
-          onChange={(event) => setIncludeUntracked(event.target.checked)}
-          disabled={turnRunning}
-        />
-        Include untracked
-      </label>
+      <Checkbox label="Include untracked" checked={includeUntracked} onCheckedChange={setIncludeUntracked} disabled={turnRunning} />
       <div className="git-stash-actions">
-        <button
-          type="button"
-          className="git-btn git-btn-destructive"
+        <Button
+          size="sm"
+          variant="danger"
           disabled={turnRunning}
           onClick={() => {
             onStashPush(stashMessage, includeUntracked);
@@ -473,16 +466,16 @@ function GitStashResetControls({ turnRunning, onStashPush, onStashPop, onReset }
           }}
         >
           Stash
-        </button>
-        <button type="button" className="git-btn" disabled={turnRunning} onClick={onStashPop}>
+        </Button>
+        <Button size="sm" disabled={turnRunning} onClick={onStashPop}>
           Pop
-        </button>
-        <button type="button" className="git-btn" disabled={turnRunning} onClick={() => onReset("mixed")}>
+        </Button>
+        <Button size="sm" disabled={turnRunning} onClick={() => onReset("mixed")}>
           Reset
-        </button>
-        <button type="button" className="git-btn git-btn-destructive" disabled={turnRunning} onClick={() => onReset("hard")}>
+        </Button>
+        <Button size="sm" variant="danger" disabled={turnRunning} onClick={() => onReset("hard")}>
           Reset --hard
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -544,8 +537,9 @@ function GitBranchControls({ status, branches, dispatch, lockReason }: BranchCon
 
   return (
     <div className="git-branch-controls">
-      <select
+      <SelectControl
         className="git-branch-select"
+        size="sm"
         aria-label="Current branch"
         value={selected}
         disabled={lockReason !== null}
@@ -562,12 +556,13 @@ function GitBranchControls({ status, branches, dispatch, lockReason }: BranchCon
             {branch.name}
           </option>
         ))}
-      </select>
+      </SelectControl>
       {creating ? (
         <span className="git-branch-create-form">
-          <input
-            type="text"
+          <InputControl
             className="git-branch-create-input"
+            size="sm"
+            aria-label="New branch name"
             placeholder="New branch name"
             value={newBranchName}
             autoFocus
@@ -581,14 +576,12 @@ function GitBranchControls({ status, branches, dispatch, lockReason }: BranchCon
               }
             }}
           />
-          <button type="button" className="git-btn" onClick={handleCreate}>
+          <Button size="sm" onClick={handleCreate}>
             Create
-          </button>
+          </Button>
         </span>
       ) : (
-        <button type="button" className="git-btn git-branch-new" aria-label="New branch" disabled={lockReason !== null} title={lockReason ?? undefined} onClick={() => setCreating(true)}>
-          <Plus />
-        </button>
+        <IconButton label="New branch" className="git-branch-new" icon={<Plus />} disabled={lockReason !== null} title={lockReason ?? "New branch"} onClick={() => setCreating(true)} />
       )}
     </div>
   );
@@ -663,17 +656,15 @@ export function GitPanel({ visible = true }: { visible?: boolean }) {
       <div className="git-panel-header">
         <span className="git-panel-title">Review</span>
         <GitBranchControls status={status} branches={branches} dispatch={dispatch} lockReason={lockReason} />
-        <button type="button" className="git-btn git-panel-refresh" onClick={refresh}>
+        <Button size="sm" className="git-panel-refresh" onClick={refresh}>
           Refresh
-        </button>
-        <button
-          type="button"
+        </Button>
+        <IconButton
+          label="Close git panel"
           className="git-panel-close"
-          aria-label="Close git panel"
+          icon={<X />}
           onClick={() => tabStore.getState().gitSetPanelOpen(false)}
-        >
-          <X />
-        </button>
+        />
       </div>
 
       <div className="git-panel-tabs" role="tablist">

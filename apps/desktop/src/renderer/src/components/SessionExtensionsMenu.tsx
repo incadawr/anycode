@@ -1,3 +1,4 @@
+import { ChevronRight } from "./icons.js";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent } from "react";
 import { flushSync } from "react-dom";
 import { RUN_ACTION_EVENT, SETTINGS_SELECT_PANE_EVENT } from "../slash-menu.js";
@@ -153,7 +154,7 @@ export function SessionExtensionsMenu() {
           show();
         }
       }}>
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <rect x="2" y="2" width="5" height="5" rx="1" /><rect x="9" y="2" width="5" height="5" rx="1" />
         <rect x="2" y="9" width="5" height="5" rx="1" /><rect x="9" y="9" width="5" height="5" rx="1" />
       </svg>
@@ -178,7 +179,7 @@ export function SessionExtensionsMenu() {
           else roving.onKeyDown(index)(event);
         }}>
         <span>{label}{index === 0 && mcpFailed && <span className="session-extensions-dot tone-danger" aria-hidden="true" />}</span>
-        {index === 0 && mcpFailed && <span className="session-extensions-sr">MCP connection failed</span>}<span aria-live="polite" title={index === 4 ? count : undefined}>{count}</span><span aria-hidden="true">›</span>
+        {index === 0 && mcpFailed && <span className="session-extensions-sr">MCP connection failed</span>}<span aria-live="polite" title={index === 4 ? count : undefined}>{count}</span><span aria-hidden="true"><ChevronRight /></span>
       </Button>)}
       </div>
       {selection && <div ref={details} id={`${id}-details`} className="session-extensions-details" tabIndex={-1}

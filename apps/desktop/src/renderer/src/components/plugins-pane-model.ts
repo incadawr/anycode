@@ -29,11 +29,11 @@ import type {
 
 // ── tier badges ──
 
-/** Tier badge label (design §6): Official ✓ / Third-party / Local / Project / Legacy. */
+/** Tier badge label (design §6): Official / Third-party / Local / Project / Legacy. */
 export function pluginTierLabel(tier: PluginTierView): string {
   switch (tier) {
     case "official":
-      return "Official ✓";
+      return "Official";
     case "third-party":
       return "Third-party";
     case "local":

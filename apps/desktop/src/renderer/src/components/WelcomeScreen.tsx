@@ -276,18 +276,18 @@ export function WelcomeScreen({ store = useSettingsStore, onOpenSettings, settin
           <div className="welcome-connections">
             <div className="welcome-connections-header">
               <span className="welcome-connections-title">Connections</span>
-              <button
+              <Button
                 type="button"
-                className="settings-button welcome-connections-add"
+                className="welcome-connections-add"
+                leadingIcon={<Plus aria-hidden="true" />}
                 onClick={() => {
                   setViewOverride({ mode: "add" });
                   setSubscription(null);
                   setChoosingSubscription(false);
                 }}
               >
-                <Plus aria-hidden="true" />
                 Add another provider
-              </button>
+              </Button>
             </div>
             {/* item 2: the compact switcher — one row per saved
                 connection (label + provider + credential/health status),
@@ -339,7 +339,7 @@ export function WelcomeScreen({ store = useSettingsStore, onOpenSettings, settin
         {activeSubscription && !choosingSubscription && <div className="welcome-selected-subscription">
           <div><strong className="welcome-path-title"><ProviderIcon id={activeSubscription.id} />{activeSubscription.title}</strong>
             <small>Coding subscription · No plan yet? <a href={activeSubscription.planUrl} target="_blank" rel="noreferrer">Subscribe ↗</a></small></div>
-          <Button type="button" className="settings-button" onClick={() => setChoosingSubscription(true)}>← Change</Button>
+          <Button type="button" onClick={() => setChoosingSubscription(true)}>← Change</Button>
         </div>}
         <div className="welcome-setup" hidden={choosingSubscription}>
           {activePath === "codex" && <CodexEnginePane onboarding />}
@@ -364,7 +364,7 @@ export function WelcomeScreen({ store = useSettingsStore, onOpenSettings, settin
           )}
         </div>
 
-        {onOpenSettings && <button type="button" className="settings-button" data-open-settings onClick={onOpenSettings}>Open settings</button>}
+        {onOpenSettings && <Button type="button" data-open-settings onClick={onOpenSettings}>Open settings</Button>}
 
         <ConsentDialog
           busy={consentSaving}

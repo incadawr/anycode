@@ -79,7 +79,7 @@ describe("SessionsApiPaneView", () => {
 
   it("the enable control is a switch labelled Allow external agents, wired to its state", () => {
     const html = render(props());
-    expect(html).toMatch(/<button(?=[^>]*role="switch")(?=[^>]*aria-checked="false")(?=[^>]*aria-labelledby="sessions-api-enable-caption")[^>]*>/);
+    expect(html).toMatch(/<button(?=[^>]*role="switch")(?=[^>]*aria-checked="false")(?=[^>]*aria-labelledby="[^"]+")[^>]*>/);
     expect(html).toContain("Allow external agents");
     expect(render(props({ view: base({ enabled: true }) }))).toMatch(/<button(?=[^>]*role="switch")(?=[^>]*aria-checked="true")[^>]*>/);
   });

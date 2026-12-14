@@ -22,7 +22,7 @@
  * Tests are `.test.ts` (node, no jsdom) — every rule below is an exported pure
  * function; see ProxySection.tsx's docstring for the full rationale.
  */
-import { Button } from "../ui/index.js";
+import { SelectControl, Button } from "../ui/index.js";
 import { useState } from "react";
 import { useStore } from "zustand";
 import type { AnycodeSettings } from "../../../shared/settings.js";
@@ -320,7 +320,7 @@ export function ProxyRefPicker({ scope, store = useSettingsStore, value, onChang
     <>
       <label className="settings-field">
         <span className="settings-field-label">{proxyScopeLabel(scope)} {controlled && <span className="connection-drawer-help" tabIndex={0} role="img" aria-label={proxyScopeHint(scope)} title={proxyScopeHint(scope)}>?</span>}</span>
-        <select
+        <SelectControl
           className="settings-field-select"
           value={current}
           disabled={readOnly}
@@ -341,7 +341,7 @@ export function ProxyRefPicker({ scope, store = useSettingsStore, value, onChang
               {option.label}
             </option>
           ))}
-        </select>
+        </SelectControl>
         {!controlled && <span className="settings-field-hint">{proxyScopeHint(scope)}</span>}
       </label>
 

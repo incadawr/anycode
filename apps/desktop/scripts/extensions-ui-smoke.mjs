@@ -278,7 +278,7 @@ async function main() {
     // A disposable project's declarations go through the normal trust decision.
     await sleep(300);
     const pending = await evaluate("!!document.querySelector('[data-workspace-trust-dialog][open]')");
-    if (pending) await click("[data-workspace-trust-dialog] button:last-child");
+    if (pending) await click("[data-workspace-trust-dialog] .consent-accept-button");
   }
   async function create(workspace, engine = "core") {
     const tab = await evaluate(`window.anycode.createTab({kind:'new',workspace:${JSON.stringify(workspace)},engine:${JSON.stringify(engine)}})`);

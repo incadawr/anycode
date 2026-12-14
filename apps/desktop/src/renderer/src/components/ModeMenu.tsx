@@ -1,9 +1,8 @@
 /**
  * ModeMenu (design ui-redesign-direction.md §1.1/§1.2/§2.4) — the signature
- * element: the escalation-graded permission-mode chip + its popover. The chip's
- * tint walks the ramp `plan → build → edit → auto → yolo` (inert → working →
- * writing → loose → unleashed) via dedicated `.mode-chip-<mode>` classes reading
- * the semantic tokens, so the current level of autonomy is readable at a glance.
+ * element: the escalation-graded permission-mode chip + its popover.
+ * Build and edit share the selected accent, with a border for edit.
+ * Plan is neutral, auto uses warning and yolo uses danger.
  *
  * Extracted from Composer's old 5-radio `.composer-modes` row (UI-5). The parent
  * owns the wire traffic: `onChange` is Composer's `handleModeChange`, which keeps
@@ -17,6 +16,7 @@ import type { PermissionMode } from "@anycode/core";
 import type { TurnState } from "../store.js";
 import { useOverlayFlag } from "../preview/overlay-flag.js";
 import { Check, Chevron, Orchestrate } from "./icons.js";
+import { MenuSurface, MenuRow, Chip } from "../ui/index.js";
 // Reuse, not re-derive (R1 anti-clip lesson, same fix ModelPill's own popover
 // already applies — see ModelPill.tsx's import comment): the chip lives in
 // `.composer-footer-left`, which carries `overflow:hidden` (P7.13 narrow-width
@@ -351,9 +351,14 @@ export function ModeMenu({ mode, disabled, onChange, orchestrateActive = false, 
 
   return (
     <div className="mode-menu" ref={rootRef}>
-      <button
+      {/* The kit Chip owns the button surface and the mode palette; `compact`
+          keeps the composer's icon-less presentation, while `.mode-chip` stays
+          the layout/truncation hook and the `mode-chip-<mode>` classes remain
+          aliases for external smoke selectors. */}
+      <Chip
         ref={chipRef}
-        type="button"
+        compact
+        mode={mode}
         className={`mode-chip mode-chip-${mode}${orchestrateOn ? " mode-chip-orchestrate" : ""}`}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -369,12 +374,11 @@ export function ModeMenu({ mode, disabled, onChange, orchestrateActive = false, 
       >
         <span className="mode-chip-label">{chipLabel}</span>
         <Chevron className="mode-chip-chevron" />
-      </button>
+      </Chip>
 
       {open && (
-        <div
+        <MenuSurface
           className="mode-menu-popover"
-          role="menu"
           aria-label="Permission mode"
           onKeyDown={onMenuKeyDown}
           style={anchor ? { left: anchor.left, bottom: anchor.bottom } : undefined}
@@ -382,12 +386,11 @@ export function ModeMenu({ mode, disabled, onChange, orchestrateActive = false, 
           {PERMISSION_MODE_OPTIONS.map((option, index) => {
             const current = option === mode;
             return (
-              <button
+              <MenuRow
                 key={option}
                 ref={(el) => {
                   itemRefs.current[index] = el;
                 }}
-                type="button"
                 role="menuitemradio"
                 aria-checked={current}
                 tabIndex={index === focusIndex ? 0 : -1}
@@ -401,7 +404,7 @@ export function ModeMenu({ mode, disabled, onChange, orchestrateActive = false, 
                   <span className="mode-menu-item-name">{option}</span>
                   <span className="mode-menu-item-desc">{MODE_DESCRIPTIONS[option]}</span>
                 </span>
-              </button>
+              </MenuRow>
             );
           })}
           {/* §3.7 (part B): the Orchestrate toggle sits AFTER the
@@ -412,11 +415,10 @@ export function ModeMenu({ mode, disabled, onChange, orchestrateActive = false, 
           {showOrchestrateRow && (
             <>
               <div className="mode-menu-divider" role="separator" />
-              <button
+              <MenuRow
                 ref={(el) => {
                   itemRefs.current[PERMISSION_MODE_OPTIONS.length] = el;
                 }}
-                type="button"
                 role="menuitemcheckbox"
                 aria-checked={orchestrateActive}
                 tabIndex={focusIndex === PERMISSION_MODE_OPTIONS.length ? 0 : -1}
@@ -434,10 +436,10 @@ export function ModeMenu({ mode, disabled, onChange, orchestrateActive = false, 
                   </span>
                   <span className="mode-menu-item-desc">{ORCHESTRATE_ROW_DESCRIPTION}</span>
                 </span>
-              </button>
+              </MenuRow>
             </>
           )}
-        </div>
+        </MenuSurface>
       )}
     </div>
   );

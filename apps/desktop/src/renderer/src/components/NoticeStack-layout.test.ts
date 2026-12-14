@@ -17,6 +17,9 @@
  *  2. WITH the property valued by the SAME pure function the composer uses, the
  *     whole stack clears the card and its controls, and stays on screen.
  */
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { NoticeStack } from "./NoticeToast.js";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -26,26 +29,20 @@ import { chromeTestTimeout, runChrome } from "../chrome-run.test-utils.js";
 
 const chrome = process.env.CHROME_BIN ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 
-const css = ["tokens.css", "app.css"]
+const css = ["tokens.css", "ui/ui.css", "app.css"]
   .map((file) => readFileSync(resolve(import.meta.dirname, "..", file), "utf8"))
   .join("\n");
 
 /** Three toasts = the live cap: the tallest the stack ever gets. */
-const TOASTS = `
-  <div class="notice-stack">
-    <div class="notice-toast notice-toast-compaction_end notice-toast-tone-neutral">
-      <span class="notice-toast-text">Compaction not applied: model unreachable</span>
-      <button type="button" class="notice-toast-dismiss" aria-label="Dismiss notice">×</button>
-    </div>
-    <div class="notice-toast notice-toast-slash_command_rejected notice-toast-tone-warning">
-      <span class="notice-toast-text">Cannot compact while this session is busy. Try again after this turn.</span>
-      <button type="button" class="notice-toast-dismiss" aria-label="Dismiss notice">×</button>
-    </div>
-    <div class="notice-toast notice-toast-stream_retry notice-toast-tone-neutral">
-      <span class="notice-toast-text">Retrying… (attempt 5/8: rate limited)</span>
-      <button type="button" class="notice-toast-dismiss" aria-label="Dismiss notice">×</button>
-    </div>
-  </div>`;
+const TOASTS = renderToStaticMarkup(createElement(NoticeStack, {
+  toasts: [
+    { id: 1, kind: "compaction_end", text: "Compaction not applied: model unreachable", leaving: false, revision: 0 },
+    { id: 2, kind: "slash_command_rejected", text: "Cannot compact while this session is busy. Try again after this turn.", leaving: false, revision: 0 },
+    { id: 3, kind: "stream_retry", text: "Retrying… (attempt 5/8: rate limited)", leaving: false, revision: 0 },
+  ],
+  onHide() {},
+  onExited() {},
+}));
 
 function fixture(clearancePx: number | null): string {
   return `<!doctype html>
@@ -65,14 +62,14 @@ function fixture(clearancePx: number | null): string {
             <div class="message">Another one, so the column has content to scroll.</div>
           </div>
           <div class="composer">
-            <textarea class="composer-textarea" rows="1" placeholder="Message"></textarea>
+            <textarea class="ak-textarea-embedded composer-textarea" rows="1" placeholder="Message"></textarea>
             <div class="composer-footer">
               <div class="composer-footer-left">
                 <button type="button" class="composer-mode">Build</button>
               </div>
               <div class="composer-footer-right">
                 <button type="button" class="composer-ctx-meter" id="meter">42%</button>
-                <button type="button" class="composer-send" id="send" aria-label="Send">↑</button>
+                <button type="button" class="ak-toolbar-button ak-toolbar-button--send composer-send" id="send" aria-label="Send">↑</button>
               </div>
             </div>
           </div>

@@ -6,6 +6,7 @@
  * sessions). The selection is an opaque id; the renderer never handles a path
  * for a request. Replaces the Global/Project switcher.
  */
+import { Button, InputControl } from "../ui/index.js";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement, type Ref } from "react";
 import { Check, Chevron, Folder } from "./icons.js";
 import type { ScopeWorkspaceEntry } from "../../../shared/scope-workspaces.js";
@@ -112,9 +113,9 @@ export function ScopeMenuView({
         Workspaces
       </div>
       {showFilter && (
-        <input
+        <InputControl
           type="search"
-          className="settings-search-input scope-dropdown-search"
+          className="scope-dropdown-search" size="sm"
           aria-label="Filter workspaces"
           data-scope-search
           placeholder="Filter folders"
@@ -258,7 +259,7 @@ export function ScopeDropdown({
   return (
     <div className="scope-dropdown" ref={rootRef}>
       <div className="scope-dropdown-bar">
-        <button
+        <Button
           ref={triggerRef}
           type="button"
           className="settings-field-select scope-dropdown-trigger"
@@ -273,7 +274,7 @@ export function ScopeDropdown({
           {isWorkspace ? <Folder /> : <ComputerGlyph />}
           <span className="scope-dropdown-label">{triggerLabel}</span>
           <Chevron className="scope-dropdown-chevron" />
-        </button>
+        </Button>
         {countLabel ? (
           <span className="scope-count" data-scope-count>
             {countLabel}

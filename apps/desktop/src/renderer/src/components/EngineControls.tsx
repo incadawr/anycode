@@ -27,6 +27,7 @@
  * first and appends the queued target with an explicit "next turn" marker,
  * so a pending change can never be mistaken for an already-active one.
  */
+import { ToolbarButton, MenuSurface, MenuRow } from "../ui/index.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, RefObject } from "react";
 import type { EngineModelChoice, EnginePermissionPreset } from "../../../shared/protocol.js";
@@ -289,9 +290,9 @@ interface EngineMenuChipProps {
 
 function EngineMenuChip({ label, tooltip, ariaLabel, disabled, open, chipRef, onToggle, onKeyDown }: EngineMenuChipProps) {
   return (
-    <button
+    <ToolbarButton variant="selector"
       ref={chipRef}
-      type="button"
+
       className="model-pill-chip"
       aria-haspopup="menu"
       aria-label={ariaLabel}
@@ -303,7 +304,7 @@ function EngineMenuChip({ label, tooltip, ariaLabel, disabled, open, chipRef, on
     >
       <span className="model-pill-label">{label}</span>
       <Chevron className="model-pill-chevron" />
-    </button>
+    </ToolbarButton>
   );
 }
 
@@ -508,9 +509,8 @@ export function EngineModelMenu({ model, pendingModel, disabled, modelDisabled =
         onKeyDown={menu.onChipKeyDown}
       />
       {menu.open && page === "root" && (
-        <div
+        <MenuSurface
           className="model-pill-popover"
-          role="menu"
           aria-label="Engine model and effort"
           data-model-pill-page="root"
           onKeyDown={(event) => menu.onMenuKeyDown(event, (index) => {
@@ -519,12 +519,12 @@ export function EngineModelMenu({ model, pendingModel, disabled, modelDisabled =
           })}
           style={menu.anchor ? { left: menu.anchor.left, bottom: menu.anchor.bottom } : undefined}
         >
-          {!modelDisabled && <button ref={(el) => { menu.itemRefs.current[0] = el; }} type="button" role="menuitem" tabIndex={menu.focusIndex === 0 ? 0 : -1} className="model-pill-row" onClick={() => setPage("model")}><span className="model-pill-row-name">Model</span><span className="model-pill-row-value">{engineChipLabel(activeLabel, pendingLabel)}</span><Chevron className="model-pill-row-chevron" /></button>}
-          {showEffort && <button ref={(el) => { menu.itemRefs.current[modelDisabled ? 0 : 1] = el; }} type="button" role="menuitem" tabIndex={menu.focusIndex === (modelDisabled ? 0 : 1) ? 0 : -1} className="model-pill-row" onClick={() => setPage("effort")}><span className="model-pill-row-name">Effort</span><span className="model-pill-row-value">{effortSummary}</span><Chevron className="model-pill-row-chevron" /></button>}
-        </div>
+          {!modelDisabled && <MenuRow ref={(el) => { menu.itemRefs.current[0] = el; }} role="menuitem" tabIndex={menu.focusIndex === 0 ? 0 : -1} className="model-pill-row" onClick={() => setPage("model")}><span className="model-pill-row-name">Model</span><span className="model-pill-row-value">{engineChipLabel(activeLabel, pendingLabel)}</span><Chevron className="model-pill-row-chevron" /></MenuRow>}
+          {showEffort && <MenuRow ref={(el) => { menu.itemRefs.current[modelDisabled ? 0 : 1] = el; }} role="menuitem" tabIndex={menu.focusIndex === (modelDisabled ? 0 : 1) ? 0 : -1} className="model-pill-row" onClick={() => setPage("effort")}><span className="model-pill-row-name">Effort</span><span className="model-pill-row-value">{effortSummary}</span><Chevron className="model-pill-row-chevron" /></MenuRow>}
+        </MenuSurface>
       )}
-      {menu.open && page !== "root" && !(page === "model" && modelDisabled) && <div className="model-pill-popover" role="menu" aria-label={page === "model" ? "Engine model" : "Engine reasoning effort"} data-model-pill-page={page} onKeyDown={(event) => menu.onMenuKeyDown(event, (index) => { if (page === "model") { const item = items[index]; if (item) pick(item.id); } else { const value = efforts[index]; if (value) pickEffort(value); } })} style={menu.anchor ? { left: menu.anchor.left, bottom: menu.anchor.bottom } : undefined}>
-        <button type="button" className="model-pill-back" onClick={() => setPage("root")}><Chevron className="model-pill-back-chevron" />{page === "model" ? "Model" : "Effort"}</button>
+      {menu.open && page !== "root" && !(page === "model" && modelDisabled) && <MenuSurface className="model-pill-popover" aria-label={page === "model" ? "Engine model" : "Engine reasoning effort"} data-model-pill-page={page} onKeyDown={(event) => menu.onMenuKeyDown(event, (index) => { if (page === "model") { const item = items[index]; if (item) pick(item.id); } else { const value = efforts[index]; if (value) pickEffort(value); } })} style={menu.anchor ? { left: menu.anchor.left, bottom: menu.anchor.bottom } : undefined}>
+        <MenuRow className="model-pill-back" onClick={() => setPage("root")}><Chevron className="model-pill-back-chevron" />{page === "model" ? "Model" : "Effort"}</MenuRow>
         {(page === "model" ? items : efforts.map((value) => ({ id: value, label: value }))).map((item, index) => {
           // What the tick means per page: on the MODEL page it is the applied
           // model, on the EFFORT page the level the next turn will use. The
@@ -540,10 +540,9 @@ export function EngineModelMenu({ model, pendingModel, disabled, modelDisabled =
           const checked = page === "model" ? item.id === model.current : item.id === engineSelectedEffort(effort);
           const queued = page === "model" ? item.id === pendingModel : item.id === effort?.pending;
           return (
-            <button
+            <MenuRow
               key={item.id}
               ref={(el) => { menu.itemRefs.current[index] = el; }}
-              type="button"
               role="menuitemradio"
               aria-checked={checked}
               tabIndex={index === menu.focusIndex ? 0 : -1}
@@ -557,10 +556,10 @@ export function EngineModelMenu({ model, pendingModel, disabled, modelDisabled =
               <span className="model-pill-item-check" aria-hidden="true">{checked ? <Check /> : null}</span>
               <span className="model-pill-item-name">{item.label}</span>
               {queued && <span className="engine-menu-item-pending">next turn</span>}
-            </button>
+            </MenuRow>
           );
         })}
-      </div>}
+      </MenuSurface>}
     </div>
   );
 }
@@ -611,9 +610,8 @@ export function EnginePresetMenu({ permissions, pendingPresetId, disabled, onPic
         onKeyDown={menu.onChipKeyDown}
       />
       {menu.open && (
-        <div
+        <MenuSurface
           className="model-pill-popover"
-          role="menu"
           aria-label="Codex permission preset"
           onKeyDown={(event) => menu.onMenuKeyDown(event, (index) => {
             const item = presets[index];
@@ -625,12 +623,11 @@ export function EnginePresetMenu({ permissions, pendingPresetId, disabled, onPic
             const current = preset.id === activePresetId;
             const queued = preset.id === pendingPresetId;
             return (
-              <button
+              <MenuRow
                 key={preset.id}
                 ref={(el) => {
                   menu.itemRefs.current[index] = el;
                 }}
-                type="button"
                 role="menuitemradio"
                 aria-checked={current}
                 title={preset.description}
@@ -646,10 +643,10 @@ export function EnginePresetMenu({ permissions, pendingPresetId, disabled, onPic
                   <span className="engine-menu-item-desc">{preset.description}</span>
                 </span>
                 {queued && <span className="engine-menu-item-pending">next turn</span>}
-              </button>
+              </MenuRow>
             );
           })}
-        </div>
+        </MenuSurface>
       )}
     </div>
   );

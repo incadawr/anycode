@@ -1,4 +1,4 @@
-import { Button, IconButton, Input, Select, Textarea } from "../ui/index.js";
+import { SelectControl, ChoiceControl, Button, EmptyState, IconButton, Input, SearchInput, Select, Textarea } from "../ui/index.js";
 /**
  * Subagents settings pane (P7.21/F21 W3, design/slice-P7.21-cut.md §1/§4 W3):
  * the Subagents management page — a read-only "Built-in subagents"
@@ -66,7 +66,7 @@ import type { EngineModelChoice } from "../../../shared/protocol.js";
 import { activeProviderView, connectionById } from "../../../shared/settings.js";
 import { useSettingsStore } from "../settings-store.js";
 import { providerModelsFor } from "./ModelPill.js";
-import { Chevron, FileIcon, Folder, Pencil, Plus, Robot, Search, Spinner, Trash, X } from "./icons.js";
+import { Chevron, FileIcon, Folder, Pencil, Plus, Robot, Refresh, Trash, X } from "./icons.js";
 import { RUN_ACTION_EVENT, SETTINGS_SELECT_PANE_EVENT } from "../slash-menu.js";
 
 // ── bridge (DI, same ethic as SkillsPane.tsx's SkillsBridge) ──
@@ -703,18 +703,15 @@ export function SubagentsPane({ tabId, workspace, bridge = window.anycode.subage
       <p className="skills-pane-hint">Changes apply to newly started tasks.</p>
 
       <div className="skills-pane-toolbar mcp-pane-toolbar">
-        <label className="settings-search skills-pane-search mcp-pane-search">
-          <Search className="settings-search-icon" />
-          <input
-            type="text"
-            className="settings-search-input"
+        <div className="settings-search skills-pane-search mcp-pane-search">
+          <SearchInput
+            label="Search subagents"
             placeholder="Search subagents…"
-            aria-label="Search subagents"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onValueChange={setSearchQuery}
           />
-        </label>
-        <select
+        </div>
+        <SelectControl
           className="settings-field-select skills-source-select"
           aria-label="Filter by source"
           value={sourceFilter}
@@ -725,7 +722,7 @@ export function SubagentsPane({ tabId, workspace, bridge = window.anycode.subage
           <option value="user">User</option>
           <option value="project">Project</option>
           <option value="plugin">Plugin</option>
-        </select>
+        </SelectControl>
         <div className="skills-pane-actions mcp-pane-actions">
           <IconButton label="Create subagent" icon={<Plus />} onClick={openCreate}/>
           <IconButton
@@ -733,7 +730,7 @@ export function SubagentsPane({ tabId, workspace, bridge = window.anycode.subage
             disabled={!firstRevealableRow(snapshot?.rows ?? [])}
             onClick={() => void revealRoot()}
            icon={<Folder />} />
-          <IconButton label="Refresh subagents" onClick={() => void refresh()} icon={<Spinner />} />
+          <IconButton label="Refresh subagents" onClick={() => void refresh()} icon={<Refresh />} />
         </div>
       </div>
 
@@ -750,9 +747,7 @@ export function SubagentsPane({ tabId, workspace, bridge = window.anycode.subage
               <Chevron className={`skills-problem-chevron${problemsExpanded ? " skills-problem-chevron-expanded" : ""}`} />
               <span>{problemsStripLabel(snapshot.problems)}</span>
             </button>
-            <button type="button" className="mcp-problem-dismiss" aria-label="Dismiss" onClick={() => setProblemsDismissed(true)}>
-              <X />
-            </button>
+            <IconButton type="button" className="mcp-problem-dismiss" label="Dismiss" onClick={() => setProblemsDismissed(true)} icon={<X />} />
           </div>
           {problemsExpanded && (
             <ul className="skills-problem-list">
@@ -765,7 +760,7 @@ export function SubagentsPane({ tabId, workspace, bridge = window.anycode.subage
       )}
 
       {!snapshot ? (
-        <div className="settings-mcp-empty">Loading subagents…</div>
+        <div className="settings-mcp-empty" role="status">Loading subagents…</div>
       ) : (
         <>
           <div className="mcp-section">
@@ -811,7 +806,7 @@ export function SubagentsPane({ tabId, workspace, bridge = window.anycode.subage
               )}
             </div>
             {user.length === 0 ? (
-              <div className="settings-mcp-empty">No user subagents yet.</div>
+              <EmptyState inline title="No user subagents yet." />
             ) : (
               <ul className="skills-row-list mcp-row-list">
                 {sortSubagentRows(user).map((row) => {
@@ -887,7 +882,7 @@ export function SubagentsPane({ tabId, workspace, bridge = window.anycode.subage
                 </span>
                 <span className="mcp-section-note">
                   Registered by a plugin.{" "}
-                  <button
+                  <Button variant="ghost" size="sm"
                     type="button"
                     className="plugins-manage-link"
                     onClick={() => {
@@ -899,7 +894,7 @@ export function SubagentsPane({ tabId, workspace, bridge = window.anycode.subage
                     }}
                   >
                     Manage in Plugins
-                  </button>
+                  </Button>
                 </span>
               </div>
               <ul className="skills-row-list mcp-row-list">
@@ -1068,7 +1063,7 @@ function SubagentEditorDialog({
           <div className="subagents-tools-chips">
             {SUBAGENT_TOOL_CHOICES.map((tool) => (
               <label key={tool} className={`subagents-tool-chip${fields.tools.includes(tool) ? " subagents-tool-chip-selected" : ""}`}>
-                <input type="checkbox" checked={fields.tools.includes(tool)} onChange={() => onChange(toggleSubagentToolChip(fields, tool))} />
+                <ChoiceControl type="checkbox" checked={fields.tools.includes(tool)} onChange={() => onChange(toggleSubagentToolChip(fields, tool))} />
                 {tool}
               </label>
             ))}
@@ -1090,7 +1085,7 @@ function SubagentEditorDialog({
         ) : (
           <div className="subagents-preview-pane" data-subagents-preview-loading={previewLoading}>
             {previewLoading ? (
-              <div className="settings-mcp-empty">Building preview…</div>
+              <div className="settings-mcp-empty" role="status">Building preview…</div>
             ) : previewResult && previewResult.ok ? (
               <>
                 <pre className="subagents-preview-prompt">{previewResult.systemPrompt}</pre>

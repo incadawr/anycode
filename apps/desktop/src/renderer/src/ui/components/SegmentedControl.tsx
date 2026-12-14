@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, type ComponentPropsWithRef } from "react";
 import { useRovingTabindex } from "./useRovingTabindex.js";
 
 export interface SegmentedOption<T extends string> {
@@ -53,11 +53,11 @@ export function SegmentedControl<T extends string>(
       }
     },
   });
-  const classes = ["ak-seg", className ?? ""].filter(Boolean).join(" ");
+
 
   return (
-    <div
-      className={classes}
+    <SegmentGroup
+      className={className}
       role={isMulti ? "group" : "radiogroup"}
       aria-label={label}
     >
@@ -65,10 +65,8 @@ export function SegmentedControl<T extends string>(
         if (isMulti) {
           const selected = props.value.includes(option.value);
           return (
-            <button
+            <SegmentButton
               key={option.value}
-              type="button"
-              className="ak-seg__item"
               aria-pressed={selected}
               disabled={option.disabled}
               onClick={() => {
@@ -79,16 +77,14 @@ export function SegmentedControl<T extends string>(
               }}
             >
               {option.label}
-            </button>
+            </SegmentButton>
           );
         }
         const selected = props.value === option.value;
         return (
-          <button
+          <SegmentButton
             key={option.value}
-            type="button"
             role="radio"
-            className="ak-seg__item"
             aria-checked={selected}
             ref={element => { buttons.current[index] = element; }}
             tabIndex={roving.tabIndexFor(index)}
@@ -97,9 +93,18 @@ export function SegmentedControl<T extends string>(
             onClick={() => props.onChange(option.value)}
           >
             {option.label}
-          </button>
+          </SegmentButton>
         );
       })}
-    </div>
+    </SegmentGroup>
   );
+}
+
+/** Controlled segments for actions with individual handlers and tooltips. */
+export function SegmentGroup({ className, ...props }: ComponentPropsWithRef<"div">) {
+  return <div role="group" {...props} className={["ak-seg", className].filter(Boolean).join(" ")} />;
+}
+
+export function SegmentButton({ className, ...props }: ComponentPropsWithRef<"button">) {
+  return <button {...props} type="button" className={["ak-seg__item", className].filter(Boolean).join(" ")} />;
 }

@@ -4,6 +4,7 @@ import { saveRecovery } from "../orchestration-recovery-storage.js";
 import { planComposerDrop } from "../composer-drop.js";
 import { modelSettingsTarget } from "../model-settings-target.js";
 import { describeCodexAccountLine } from "../codex-account-line.js";
+import { ToolbarButton, TextareaControl, IconButton, Button, ContextRing } from "../ui/index.js";
 import type { CodexTabAccountResult } from "../../../shared/codex-account.js";
 import { resolveProfileRoles, rolesPatch } from "../../../shared/role-profiles.js";
 /**
@@ -179,21 +180,6 @@ export function contextMeterPercent(usage: ContextUsage | null): number | null {
     return null;
   }
   return Math.round((usage.estimatedTokens / usage.budgetTokens) * 100);
-}
-
-/** Ctx-ring geometry (design slice-R7-cut §4.1): r=6 in a 14×14 viewBox, 1.5px stroke. */
-export const CTX_RING_RADIUS = 6;
-export const CTX_RING_CIRCUMFERENCE = 2 * Math.PI * CTX_RING_RADIUS;
-
-/**
- * stroke-dashoffset for the ctx ring's progress arc: circumference × (1 − p/100),
- * with percent clamped to [0, 100] (an over-budget reading shows a full ring,
- * never a wrapped one; a negative/garbage reading shows an empty one).
- * Exported for unit testing.
- */
-export function ctxRingDashOffset(percent: number): number {
-  const clamped = Math.min(100, Math.max(0, percent));
-  return CTX_RING_CIRCUMFERENCE * (1 - clamped / 100);
 }
 
 /**
@@ -388,39 +374,6 @@ export function slashTokenEnd(text: string, start: number, claude = false): numb
   return end;
 }
 
-/**
- * 14px context ring (ui-roadmap §4-R7(f)) — same datum as the % text beside it,
- * ambient-legible at a glance. Track = --border hairline; fill = currentColor,
- * so the existing .composer-ctx-meter warning/danger classes tint it for free.
- * Decorative (aria-hidden): the % text remains the SR-legible value.
- */
-function CtxRing({ percent }: { percent: number }) {
-  return (
-    <svg
-      className="composer-ctx-ring"
-      viewBox="0 0 14 14"
-      width={14}
-      height={14}
-      aria-hidden="true"
-      focusable="false"
-    >
-      <circle className="composer-ctx-ring-track" cx="7" cy="7" r={CTX_RING_RADIUS} fill="none" strokeWidth="1.5" />
-      <circle
-        className="composer-ctx-ring-fill"
-        cx="7"
-        cy="7"
-        r={CTX_RING_RADIUS}
-        fill="none"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeDasharray={CTX_RING_CIRCUMFERENCE}
-        strokeDashoffset={ctxRingDashOffset(percent)}
-        transform="rotate(-90 7 7)"
-      />
-    </svg>
-  );
-}
-
 // ─────────────────────────────────────────────────────────────────────────
 // Ctx-breakdown popover (slice P7.17 · F12 W3, design slice-P7.17-cut.md
 // §2.3/§3): hover/focus/click on the ctx meter opens a fixed-position
@@ -429,8 +382,8 @@ function CtxRing({ percent }: { percent: number }) {
 // `contextBreakdown` store field, and the session token totals. Pure
 // formatting/decision helpers below are exported for unit testing — this
 // codebase tests Composer logic as plain functions (no component-mount
-// harness), same discipline as `contextMeterPercent`/`ctxRingDashOffset`
-// above and `shouldEnqueue`/`hasSendableDraft` below.
+// harness), same discipline as `contextMeterPercent` above and
+// `shouldEnqueue`/`hasSendableDraft` below.
 // ─────────────────────────────────────────────────────────────────────────
 
 function trimTrailingZero(fixed: string): string {
@@ -1432,7 +1385,7 @@ export function CtxPopover({
           <div className="ctx-popover-body" tabIndex={0}>
             {contextWindowAssumed && <div className="ctx-popover-assumed">
               {assumedHint}
-              {canSetContextWindow && <button type="button" className="settings-button" onClick={onSetContextWindow}>Set context window</button>}
+              {canSetContextWindow && <Button variant="ghost" size="sm" type="button" onClick={onSetContextWindow}>Set context window</Button>}
             </div>}
             {percent !== null && <div className="ctx-popover-bar">
               <div className="ctx-popover-bar-fill" style={{ width: `${fillPercent}%` }} />
@@ -1987,7 +1940,7 @@ function CtxPopoverRoot({
         onPointerCancel={() => { pointerDownRef.current = false; }}
         onPointerLeave={() => { pointerDownRef.current = false; }}
       >
-        {percent !== null && roundedPercent !== null ? <><CtxRing percent={percent} />{ctxMeterLabel(roundedPercent, contextWindowAssumed)}</> : "Usage"}
+        {percent !== null && roundedPercent !== null ? <><ContextRing value={percent / 100} size={14} tone="inherit" decorative />{ctxMeterLabel(roundedPercent, contextWindowAssumed)}</> : "Usage"}
       </button>
 
       {level !== 0 && (
@@ -3144,10 +3097,10 @@ export function Composer() {
         setRestoredDeliveryId(deliveryRequestId);
         return true;
       }} />
-      {Boolean(pendingImages?.length) && <div className="composer-hint" role="status">Loading attachments: {pendingImages!.map(image => image.name).join(", ")}. <button type="button" onClick={() => tabStore.setState((state) => ({ pendingComposerImages: [], composerImageGeneration: state.composerImageGeneration + 1 }))}>Cancel loading and exclude pending files</button></div>}
-      {restoredPicks && <div className="composer-hint">Original settings: {[restoredPicks.model, restoredPicks.mode, restoredPicks.effort, restoredPicks.reasoningEffort].filter(Boolean).join(" / ")}. Select these settings before sending. <button type="button" onClick={() => setRestoredPicks(undefined)}>Use current settings instead</button></div>}
-      {restoredOrchestrate && <div className="composer-hint">Orchestration intent retained. This draft will not be sent as an ordinary message. <button type="button" onClick={() => setRestoredOrchestrate(false)}>Remove orchestration intent</button></div>}
-      {restoredDeliveryId && <div className="composer-hint">This draft is linked to an earlier delivery. <button type="button" onClick={() => { setText(""); setPasteBlocks([]); setAttachedImages([]); setRestoredOrchestrate(false); setRestoredPicks(undefined); setRestoredDeliveryId(undefined); tabStore.setState((state) => ({pendingComposerImages:[],completedComposerImages:[],composerImageGeneration:state.composerImageGeneration + 1})); }}>Discard this draft and start a new message</button></div>}
+      {Boolean(pendingImages?.length) && <div className="composer-hint" role="status">Loading attachments: {pendingImages!.map(image => image.name).join(", ")}. <Button size="sm" onClick={() => tabStore.setState((state) => ({ pendingComposerImages: [], composerImageGeneration: state.composerImageGeneration + 1 }))}>Cancel loading and exclude pending files</Button></div>}
+      {restoredPicks && <div className="composer-hint">Original settings: {[restoredPicks.model, restoredPicks.mode, restoredPicks.effort, restoredPicks.reasoningEffort].filter(Boolean).join(" / ")}. Select these settings before sending. <Button size="sm" onClick={() => setRestoredPicks(undefined)}>Use current settings instead</Button></div>}
+      {restoredOrchestrate && <div className="composer-hint">Orchestration intent retained. This draft will not be sent as an ordinary message. <Button size="sm" onClick={() => setRestoredOrchestrate(false)}>Remove orchestration intent</Button></div>}
+      {restoredDeliveryId && <div className="composer-hint">This draft is linked to an earlier delivery. <Button size="sm" onClick={() => { setText(""); setPasteBlocks([]); setAttachedImages([]); setRestoredOrchestrate(false); setRestoredPicks(undefined); setRestoredDeliveryId(undefined); tabStore.setState((state) => ({pendingComposerImages:[],completedComposerImages:[],composerImageGeneration:state.composerImageGeneration + 1})); }}>Discard this draft and start a new message</Button></div>}
       <RolePickerDialog
         open={rolePickerOpen}
         initialRoles={resolveProfileRoles(useSettingsStore.getState().snapshot?.settings ?? {}, projectRoot)}
@@ -3239,21 +3192,19 @@ export function Composer() {
             >
               <span className="composer-image-pill-name">{image.name}</span>
               <span className="composer-image-pill-size">{formatImageSize(image.sizeBytes)}</span>
-              <button
+              <IconButton
                 type="button"
                 className="composer-image-pill-remove"
-                aria-label={`Remove ${image.name}`}
+                label={`Remove ${image.name}`}
                 title="Remove image"
                 onClick={() => removeImage(image.id)}
-              >
-                <X />
-              </button>
+               icon={<X />} />
             </span>
           ))}
         </div>
       )}
       {imageError !== null && <div className="composer-image-error">{imageError}</div>}
-      <textarea
+      <TextareaControl embedded
         ref={textareaRef}
         className="composer-textarea"
         aria-label="Message the agent"
@@ -3352,8 +3303,7 @@ export function Composer() {
             // Icon-only toggle (the start-screen draft toggle's footprint):
             // the text chip wrapped to two lines and inflated the chip row.
             // State reads off aria-pressed; the label rides title/aria-label.
-            <button
-              type="button"
+            <ToolbarButton variant="icon"
               className="orchestrate-toggle"
               aria-pressed={orchestrateActive}
               aria-label={orchestrateActive ? "Orchestration is on: child agents do the work" : "Orchestrate: delegate work to child agents"}
@@ -3362,7 +3312,7 @@ export function Composer() {
               onClick={() => handleToggleOrchestrate(!orchestrateActive)}
             >
               <Orchestrate />
-            </button>
+            </ToolbarButton>
           )}
           {engine?.permissions && (
             <EnginePresetMenu
@@ -3373,8 +3323,7 @@ export function Composer() {
             />
           )}
           {engine?.id === "codex" && engine.model?.available.find((model) => model.id === (pendingEngineChange?.model ?? engine.model?.current))?.supportsFast && (
-            <button
-              type="button"
+            <ToolbarButton variant="icon"
               className="speed-toggle"
               aria-label="Codex speed"
               aria-pressed={speedFastOn}
@@ -3385,7 +3334,7 @@ export function Composer() {
               <Lightning />
               {speedFastOn && <span className="speed-toggle-mult">×1.5</span>}
               {pendingEngineChange?.fast !== undefined && <span className="model-pill-midturn">next turn</span>}
-            </button>
+            </ToolbarButton>
           )}
           {supportsImages && (
             <>
@@ -3401,8 +3350,7 @@ export function Composer() {
                   event.currentTarget.value = "";
                 }}
               />
-              <button
-                type="button"
+              <ToolbarButton variant="icon"
                 className="composer-attach"
                 aria-label="Attach image"
                 title={modelBlocksAttach ? MODEL_IMAGE_ATTACH_BLOCKED_TEXT : "Attach image"}
@@ -3410,7 +3358,7 @@ export function Composer() {
                 onClick={openImagePicker}
               >
                 <ImageIcon />
-              </button>
+              </ToolbarButton>
             </>
           )}
           {/* item 4: Codex's model catalog comes from the engine
@@ -3457,8 +3405,7 @@ export function Composer() {
                 const label = enterSteers ? "Steer" : "Queue";
                 const hint = enterSteers ? "Steer: add to the running turn now (Enter)" : "Queue: send after this turn finishes (Enter)";
                 return (
-                  <button
-                    type="button"
+                  <ToolbarButton variant="send"
                     className={`composer-send composer-send-labeled${enterSteers ? " composer-send-steer" : ""}`}
                     aria-label={enterSteers ? "Steer message" : "Queue message"}
                     title={attachmentsBlockedByModel ? MODEL_IMAGE_SEND_BLOCKED_TEXT : hint}
@@ -3466,11 +3413,11 @@ export function Composer() {
                     onClick={handleSend}
                   >
                     {label}<span className="composer-send-key" aria-hidden="true">↵</span>
-                  </button>
+                  </ToolbarButton>
                 );
               })()}
               {engine?.id === "codex" && !loadingImages && !restoredOrchestrate && !restoredPicks && text.trim() && attachedImages.length === 0 && (
-                <button type="button" className="composer-send composer-send-labeled composer-send-steer" aria-label="Steer active Codex turn" title="Steer: add to the running turn now" onClick={() => {
+                <ToolbarButton variant="send" className="composer-send composer-send-labeled composer-send-steer" aria-label="Steer active Codex turn" title="Steer: add to the running turn now" onClick={() => {
                   if (imagesStillLoading()) return;
                   // GitHub #14: the explicit Codex steer must not leak a known
                   // bare command to the model either — classify first.
@@ -3483,21 +3430,19 @@ export function Composer() {
                   if (restoredOwned.current) { restoredOwned.current = false; setRestoredPicks(undefined); setRestoredDeliveryId(undefined); tabStore.setState((state) => ({ restoredComposerDraft: null, completedComposerImages: [], composerImageGeneration: state.composerImageGeneration + 1 })); }
                   setText("");
                   setPasteBlocks([]);
-                }}>Steer</button>
+                }}>Steer</ToolbarButton>
               )}
-              <button
-                type="button"
+              <ToolbarButton variant="stop"
                 className="composer-stop"
                 aria-label="Stop"
                 title="Stop (Esc)"
                 onClick={handleStop}
               >
                 <Stop />
-              </button>
+              </ToolbarButton>
             </>
           ) : (
-            <button
-              type="button"
+            <ToolbarButton variant="send"
               className="composer-send"
               aria-label="Send"
               title={sendDisabledReason ?? (hintHidden ? undefined : hintText)}
@@ -3505,7 +3450,7 @@ export function Composer() {
               onClick={handleSend}
             >
               <ArrowUp />
-            </button>
+            </ToolbarButton>
           )}
         </div>
       </div>

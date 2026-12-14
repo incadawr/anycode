@@ -1,5 +1,5 @@
 import { useId } from "react";
-import type { ReactNode, SelectHTMLAttributes, InputHTMLAttributes, TextareaHTMLAttributes } from "react";
+import type { ComponentPropsWithRef, ReactNode, SelectHTMLAttributes, InputHTMLAttributes, TextareaHTMLAttributes } from "react";
 
 export interface FieldProps {
   label: string;
@@ -72,6 +72,78 @@ export function Field({
   );
 }
 
+export interface InputControlProps extends Omit<ComponentPropsWithRef<"input">, "size"> {
+  /** Compact control for dense forms. */
+  size?: "sm" | "md";
+  /** Monospace text (identifiers, paths, commands). */
+  mono?: boolean;
+}
+
+/**
+ * Native input for a field labelled elsewhere (`Field` render prop or a
+ * `<label htmlFor>`): no wrapper, label, hint or error markup.
+ * Accepts and forwards the native ref and all input attributes.
+ */
+export function InputControl({ size = "md", mono = false, className, ...rest }: InputControlProps): React.ReactElement {
+  return (
+    <input
+      {...rest}
+      className={["ak-control", size === "sm" ? "ak-control--sm" : "", mono ? "ak-control--mono" : "", className ?? ""]
+        .filter(Boolean)
+        .join(" ")}
+    />
+  );
+}
+
+export interface SelectControlProps extends Omit<ComponentPropsWithRef<"select">, "size"> {
+  /** Compact control for dense forms. */
+  size?: "sm" | "md";
+}
+
+/**
+ * Native select for a field labelled elsewhere. Options and groups are plain
+ * `option` / `optgroup` children; no wrapper or generated options.
+ */
+export function SelectControl({ size = "md", className, ...rest }: SelectControlProps): React.ReactElement {
+  return (
+    <select
+      {...rest}
+      className={["ak-control", "ak-select", size === "sm" ? "ak-control--sm" : "", className ?? ""]
+        .filter(Boolean)
+        .join(" ")}
+    />
+  );
+}
+
+export interface TextareaControlProps extends ComponentPropsWithRef<"textarea"> {
+  /** Monospace text (identifiers, paths, commands). */
+  mono?: boolean;
+  /** Borderless autosizing editor inside a surface with its own focus ring. */
+  embedded?: boolean;
+  /** Taller editing area. */
+  tall?: boolean;
+}
+
+/**
+ * Native textarea for a field labelled elsewhere: no wrapper, label, hint or
+ * error markup. Accepts and forwards the native ref and all textarea attributes.
+ */
+export function TextareaControl({ embedded = false, mono = false, tall = false, className, ...rest }: TextareaControlProps): React.ReactElement {
+  return (
+    <textarea
+      {...rest}
+      className={[
+        embedded ? "ak-textarea-embedded" : "ak-control ak-textarea",
+        mono ? "ak-textarea--mono" : "",
+        tall ? "ak-textarea--tall" : "",
+        className ?? "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+    />
+  );
+}
+
 export interface InputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "id" | "size"> {
   label: string;
   hint?: ReactNode;
@@ -98,15 +170,7 @@ export function Input({
 }: InputProps): React.ReactElement {
   return (
     <Field id={id} label={label} hint={hint} hintTone={hintTone} error={error} required={required}>
-      {(p) => (
-        <input
-          {...p}
-          {...rest}
-          className={["ak-control", size === "sm" ? "ak-control--sm" : "", mono ? "ak-control--mono" : "", rest.className ?? ""]
-            .filter(Boolean)
-            .join(" ")}
-        />
-      )}
+      {(p) => <InputControl {...p} {...rest} size={size} mono={mono} />}
     </Field>
   );
 }
@@ -142,13 +206,13 @@ export function Select({
   return (
     <Field id={id} label={label} hint={hint} hintTone={hintTone} error={error} required={required}>
       {(p) => (
-        <select {...p} {...rest} className={["ak-control", "ak-select", size === "sm" ? "ak-control--sm" : "", rest.className ?? ""].filter(Boolean).join(" ")}>
+        <SelectControl {...p} {...rest} size={size}>
           {options.map((o) => (
             <option key={o.value} value={o.value} disabled={o.disabled}>
               {o.label}
             </option>
           ))}
-        </select>
+        </SelectControl>
       )}
     </Field>
   );
@@ -178,13 +242,7 @@ export function Textarea({
 }: TextareaProps): React.ReactElement {
   return (
     <Field id={id} label={label} hint={hint} hintTone={hintTone} error={error} required={required}>
-      {(p) => (
-        <textarea
-          {...p}
-          {...rest}
-          className={["ak-control", "ak-textarea", mono ? "ak-textarea--mono" : "", tall ? "ak-textarea--tall" : "", rest.className ?? ""].filter(Boolean).join(" ")}
-        />
-      )}
+      {(p) => <TextareaControl {...p} {...rest} mono={mono} tall={tall} />}
     </Field>
   );
 }

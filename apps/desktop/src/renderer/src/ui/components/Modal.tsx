@@ -25,6 +25,13 @@ export interface ModalProps {
   size?: ModalSize;
   /** Additional classes on the dialog surface. */
   className?: string;
+  /**
+   * Extra `data-*` hooks on the dialog root, with unprefixed keys
+   * (`{ "workspace-trust-dialog": true }` → `data-workspace-trust-dialog`).
+   * Values are stringified by React; `undefined` entries are skipped.
+   * Automation/smoke probes key off these attributes on the real `<dialog>`.
+   */
+  data?: Record<string, string | number | boolean | undefined>;
   initialFocusRef?: RefObject<HTMLElement | null>;
 }
 
@@ -38,11 +45,18 @@ export interface ModalProps {
  * Backdrop uses the `--bg-scrim` token.
  */
 export function Modal({ open, onClose, title, subtitle, subtitleTitle, children, footer, headerExtra,
-  closeOnScrimClick = true, wide = false, size, className, initialFocusRef }: ModalProps): React.ReactElement | null {
+  closeOnScrimClick = true, wide = false, size, className, data, initialFocusRef }: ModalProps): React.ReactElement | null {
   const ref = useRef<HTMLDialogElement>(null);
   const closeHandled = useRef(false);
   const headingId = useId(), descriptionId = useId();
   const effectiveSize: ModalSize = size ?? (wide ? "lg" : "md");
+  const dataAttributes = data
+    ? Object.fromEntries(
+        Object.entries(data)
+          .filter(([, value]) => value !== undefined)
+          .map(([key, value]) => [`data-${key}`, value]),
+      )
+    : undefined;
   const activate = useCallback((dialog: HTMLDialogElement) => {
     closeHandled.current = false;
     if (typeof dialog.showModal === "function") dialog.showModal();
@@ -55,7 +69,7 @@ export function Modal({ open, onClose, title, subtitle, subtitleTitle, children,
   }, []);
   useOverlayFocus(ref, { open, bodySelector: ".ak-modal__body", initialFocusRef, onOpen: activate, onCleanup: deactivate });
   if (!open) return null;
-  return <dialog ref={ref} tabIndex={-1} className={["ak-modal", `ak-modal--${effectiveSize}`,
+  return <dialog ref={ref} tabIndex={-1} {...dataAttributes} className={["ak-modal", `ak-modal--${effectiveSize}`,
     effectiveSize === "lg" ? "ak-modal--wide" : "", className].filter(Boolean).join(" ")}
     aria-labelledby={headingId} aria-describedby={subtitle ? descriptionId : undefined} aria-modal="true"
     onClose={event => {

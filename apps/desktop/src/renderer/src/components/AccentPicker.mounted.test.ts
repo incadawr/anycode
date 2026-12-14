@@ -14,7 +14,7 @@ it("offers named radios, roving focus, selection checkmark and wrapped keyboard 
   function check(value: string) {
     expect(radios()).toHaveLength(5); expect(radios().filter(b => b.getAttribute("aria-checked") === "true")).toHaveLength(1);
     for (const b of radios()) { expect(b.getAttribute("aria-label")).toBeTruthy(); expect(b.tabIndex).toBe(b.dataset.accent === value ? 0 : -1); }
-    expect(radios().find(b => b.dataset.accent === value)?.textContent).toContain("✓");
+    expect(radios().find(b => b.dataset.accent === value)?.querySelector("svg")).toBeTruthy();
   }
   try {
     await act(async () => root.render(createElement(Harness)));
@@ -39,7 +39,7 @@ it("follows external applyAccent and storage sync while mounted", async () => {
     const checked = container.querySelectorAll('[aria-checked="true"]');
     expect(checked).toHaveLength(1);
     expect((checked[0] as HTMLElement).dataset.accent).toBe(accent);
-    expect(checked[0]?.textContent).toContain("✓");
+    expect(checked[0]?.querySelector("svg")).toBeTruthy();
     expect((checked[0] as HTMLElement).tabIndex).toBe(0);
   };
   try {

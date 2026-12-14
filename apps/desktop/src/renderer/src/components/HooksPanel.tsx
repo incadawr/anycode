@@ -4,6 +4,7 @@ import { TabContext, useTabStore } from "../tab-context.js";
 import { useTabsStore } from "../tabs-store.js";
 import { useOverlayFlag } from "../preview/overlay-flag.js";
 import { HookIcon, Warning, X } from "./icons.js";
+import { IconButton } from "../ui/index.js";
 
 const EVENT_LABELS: Record<HookEvent, string> = {
   PreToolUse: "PreToolUse",
@@ -111,9 +112,7 @@ export function HooksPanel() {
       <div className="hooks-panel-header lsp-panel-header">
         <HookIcon />
         <h2 className="lsp-panel-title">Hooks</h2>
-        <button type="button" className="lsp-panel-close" aria-label="Close hooks" onClick={close}>
-          <X />
-        </button>
+        <IconButton label="Close hooks" className="lsp-panel-close" icon={<X />} onClick={close} />
       </div>
 
       <div className="hooks-panel-body lsp-panel-body">

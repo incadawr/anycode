@@ -42,6 +42,7 @@
 import { useEffect, useRef, useState } from "react";
 import { isValidWriteMask } from "@anycode/core/permissions/write-mask";
 import { useOverlayFlag } from "../preview/overlay-flag.js";
+import { Button, ChoiceControl, IconButton, InputControl } from "../ui/index.js";
 import type { KeyboardEvent } from "react";
 import type { RiskLevel } from "@anycode/core";
 import type { PermissionUiRequest } from "../store.js";
@@ -668,9 +669,9 @@ export function PermissionModal({
             <span className="permission-queue-position" role="status">
               Request {queuePosition.index + 1} of {queuePosition.total}
               {onShowNextRequest !== undefined && (
-                <button type="button" className="permission-queue-next" onClick={onShowNextRequest}>
+                <Button size="sm" className="permission-queue-next" onClick={onShowNextRequest}>
                   Next request
-                </button>
+                </Button>
               )}
             </span>
           )}
@@ -691,14 +692,12 @@ export function PermissionModal({
             </span>
           )}
         </div>
-        <button
-          type="button"
+        <IconButton
           className="permission-modal-close"
-          aria-label={isPlan ? "Keep planning and close" : "Deny and close"}
+          label={isPlan ? "Keep planning and close" : "Deny and close"}
           onClick={onDeny}
-        >
-          <X />
-        </button>
+          icon={<X />}
+        />
       </div>
 
       <div className="permission-modal-body">
@@ -827,7 +826,7 @@ export function PermissionModal({
 
         {showRemember && <div className="permission-remember">
           <label className="permission-remember-label">
-            <input
+            <ChoiceControl
               type="checkbox"
               checked={alwaysAllow}
               onChange={(event) => setAlwaysAllow(event.target.checked)}
@@ -835,7 +834,7 @@ export function PermissionModal({
             {alwaysAllowCheckboxText(request.toolName, request.input, workspace, pattern)}
           </label>
           {alwaysAllow && suggestedPattern !== undefined && (
-            <input
+            <InputControl
               type="text"
               className="permission-remember-pattern"
               aria-label="Always-allow pattern"
@@ -857,15 +856,15 @@ export function PermissionModal({
       </div>
 
       <div className="permission-modal-actions">
-        <button type="button" ref={denyRef} className="permission-deny-button" onClick={onDeny}>
+        <Button ref={denyRef} className="permission-deny-button" onClick={onDeny}>
           {presentation.denyLabel}
-        </button>
-        <button type="button" className="permission-allow-button" onClick={fireAllow} disabled={saving || (showRemember && alwaysAllow && invalidWriteMask)}>
+        </Button>
+        <Button variant="primary" className="permission-allow-button" onClick={fireAllow} disabled={saving || (showRemember && alwaysAllow && invalidWriteMask)}>
           {presentation.allowLabel}
           <span className="permission-allow-kbd" aria-hidden="true">
             {platform === "darwin" ? "⌘ Enter" : "Ctrl+Enter"}
           </span>
-        </button>
+        </Button>
       </div>
     </dialog>
   );

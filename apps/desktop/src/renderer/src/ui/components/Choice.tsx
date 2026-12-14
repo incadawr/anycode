@@ -1,6 +1,32 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { ComponentPropsWithRef, ReactNode } from "react";
 import { useRovingTabindex } from "./useRovingTabindex.js";
+
+export interface ChoiceControlProps extends Omit<ComponentPropsWithRef<"input">, "type"> {
+  /** Choice kind; the control owns the checkbox/radio marking. */
+  type: "checkbox" | "radio";
+}
+
+/**
+ * Native checkbox or radio for a choice whose label lives elsewhere (a
+ * wrapping label element or htmlFor): no wrapper, label or description markup.
+ * Accepts and forwards the native ref and all input attributes.
+ */
+export function ChoiceControl({ type, className, ...rest }: ChoiceControlProps): React.ReactElement {
+  return (
+    <input
+      {...rest}
+      type={type}
+      className={[
+        "ak-choice__control",
+        type === "radio" ? "ak-choice__control--radio" : "",
+        className ?? "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+    />
+  );
+}
 
 export interface CheckboxProps {
   /** Text label; linked to the control via label htmlFor. */
@@ -50,11 +76,10 @@ export function Checkbox({
 
   return (
     <div className={classes}>
-      <input
+      <ChoiceControl
         ref={inputRef}
         id={id}
         type="checkbox"
-        className="ak-choice__control"
         checked={isChecked}
         disabled={disabled}
         aria-describedby={descriptionId}
@@ -154,10 +179,9 @@ export function RadioGroup({
           const optionId = `${groupId}-${option.value}`;
           return (
             <div className="ak-choice" key={option.value}>
-              <input
+              <ChoiceControl
                 id={optionId}
                 type="radio"
-                className="ak-choice__control ak-choice__control--radio"
                 name={groupId}
                 value={option.value}
                 checked={checked}
@@ -224,10 +248,9 @@ export function Radio({
   const classes = ["ak-choice", className ?? ""].filter(Boolean).join(" ");
   return (
     <div className={classes}>
-      <input
+      <ChoiceControl
         id={id}
         type="radio"
-        className="ak-choice__control ak-choice__control--radio"
         name={name}
         value={value}
         checked={checked}

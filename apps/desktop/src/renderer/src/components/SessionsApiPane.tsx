@@ -9,7 +9,7 @@
  * agent" flow (only while enabled); a collapsed Advanced disclosure; one footer
  * line. The header title and subtitle come from the Settings shell.
  */
-import { Button, Checkbox, SegmentedControl, Switch } from "../ui/index.js";
+import { InputControl, Button, Checkbox, SegmentedControl, Switch } from "../ui/index.js";
 import { useEffect, useState } from "react";
 import {
   SESSIONS_API_AGENT_PROJECTS_EMPTY,
@@ -110,8 +110,7 @@ export function SessionsApiPaneView(props: SessionsApiPaneViewProps) {
 
       <div className="settings-field">
         <div className="settings-field-row sessions-api-enable-row">
-          <Switch checked={view.enabled} aria-labelledby="sessions-api-enable-caption" disabled={!editable} onCheckedChange={() => props.onToggle(!view.enabled)} />
-          <span id="sessions-api-enable-caption" className="settings-switch-caption">{SESSIONS_API_ENABLE_LABEL}</span>
+          <Switch checked={view.enabled} label={SESSIONS_API_ENABLE_LABEL} disabled={!editable} onCheckedChange={() => props.onToggle(!view.enabled)} />
           <span
             className={`settings-secret-status settings-secret-status-${sessionsApiStatusTone(status, envControlled)} sessions-api-status`}
             aria-live="polite"
@@ -210,7 +209,7 @@ export function SessionsApiPaneView(props: SessionsApiPaneViewProps) {
               label drifted to the far left and the empty input read as unlabelled. */}
           <div className="sessions-api-row-control">
             <label className="settings-field-label" htmlFor="sessions-api-port">Port</label>
-            <input
+            <InputControl
               id="sessions-api-port"
               className="settings-field-input sessions-api-port-input"
               type="text"
