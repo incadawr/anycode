@@ -42,6 +42,7 @@ import {
   PLUGINS_APPROVE_SERVICES_CHANNEL,
   PLUGINS_SERVICES_CHANNEL,
   PLUGINS_SERVICE_LOGS_CHANNEL,
+  PLUGINS_SERVICE_OPEN_CHANNEL,
   PLUGINS_SERVICE_RESTART_CHANNEL,
   PLUGINS_CHECK_UPDATES_CHANNEL,
   PLUGINS_CHANGED_CHANNEL,
@@ -147,6 +148,7 @@ export interface PluginsIpcDeps {
   services?: {
     snapshot(): PluginServiceView[];
     logs(plugin: string, name: string): string[];
+    open?(plugin: string, name: string): Promise<boolean>;
     restart(plugin: string, name: string): Promise<void>;
   };
 }
@@ -1022,6 +1024,13 @@ export function registerPluginsIpc(deps: PluginsIpcDeps): PluginsIpc {
     const parsed = serviceRefSchema.safeParse(payload);
     if (!parsed.success) return refusal("invalid");
     return deps.services?.logs(parsed.data.plugin, parsed.data.name) ?? [];
+  });
+
+  guardedIpcHandle(PLUGINS_SERVICE_OPEN_CHANNEL, async (_event, payload: unknown): Promise<PluginsMutationResult> => {
+    const parsed = serviceRefSchema.safeParse(payload);
+    if (!parsed.success) return refusal("invalid");
+    const opened = await deps.services?.open?.(parsed.data.plugin, parsed.data.name).catch(() => false);
+    return opened ? { ok: true } : refusal("not_found");
   });
 
   guardedIpcHandle(PLUGINS_SERVICE_RESTART_CHANNEL, async (_event, payload: unknown): Promise<PluginsMutationResult> => {

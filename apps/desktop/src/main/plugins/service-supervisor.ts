@@ -120,6 +120,9 @@ export type ServiceState = "stopped" | "starting" | "running" | "backoff" | "cra
 export interface ServiceView {
   plugin: string;
   name: string;
+  canOpen?: boolean;
+  /** Public loopback address only. The launch fragment stays in main. */
+  localAddress?: string;
   state: ServiceState;
   reason?: ServiceBlockedReason;
   pid?: number;
@@ -155,6 +158,7 @@ export interface ServiceSupervisor {
   /** Manual restart: clears backoff and crash loop, then starts the service if it is eligible. */
   restart(plugin: string, name: string): Promise<void>;
   snapshot(): ServiceView[];
+  launchUrl(plugin: string, name: string): string | undefined;
   logs(plugin: string, name: string): string[];
 }
 
@@ -214,6 +218,7 @@ interface Entry {
   candidate?: ServiceCandidate;
   state: ServiceState;
   reason?: ServiceBlockedReason;
+  openUrl?: string;
   proc?: ServiceProcess;
   /** Incremented per spawn; callbacks of an older process are ignored. */
   gen: number;
@@ -426,7 +431,16 @@ export function createServiceSupervisor(deps: ServiceSupervisorDeps): ServiceSup
     entry.state = "starting";
     entry.reason = undefined;
     entry.intentional = false;
-    entry.stdoutSplit = new LineSplitter((line) => entry.log.push(line));
+    entry.openUrl = undefined;
+    entry.stdoutSplit = new LineSplitter((line) => {
+      // Private control frame, never part of the log ring or the renderer snapshot.
+      if (!line.startsWith("ANYCODE_OPEN_V1 ")) return entry.log.push(line);
+      const match = /^ANYCODE_OPEN_V1 (http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/[A-Za-z0-9_-]{1,80}#[a-f0-9]{64})$/.exec(line);
+      if (match && Number(match[2]) >= 1024 && Number(match[2]) <= 65535) {
+        entry.openUrl = match[1];
+        notify();
+      }
+    });
     entry.stderrSplit = new LineSplitter((line) => entry.log.push(`[err] ${line}`));
     let proc: ServiceProcess;
     try {
@@ -434,7 +448,7 @@ export function createServiceSupervisor(deps: ServiceSupervisorDeps): ServiceSup
         command,
         args: [...candidate.service.args],
         cwd: candidate.root,
-        env: buildServiceEnv(inheritedEnv, candidate, discoveryPath),
+        env: { ...buildServiceEnv(inheritedEnv, candidate, discoveryPath), ANYCODE_SERVICE_OPEN_V1: "1" },
         shell: false,
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
@@ -476,6 +490,7 @@ export function createServiceSupervisor(deps: ServiceSupervisorDeps): ServiceSup
   function finishProcess(entry: Entry, gen: number, code: number | null, signal: string | null, errored: boolean): void {
     if (gen !== entry.gen || entry.proc === undefined) return;
     entry.stdoutSplit.flush();
+    entry.openUrl = undefined;
     entry.stderrSplit.flush();
     entry.proc = undefined;
     entry.pid = undefined;
@@ -648,6 +663,7 @@ export function createServiceSupervisor(deps: ServiceSupervisorDeps): ServiceSup
           plugin: entry.plugin,
           name: entry.name,
           state: entry.state,
+          ...(entry.state === "running" && entry.proc && !entry.intentional && entry.openUrl ? { canOpen: true, localAddress: entry.openUrl.split("#", 1)[0]! } : {}),
           ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
           ...(entry.pid !== undefined ? { pid: entry.pid } : {}),
           restarts: entry.restarts,
@@ -657,6 +673,11 @@ export function createServiceSupervisor(deps: ServiceSupervisorDeps): ServiceSup
             ? { missingSecrets: [...entry.missingSecrets] }
             : {}),
         }));
+    },
+
+    launchUrl(plugin: string, name: string): string | undefined {
+      const entry = entries.get(keyOf(plugin, name));
+      return !closed && entry?.state === "running" && entry.proc && !entry.intentional ? entry.openUrl : undefined;
     },
 
     logs(plugin: string, name: string): string[] {

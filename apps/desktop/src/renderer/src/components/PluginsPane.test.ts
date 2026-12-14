@@ -358,6 +358,22 @@ describe("PluginsPaneBody — background services", () => {
     expect(html).toContain("Services need approval");
   });
 
+  it("shows Open Remote only for a running service announcing its UI", () => {
+    const snap = snapshot({ plugins: [serviceRow({ serviceNames: ["remote"] })] });
+    const render = (canOpen: boolean, state: "running" | "stopped") => call(() =>
+      PluginsPaneBody(bodyPropsFor(snap, {
+        services: [{ plugin: "bridge", name: "remote", state, restarts: 0, canOpen, localAddress: "http://127.0.0.1:3210/AnyCode-Remote" }],
+        onOpenService: () => {},
+      })),
+    );
+    expect(render(true, "running")).toContain("Open Remote");
+    expect(render(true, "running")).toContain("http://127.0.0.1:3210/AnyCode-Remote");
+    expect(render(false, "running")).not.toContain("127.0.0.1");
+    expect(render(true, "stopped")).not.toContain("127.0.0.1");
+    expect(render(false, "running")).not.toContain("Open Remote");
+    expect(render(true, "stopped")).not.toContain("Open Remote");
+  });
+
   it("a granted service row shows no Approve services button", () => {
     const snap = snapshot({ plugins: [serviceRow()] });
     const html = call(() => PluginsPaneBody(bodyPropsFor(snap)));

@@ -16,6 +16,7 @@ import {
   PLUGINS_APPROVE_SERVICES_CHANNEL,
   PLUGINS_SERVICES_CHANNEL,
   PLUGINS_SERVICE_LOGS_CHANNEL,
+  PLUGINS_SERVICE_OPEN_CHANNEL,
   PLUGINS_SERVICE_RESTART_CHANNEL,
   PLUGINS_CHECK_UPDATES_CHANNEL,
   PLUGINS_CHANGED_CHANNEL,
@@ -928,6 +929,19 @@ describe("plugin services supervision IPC", () => {
     expect(await invoke(PLUGINS_SERVICE_LOGS_CHANNEL, { plugin: "bridge", name: "relay" })).toEqual(["log bridge/relay", "[err] boom"]);
     expect(await invoke(PLUGINS_SERVICE_LOGS_CHANNEL, { plugin: "bridge", name: "relay", extra: "x" })).toMatchObject({ ok: false, reason: "invalid" });
     expect(await invoke(PLUGINS_SERVICE_LOGS_CHANNEL, { plugin: "../etc", name: "relay" })).toMatchObject({ ok: false, reason: "invalid" });
+  });
+
+  it("opens only by service reference, never by renderer URL", async () => {
+    const scaffold = makeDeps();
+    const open = vi.fn(async () => true);
+    registerPluginsIpc({ ...scaffold.deps, services: { ...fakeServices().services, open } });
+    const ref = { plugin: "bridge", name: "relay" };
+    expect(await invoke(PLUGINS_SERVICE_OPEN_CHANNEL, { ...ref, url: "file:///x" })).toMatchObject({ ok: false });
+    expect(open).not.toHaveBeenCalled();
+    expect(await invoke(PLUGINS_SERVICE_OPEN_CHANNEL, ref)).toEqual({ ok: true });
+    expect(open).toHaveBeenCalledWith("bridge", "relay");
+    open.mockResolvedValue(false);
+    expect(await invoke(PLUGINS_SERVICE_OPEN_CHANNEL, ref)).toMatchObject({ ok: false });
   });
 
   it("restart takes only {plugin,name} (strict) and calls the supervisor with the names", async () => {

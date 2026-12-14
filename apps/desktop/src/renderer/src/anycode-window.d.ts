@@ -765,6 +765,7 @@ declare global {
         services(): Promise<PluginServiceView[]>;
         /** bounded plain-text log, newest last. */
         serviceLogs(plugin: string, name: string): Promise<string[]>;
+        serviceOpen(plugin: string, name: string): Promise<PluginsMutationResult>;
         serviceRestart(plugin: string, name: string): Promise<PluginsMutationResult>;
         reveal(req: PluginsRevealRequest): Promise<PluginsRevealResult>;
         setAutoUpdate(req: PluginsSetAutoUpdateRequest): Promise<PluginsMutationResult>;

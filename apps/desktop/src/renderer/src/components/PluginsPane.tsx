@@ -86,6 +86,7 @@ export interface PluginsBridge {
   /** supervised service states (polled while the pane is open). */
   services?(): Promise<PluginServiceView[]>;
   serviceLogs?(plugin: string, name: string): Promise<string[]>;
+  serviceOpen?(plugin: string, name: string): Promise<PluginsMutationResult>;
   serviceRestart?(plugin: string, name: string): Promise<PluginsMutationResult>;
   reveal(name: string): Promise<PluginsMutationResult>;
   setAutoUpdate(value: boolean): Promise<PluginsMutationResult>;
@@ -468,6 +469,11 @@ export function PluginsPane({
           sessionsState={sessionsState}
           openLogKey={openLogKey}
           logLines={logLines}
+          onOpenService={bridge.serviceOpen ? async (plugin, name) => {
+            setActionError(null);
+            const result = await bridge.serviceOpen!(plugin, name).catch(() => null);
+            if (!result?.ok) setActionError("Could not open the service. Check its status and try again.");
+          } : undefined}
           onRestartService={(plugin, name) => void restartService(plugin, name)}
           onToggleLog={(plugin, name) => void toggleLog(plugin, name)}
           onCopyLog={copyLog}
@@ -523,6 +529,7 @@ export interface PluginsPaneBodyProps {
   sessionsState: SessionsApiState;
   openLogKey: string | null;
   logLines: Readonly<Record<string, string[]>>;
+  onOpenService?: (plugin: string, name: string) => void;
   onRestartService: (plugin: string, name: string) => void;
   onToggleLog: (plugin: string, name: string) => void;
   onCopyLog: (key: string) => void;
@@ -547,6 +554,7 @@ export function PluginsPaneBody({
   sessionsState,
   openLogKey,
   logLines,
+  onOpenService,
   onRestartService,
   onToggleLog,
   onCopyLog,
@@ -581,6 +589,7 @@ export function PluginsPaneBody({
                 sessionsState={sessionsState}
                 openLogKey={openLogKey}
                 logLines={logLines}
+                onOpenService={onOpenService}
                 onRestartService={onRestartService}
                 onToggleLog={onToggleLog}
                 onCopyLog={onCopyLog}
@@ -663,6 +672,7 @@ interface PluginCardProps {
   sessionsState: SessionsApiState;
   openLogKey: string | null;
   logLines: Readonly<Record<string, string[]>>;
+  onOpenService?: (plugin: string, name: string) => void;
   onRestartService: (plugin: string, name: string) => void;
   onToggleLog: (plugin: string, name: string) => void;
   onCopyLog: (key: string) => void;
@@ -683,6 +693,7 @@ function PluginCard({
   sessionsState,
   openLogKey,
   logLines,
+  onOpenService,
   onRestartService,
   onToggleLog,
   onCopyLog,
@@ -743,12 +754,23 @@ function PluginCard({
                   <div key={key} className="plugins-service-row" data-service-name={serviceName}>
                     <span className="mcp-row-name">{serviceName}</span>
                     <span className={`mcp-badge ${chip.tone === "warn" ? "mcp-badge-compat" : "mcp-badge-user"}`}>{chip.text}</span>
+                    {view?.state === "running" && view.canOpen && onOpenService && (
+                      <Button size="sm" type="button" disabled={busy} onClick={() => onOpenService(row.name, serviceName)}>
+                        {serviceName === "remote" ? "Open Remote" : "Open"}
+                      </Button>
+                    )}
                     <Button size="sm" type="button" disabled={busy} onClick={() => onRestartService(row.name, serviceName)}>
                       Restart
                     </Button>
                     <Button size="sm" type="button" onClick={() => onToggleLog(row.name, serviceName)}>
                       {openLogKey === key ? "Hide log" : "View log"}
                     </Button>
+                    {view?.state === "running" && view.canOpen && view.localAddress && onOpenService && (
+                      <button type="button" className="plugins-service-address" disabled={busy}
+                        onClick={() => onOpenService(row.name, serviceName)}>
+                        {view.localAddress}
+                      </button>
+                    )}
                     {openLogKey === key && (
                       <div className="plugins-service-log-block">
                         <pre className="plugins-service-log">{(logLines[key] ?? []).join("\n")}</pre>

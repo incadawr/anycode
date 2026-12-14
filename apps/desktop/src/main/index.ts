@@ -3908,6 +3908,12 @@ void app.whenReady().then(async () => {
       services: {
         snapshot: () => serviceSupervisor?.snapshot() ?? [],
         logs: (plugin, name) => serviceSupervisor?.logs(plugin, name) ?? [],
+        open: async (plugin, name) => {
+          const url = serviceSupervisor?.launchUrl(plugin, name);
+          if (!url) return false;
+          await shell.openExternal(url);
+          return true;
+        },
         restart: async (plugin, name) => {
           await serviceSupervisor?.restart(plugin, name);
         },

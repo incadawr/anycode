@@ -3442,6 +3442,66 @@
 .plugins-tier-project     { color: var(--accent); }
 .plugins-tier-legacy      { color: var(--text-dim); }
 
+.plugins-pane .mcp-section > .mcp-section-note {
+  margin-left: 0;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-body);
+  font-style: normal;
+}
+
+.plugins-row-list .settings-mcp-name {
+  font-family: var(--font-ui);
+  font-size: var(--fs-sm);
+}
+
+.plugins-row { flex-wrap: wrap; }
+.plugins-row .mcp-row-main { flex-basis: 18rem; }
+.plugins-row .mcp-row-controls { flex-wrap: wrap; max-width: 100%; }
+
+.plugins-services {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin-top: var(--sp-1);
+  font-size: var(--fs-xs);
+}
+.plugins-services .mcp-row-hint { margin: 0; }
+.plugins-service-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  overflow-wrap: anywhere;
+}
+.plugins-service-address {
+  flex-basis: 100%;
+  min-width: 0;
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: var(--text-2);
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.plugins-service-address:hover { color: var(--text-1); }
+.plugins-service-log-block { flex-basis: 100%; min-width: 0; }
+.plugins-service-log {
+  max-height: 12rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  margin: 0 0 var(--sp-1);
+  padding: var(--sp-2);
+  border-radius: var(--r-sm);
+  background: var(--bg-inset);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-code);
+}
+
 .plugins-row-disabled .mcp-row-name { color: var(--text-dim); }
 .plugins-chip-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
 .plugins-problem { color: var(--warning); }

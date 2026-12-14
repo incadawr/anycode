@@ -29,6 +29,7 @@ export const PLUGINS_SERVICES_CHANNEL = "anycode:plugins-services";
 /** bounded plain-text log of one service ({plugin,name}). */
 export const PLUGINS_SERVICE_LOGS_CHANNEL = "anycode:plugins-service-logs";
 /** manual restart of one service ({plugin,name}); clears backoff and crash loop. */
+export const PLUGINS_SERVICE_OPEN_CHANNEL = "anycode:plugins-service-open";
 export const PLUGINS_SERVICE_RESTART_CHANNEL = "anycode:plugins-service-restart";
 export const PLUGINS_REVEAL_CHANNEL = "anycode:plugins-reveal";
 export const PLUGINS_SET_AUTO_UPDATE_CHANNEL = "anycode:plugins-set-auto-update";
@@ -249,6 +250,9 @@ export type PluginServiceBlockedReason = "no_consent" | "untrusted" | "disabled"
 export interface PluginServiceView {
   plugin: string;
   name: string;
+  canOpen?: boolean;
+  /** Public loopback address only. The launch fragment stays in main. */
+  localAddress?: string;
   state: PluginServiceStateView;
   reason?: PluginServiceBlockedReason;
   /** Secret NAMES the service needs and that are not set (`missing_secret` only; never values). */

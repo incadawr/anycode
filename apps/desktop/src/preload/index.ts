@@ -110,6 +110,7 @@ import {
   PLUGINS_APPROVE_SERVICES_CHANNEL,
   PLUGINS_SERVICES_CHANNEL,
   PLUGINS_SERVICE_LOGS_CHANNEL,
+  PLUGINS_SERVICE_OPEN_CHANNEL,
   PLUGINS_SERVICE_RESTART_CHANNEL,
   PLUGINS_CHANGED_CHANNEL,
   PLUGINS_CHECK_UPDATES_CHANNEL,
@@ -1023,6 +1024,8 @@ contextBridge.exposeInMainWorld("anycode", {
       ipcRenderer.invoke(PLUGINS_SERVICES_CHANNEL) as Promise<PluginServiceView[]>,
     serviceLogs: (plugin: string, name: string): Promise<string[]> =>
       ipcRenderer.invoke(PLUGINS_SERVICE_LOGS_CHANNEL, { plugin, name }) as Promise<string[]>,
+    serviceOpen: (plugin: string, name: string): Promise<PluginsMutationResult> =>
+      ipcRenderer.invoke(PLUGINS_SERVICE_OPEN_CHANNEL, { plugin, name }) as Promise<PluginsMutationResult>,
     serviceRestart: (plugin: string, name: string): Promise<PluginsMutationResult> =>
       ipcRenderer.invoke(PLUGINS_SERVICE_RESTART_CHANNEL, { plugin, name }) as Promise<PluginsMutationResult>,
     reveal: (name: string): Promise<PluginsMutationResult> =>

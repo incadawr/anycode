@@ -180,6 +180,30 @@ describe("service supervisor — start / gating", () => {
     expect(h.sup.snapshot()).toEqual([{ plugin: "bridge", name: "relay", state: "running", pid: h.spawns[0]!.proc.pid, restarts: 0 }]);
   });
 
+  it("keeps local launch URLs private and ties them to the live process", async () => {
+    const h = harness();
+    h.setCandidates([cand()]);
+    await h.sup.reconcile();
+    const proc = h.spawns[0]!.proc;
+    const key = "a".repeat(64);
+    const url = "http://127.0.0.1:3210/AnyCode-Remote#" + key;
+    for (const bad of [url.replace("127.0.0.1", "localhost@evil.test"), url.replace("3210", "99999"), "file:///tmp/x", url + "?x"]) {
+      proc.emitStdout("ANYCODE_OPEN_V1 " + bad + "\n");
+      expect(h.sup.launchUrl("bridge", "relay")).toBeUndefined();
+    }
+    proc.emitStdout("ANYCODE_OPEN_");
+    proc.emitStdout("V1 " + url + "\n");
+    expect(h.sup.launchUrl("bridge", "relay")).toBe(url);
+    expect(h.sup.snapshot()[0]?.canOpen).toBe(true);
+    expect(h.sup.snapshot()[0]?.localAddress).toBe("http://127.0.0.1:3210/AnyCode-Remote");
+    expect(JSON.stringify([h.sup.snapshot(), h.sup.logs("bridge", "relay")])).not.toContain(key);
+    await h.sup.restart("bridge", "relay");
+    proc.emitStdout("ANYCODE_OPEN_V1 " + url + "\n");
+    expect(h.sup.launchUrl("bridge", "relay")).toBeUndefined();
+    expect(h.sup.snapshot()[0]?.canOpen).toBeUndefined();
+    expect(h.sup.snapshot()[0]?.localAddress).toBeUndefined();
+  });
+
   it("does not start without consent (blocked no_consent)", async () => {
     const h = harness();
     h.setCandidates([cand({ consented: false })]);
@@ -457,7 +481,7 @@ describe("service supervisor — environment", () => {
     await h.sup.reconcile();
     const env = h.spawns[0]!.spec.env;
     const anycodeKeys = Object.keys(env).filter((k) => k.startsWith("ANYCODE_")).sort();
-    expect(anycodeKeys).toEqual(["ANYCODE_PLUGIN_DIR", "ANYCODE_PLUGIN_NAME", "ANYCODE_SERVICE_NAME", "ANYCODE_SESSIONS_DISCOVERY"]);
+    expect(anycodeKeys).toEqual(["ANYCODE_PLUGIN_DIR", "ANYCODE_PLUGIN_NAME", "ANYCODE_SERVICE_NAME", "ANYCODE_SERVICE_OPEN_V1", "ANYCODE_SESSIONS_DISCOVERY"]);
     expect(JSON.stringify(env)).not.toContain("tok-123");
     expect(env).not.toHaveProperty("AWS_SECRET");
     expect(env.PATH).toBe("/usr/bin");
