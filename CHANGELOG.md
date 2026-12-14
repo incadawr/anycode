@@ -7,9 +7,25 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.125] - 2026-12-14
+
 ### Added
 
-- OpenCode (ACP) tabs run the local OpenCode CLI with interactive approvals and text conversation history.
+- Experimental OpenCode engine over the Agent Client Protocol (ACP). Choose **OpenCode (ACP)** on the start screen to run your installed OpenCode CLI in a tab with its own configuration and providers, with approvals, Stop and conversation history. These tabs are text-only; model choice and Git write actions are not available in them yet. See `docs/user/engines.md`.
+- Local file links in chat answers open directly: HTML and Markdown in the preview, images in the viewer, other files in their folder. A button next to the link copies it.
+- Settings → Plugins has an **Open Remote** action for a running AnyCode Remote service.
+- Agents that send a task with a reply at turn end are woken automatically when the reply arrives, when the worker stops or is lost, or when the request is rejected, so they no longer need to poll.
+
+### Changed
+
+- Desktop screens use the shared component kit, so buttons, switches, fields, menus and dialogs look and behave the same across chat, settings, Git and plugins.
+- While a turn runs, the composer's Queue and Steer buttons are labelled.
+
+### Fixed
+
+- Refresh in an OpenCode Go connection shows newly available models before you save the connection.
+- Moving the preview between the side panel and its own window keeps the live page instead of reloading it.
+- Continuing a Codex conversation on another account after a usage limit carries the draft, attachments and paused queue to the new tab. If that account's tab is already open, the original tab is left unchanged.
 
 ## [0.0.124] - 2026-12-12
 
