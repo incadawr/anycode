@@ -111,7 +111,7 @@ export interface CodexContinueDeps {
   deleteSession(sessionId: string): Promise<unknown>;
   /** Opens the app's normal resume path for a freshly created session row. */
   openResumeTab(sessionId: string): Promise<{ ok: true; tabId: string } | { ok: false; reason: string }>;
-  /** A repeat click can select a live root tab without copying or spawning again. */
+  /** A live root tab on the target is refused: its history may differ from this one. */
   findOpenThread?(threadId: string, accountId: string): Promise<{ tabId: string; sessionId: string } | undefined>;
   randomUUID(): string;
 }
@@ -484,9 +484,17 @@ export async function handleCodexContinueOnAccount(
   if (target.id === currentAccountId || deps.loginAliases?.(currentAccountId).includes(target.id)) {
     return { ok: false, reason: "same_account", detail: "this session already runs on that account" };
   }
-  // A live target is safe to select. A file alone is never evidence of a live tab.
+  // A live target tab is never assumed current: the two accounts have
+  // independent rollouts of the same thread, so their histories may diverge.
   const existing = await deps.findOpenThread?.(threadId, target.id);
-  if (existing) return { ok: true, tabId: existing.tabId, sessionId: existing.sessionId };
+  if (existing) {
+    return {
+      ok: false,
+      reason: "already_open",
+      detail:
+        "This conversation is already open on the target account, so the two accounts' histories may differ. Your unsent work stays here and both tabs are left untouched; select the other tab manually to continue there.",
+    };
+  }
   const [sourceSessionsDir, targetSessionsDir] = await Promise.all([
     deps.sessionsDir(currentAccountId),
     deps.sessionsDir(target.id),

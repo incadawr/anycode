@@ -130,3 +130,60 @@ it.each([false, true])("replaces the source after a picker click (target already
     vi.unstubAllGlobals();
   }
 });
+
+it("keeps the source draft, queue, and both tabs when the target is already open", async () => {
+  const source = createDesktopStore();
+  const target = createDesktopStore();
+  const engine = { id: "codex" } as DesktopState["engine"];
+  const detail = "This conversation is already open on the target account, so the two accounts' histories may differ. Your unsent work stays here and both tabs are left untouched; select the other tab manually to continue there.";
+  const draft = { text: "draft", images: [] };
+  const queued = [{ id: "q1", text: "queued prompt", images: [] }];
+  source.setState({ sessionId: "old", engine, connection: "ready", restoredComposerDraft: draft, promptQueue: queued });
+  target.setState({ sessionId: "resumed", engine, connection: "ready", hostHistoryArrived: true });
+  const registry = {
+    getStore: (id: string) => id === "source" ? source : target,
+    disposeTab: (id: string) => useTabsStore.getState().removeTab(id),
+    listChildTabs: () => [],
+    isClosed: () => false,
+  };
+  const initial = useTabsStore.getState();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const continueOnAccount = vi.fn(async () => ({ ok: false as const, reason: "already_open" as const, detail }));
+  const closeTab = vi.fn(async () => ({ ok: true }));
+  vi.stubGlobal("anycode", { closeTab, codex: {
+    tabAccount: async () => ({ ok: true, accountId: "main", loginAliases: ["system"] }),
+    listProfiles: async () => ({ profiles: ["main", "acc2"].map(id => ({ profile: { id, label: id } })) }),
+    continueOnAccount,
+  } });
+  const toast = vi.fn();
+  function Banner() {
+    const controller = useCodexContinue("source", true, registry, toast);
+    return createElement(UsageLimitBlock, { block, enterClass: "", codexContinue: controller! });
+  }
+  try {
+    initial.addTab({ tabId: "source", workspace: "/ws" });
+    initial.addTab({ tabId: "other", workspace: "/ws" });
+    useTabsStore.getState().setActiveTab("source");
+    await act(async () => { root.render(createElement(Banner)); });
+    await act(async () => { container.querySelector<HTMLButtonElement>(".usage-limit-switch-account")!.click(); });
+    const choice = container.querySelector<HTMLButtonElement>(".usage-limit-account-choice")!;
+    expect(choice.textContent).toBe("Go to acc2");
+    await act(async () => { choice.click(); });
+    await act(async () => { await vi.waitFor(() => expect(container.textContent).toContain(detail)); });
+    expect(continueOnAccount).toHaveBeenCalledWith("source", "acc2");
+    expect(useTabsStore.getState().activeTabId).toBe("source");
+    expect(useTabsStore.getState().tabs.map(tab => tab.tabId)).toEqual(["source", "other"]);
+    expect(source.getState().restoredComposerDraft).toBe(draft);
+    expect(source.getState().promptQueue).toBe(queued);
+    expect(target.getState().restoredComposerDraft).toBeNull();
+    expect(target.getState().promptQueue).toEqual([]);
+    expect(closeTab).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    useTabsStore.setState(initial, true);
+    vi.unstubAllGlobals();
+  }
+});

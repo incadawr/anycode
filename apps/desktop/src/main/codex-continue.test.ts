@@ -448,18 +448,83 @@ describe("handleCodexContinueOnAccount", () => {
     expect(await readFile(join(h.systemSessionsDir, ROLLOUT_RELATIVE), "utf8")).toBe(ROLLOUT_TEXT);
   });
 
-  it("returns the existing target on a repeat click without copying or starting another host", async () => {
+  it("refuses a repeat click when the target already has a live tab, without copying or switching", async () => {
     const target = { tabId: "tab-b", sessionId: "session-b" };
     const findOpenThread = vi.fn(async () => target);
     const sessionsDir = vi.fn(async () => null);
     const h = await harness({ findOpenThread, sessionsDir });
     const result = await handleCodexContinueOnAccount(h.deps, { tabId: "tab-1", accountId: "account-b" });
 
-    expect(result).toEqual({ ok: true, ...target });
+    expect(result).toMatchObject({ ok: false, reason: "already_open" });
+    const detail = result.ok ? "" : result.detail;
+    expect(detail).toContain("histories may differ");
+    expect(detail).toContain("unsent work stays here");
+    expect(detail).toContain("select the other tab manually");
     expect(findOpenThread).toHaveBeenCalledWith(THREAD_ID, "account-b");
     expect(sessionsDir).not.toHaveBeenCalled();
     expect(h.created).toHaveLength(0);
     expect(h.opened).toEqual([]);
+  });
+
+  it("refuses switching back from B to a reopened A tab after further turns on B", async () => {
+    interface OpenTab { tabId: string; sessionId: string; accountId: string; state?: "closing" }
+    const rows = new Map<string, SessionMeta>([["session-a", { ...META, id: "session-a", codexProfileId: "account-a", createdAt: 1, updatedAt: 1 }]]);
+    const openTabs: OpenTab[] = [{ tabId: "tab-a", sessionId: "session-a", accountId: "account-a" }];
+    const created: Array<Omit<SessionMeta, "createdAt" | "updatedAt">> = [];
+    const opened: string[] = [];
+    const tabIds = new Map([["new-session-id", "tab-b"], ["session-a", "tab-a-reopened"]]);
+    const h = await harness({
+      tab: tabId => {
+        const open = openTabs.find(tab => tab.tabId === tabId);
+        return open && open.state !== "closing" ? { sessionId: open.sessionId, engine: "codex",
+          codexProfile: open.accountId === "system" ? undefined : { id: open.accountId } } : undefined;
+      },
+      session: async id => rows.get(id) ?? null,
+      findOpenThread: async (threadId, accountId) => {
+        const open = openTabs.find(tab => tab.accountId === accountId && tab.state !== "closing" &&
+          rows.get(tab.sessionId)?.externalSessionRef === threadId);
+        return open ? { tabId: open.tabId, sessionId: open.sessionId } : undefined;
+      },
+      createSessionFromSource: async (_sourceId, meta) => {
+        created.push(meta);
+        const session: SessionMeta = { ...meta, createdAt: 1, updatedAt: 1 };
+        rows.set(session.id, session);
+        return { ok: true as const, session };
+      },
+      deleteSession: async sessionId => { rows.delete(sessionId); },
+      openResumeTab: async sessionId => {
+        opened.push(sessionId);
+        const row = rows.get(sessionId)!;
+        const tabId = tabIds.get(sessionId)!;
+        openTabs.push({ tabId, sessionId, accountId: row.codexProfileId ?? "system" });
+        return { ok: true as const, tabId };
+      },
+    });
+
+    const first = await handleCodexContinueOnAccount(h.deps, { tabId: "tab-a", accountId: "account-b" });
+    expect(first).toEqual({ ok: true, sessionId: "new-session-id", tabId: "tab-b" });
+    expect(created).toHaveLength(1);
+    openTabs.splice(openTabs.findIndex(tab => tab.tabId === "tab-a"), 1);
+    // Further turns on B extend its rollout beyond the original copy.
+    const bRollout = join(h.accountBSessionsDir, ROLLOUT_RELATIVE);
+    const advanced = `${ROLLOUT_TEXT}{"type":"turn","payload":{"ordinal":2}}\n`;
+    await writeFile(bRollout, advanced);
+    // Reopen the original conversation on A from history.
+    await h.deps.openResumeTab!("session-a");
+    expect(openTabs.map(tab => tab.tabId)).toEqual(["tab-b", "tab-a-reopened"]);
+
+    const back = await handleCodexContinueOnAccount(h.deps, { tabId: "tab-b", accountId: "account-a" });
+    expect(back).toMatchObject({ ok: false, reason: "already_open" });
+    const detail = back.ok ? "" : back.detail;
+    expect(detail).toContain("histories may differ");
+    expect(detail).toContain("unsent work stays here");
+    expect(detail).toContain("select the other tab manually");
+    // Both tabs and both histories are left exactly as they were.
+    expect(openTabs.map(tab => tab.tabId)).toEqual(["tab-b", "tab-a-reopened"]);
+    expect(created).toHaveLength(1);
+    expect(opened).toEqual(["new-session-id", "session-a"]);
+    expect(await readFile(bRollout, "utf8")).toBe(advanced);
+    expect(await readFile(join(h.sourceSessionsDir, ROLLOUT_RELATIVE), "utf8")).toBe(ROLLOUT_TEXT);
   });
 
   it("refuses the account the tab already runs on, without copying anything", async () => {
