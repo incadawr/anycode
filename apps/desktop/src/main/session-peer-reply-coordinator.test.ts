@@ -11,6 +11,8 @@ import type { SessionPeerTurnEvent } from "../shared/session-peers.js";
 const cleanup: Array<() => Promise<unknown>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 async function fixture() {
+  let now = 0;
+  const notifyLoss = vi.fn(async () => {});
   const dir = await mkdtemp(join(tmpdir(), "terminal-replies-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const hosts: PeerHost[] = ["a", "b"].map(id => ({ sessionId: id, tabId: id, proc: {}, generation: 1,
@@ -25,13 +27,14 @@ async function fixture() {
   const broker = await createCommunicationBroker(options); cleanup.push(() => broker.dispose());
   const authorize = async (id: string) => tabs.find(t => t.sessionId === id)!;
   const coordinator = createSessionPeerReplyCoordinator(broker, { current: id => hosts.find(h => h.sessionId === id),
-    sendAuto: (caller, source, payload) => replies.auto(caller, source, payload, authorize) });
+    clock: () => now, notifyLoss,
+    sendAuto: (caller, source, payload, progress) => replies.auto(caller, source, payload, authorize, undefined, undefined, progress) });
   const replies = createSessionPeerReplies(broker, Date.now, coordinator);
   const seed = () => replies.send(hosts[0]!, { sessionId: "b", payload: "question", reply: "on_turn_end" }, authorize);
   const end = (id: string, reason: "completed" | "error" | "cancelled" = "completed", answer: string | null = "answer", generation = 1) => terminal("b", {
     type: "session_peer_terminal", generation, sequence: 1, turnId: "turn", requestId: id, deliveredMessageIds: [id],
     result: { source: "live_turn", turnId: "turn", requestId: id, nativeTurnId: null, terminalReason: reason, publicAnswer: answer, truncated: false, completedAt: 1 } });
-  return { broker, replies, hosts, post, writer, options, authorize, seed, end, deliver: (id: string, value: import("../shared/communication.js").AgentDelivery) => delivery(id, value) };
+  return { notifyLoss, advance: (ms: number) => { now += ms; }, broker, replies, hosts, post, writer, options, authorize, seed, end, deliver: (id: string, value: import("../shared/communication.js").AgentDelivery) => delivery(id, value) };
 }
 it.each(["idle", "running"] as const)("sends exactly one terminal result to a %s sender", async activity => {
   const f = await fixture(); f.hosts[0]!.activity = activity;
@@ -142,4 +145,56 @@ it("keeps the automatic wake chain when the next turn requests another subscript
   f.hosts[0]!.turnContext = { sequence: 2, turnId: "wake", requestId: auto.envelope.messageId, deliveredMessageIds: [auto.envelope.messageId] };
   await expect(f.replies.send(f.hosts[0]!, { sessionId: "b", payload: "followup", reply: "on_turn_end" }, f.authorize)).rejects.toThrow("loop_limited");
   expect(f.post).toHaveBeenCalledTimes(2); expect(f.broker.ledger.messages.size).toBe(2);
+});
+
+it("only reports sustained network waits on the receiving turn, then resumes and delivers once", async () => {
+  const f = await fixture(), source = await f.seed(), worker = f.hosts[1]!;
+  const id = source.envelope.messageId;
+  worker.turnContext = { turnId: "turn", requestId: id, sequence: 1, deliveredMessageIds: ["unrelated"] };
+  worker.activity = "waiting_network";
+  await f.broker.reconcile();
+  f.advance(90_000);
+  worker.turnContext.deliveredMessageIds = [id];
+  await f.broker.reconcile();
+  f.advance(59_999);
+  await f.broker.reconcile();
+  expect(f.post).toHaveBeenCalledTimes(1);
+  f.advance(1);
+  await Promise.all([f.broker.reconcile(), f.broker.reconcile()]);
+  expect(source.subscription?.state).toBe("pending");
+  worker.activity = "running";
+  await f.broker.reconcile();
+  await f.broker.reconcile();
+  f.end(id, "error", null);
+  await vi.waitFor(() => expect(f.post).toHaveBeenCalledTimes(4));
+  const events = [...f.broker.ledger.messages.values()].slice(1);
+  expect(events.map(r => r.envelope.replyTo)).toEqual([id, id, id]);
+  expect(events.map(r => JSON.parse(r.envelope.payload))).toMatchObject([
+    { status: "waiting_for_network", terminal: false }, { status: "resumed", terminal: false }, { terminalReason: "error" },
+  ]);
+  expect(source.subscription?.state).toBe("auto");
+});
+
+it("notifies only the pinned requester once when the worker disappears", async () => {
+  const f = await fixture(), source = await f.seed();
+  f.hosts[1]!.generation++;
+  await Promise.all([f.broker.reconcile(), f.broker.reconcile()]);
+  expect(f.notifyLoss).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: "a" }), source);
+  expect(source.subscription?.state).toBe("unknown");
+  await f.seed();
+  f.hosts[0]!.proc = {};
+  f.hosts[1]!.proc = {};
+  await f.broker.reconcile();
+  expect(f.notifyLoss).toHaveBeenCalledTimes(1);
+});
+
+it("allows a late terminal without extending the chain for follow-up work", async () => {
+  const f = await fixture(), source = await f.seed();
+  source.peer!.startedAt -= 31 * 60_000;
+  source.peer!.acceptedAt = source.peer!.startedAt;
+  f.end(source.envelope.messageId);
+  await vi.waitFor(() => expect(f.post).toHaveBeenCalledTimes(2));
+  const id = source.subscription!.messageId!;
+  f.hosts[0]!.turnContext = { sequence: 2, turnId: "wake", requestId: id, deliveredMessageIds: [id] };
+  await expect(f.replies.send(f.hosts[0]!, { sessionId: "b", payload: "again" }, f.authorize)).rejects.toThrow("loop_limited");
 });

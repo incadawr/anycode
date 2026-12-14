@@ -313,7 +313,18 @@ When `replyTo` is omitted, main inherits causal chain limits from the active
 receiving turn, even with changed correlation input. An explicit `replyTo` derives
 target and correlation from the original record; conflicting correlation input
 is refused.
-Chains are bounded to 8 hops, 32 messages and 30 minutes; self-send is refused.
+Chains are bounded to 8 hops, 32 messages and 30 minutes. A subscribed terminal
+uses the original request's acceptance time for the age check. The original
+chain start survives delivery, so subsequent requests remain subject to expiry.
+Self-send is refused.
+
+The broker lifecycle observes network activity only for the authenticated
+turn that received the request. After a minute of continuous waiting it may send
+a progress message and later a recovery message through the normal peer path.
+Neither reserves the final reply. When the worker disappears, main can send a
+fixed loss notice to the pinned requester while it remains authorized. This
+notice contains only request and worker identifiers and lifecycle state.
+No peer content is replayed on host replacement.
 Sender/workspace send rates include replies; opens share the HTTP creation
 budget. Pending subscriptions become unknown on lost runtime custody; restart
 never replays payloads or attaches them to a later turn. Durable deduplication

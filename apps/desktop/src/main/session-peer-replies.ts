@@ -16,7 +16,7 @@ export function createSessionPeerReplies(broker: CommunicationBroker, clock = Da
         source.envelope.sender !== `session:${source.principal.sessionId}`) throw new Error("Reply membership refused");
     return source;
   };
-  const send = (caller: PeerHost, input: Input, authorize: Authorize, revalidate?: (id: string) => void, accepted?: (record: CommunicationRecord) => void, automatic = false) => {
+  const send = (caller: PeerHost, input: Input, authorize: Authorize, revalidate?: (id: string) => void, accepted?: (record: CommunicationRecord) => void, automatic?: "terminal" | "progress") => {
       if (!caller.live || !caller.root || caller.restricted || caller.readOnly) throw new Error("Peer send refused");
       if ((input.reply === "on_turn_end" && !coordinator) || input.mode === "steer") throw new Error("Reply mode unavailable");
       const source = sourceFor(caller, input);
@@ -29,7 +29,7 @@ export function createSessionPeerReplies(broker: CommunicationBroker, clock = Da
       if (source && input.correlationId && input.correlationId !== source.envelope.correlationId) throw new Error("Reply correlation refused");
       let reservation: CommunicationRecord | undefined;
       return broker.send({ kind: "session", sessionId: caller.sessionId, tabId: caller.tabId }, {
-        sessionId: target, payload: input.payload, mode: "next_turn", kind: automatic ? "task_result" : "agent_message",
+        sessionId: target, payload: input.payload, mode: "next_turn", kind: automatic === "terminal" ? "task_result" : "agent_message",
         idempotencyKey: input.idempotencyKey, replyTo: input.replyTo,
         correlationId: source ? source.envelope.correlationId : input.correlationId,
       }, authorize, undefined, record => {
@@ -41,7 +41,10 @@ export function createSessionPeerReplies(broker: CommunicationBroker, clock = Da
           startedAt: prior?.startedAt ?? at, hop: prior ? prior.hop + 1 : 0,
           acceptedAt: at, senderWorkspace: caller.workspaceKey };
         const records = [...broker.ledger.messages.values()];
-        if (peer.hop > 8 || at - peer.startedAt >= 30 * 60_000 ||
+        // A subscribed terminal settles previously admitted work. Preserve
+        // startedAt so it cannot renew the chain for subsequent requests.
+        const budgetAt = automatic === "terminal" && prior ? prior.acceptedAt : at;
+        if (peer.hop > 8 || budgetAt - peer.startedAt >= 30 * 60_000 ||
             records.filter(r => r.peer?.chainId === peer.chainId).length >= 32) throw new Error("loop_limited");
         const recent = records.filter(r => r.peer && at - r.peer.acceptedAt < 60_000);
         if (recent.filter(r => r.principal?.kind === "session" && r.principal.sessionId === caller.sessionId).length >= 20 ||
@@ -49,12 +52,14 @@ export function createSessionPeerReplies(broker: CommunicationBroker, clock = Da
         record.peer = peer;
         accepted?.(record);
         reservation = record;
-        if (source) coordinator?.reserve(source, record, automatic);
+        if (automatic === "progress") {
+          if (source?.subscription?.state !== "pending") throw new Error("Peer request already settled");
+        } else if (source) coordinator?.reserve(source, record, automatic === "terminal");
         if (input.reply === "on_turn_end" && !automatic) {
           coordinator!.subscribe(record, target);
         }
       }).catch(error => { coordinator?.failed(reservation, source); throw error; });
   };
-  return { send, auto: (caller: PeerHost, source: CommunicationRecord, payload: string, authorize: Authorize, revalidate?: (id: string) => void, accepted?: (record: CommunicationRecord) => void) =>
-    send(caller, { replyTo: source.envelope.messageId, payload }, authorize, revalidate, accepted, true) };
+  return { send, auto: (caller: PeerHost, source: CommunicationRecord, payload: string, authorize: Authorize, revalidate?: (id: string) => void, accepted?: (record: CommunicationRecord) => void, progress = false) =>
+    send(caller, { replyTo: source.envelope.messageId, payload }, authorize, revalidate, accepted, progress ? "progress" : "terminal") };
 }

@@ -181,13 +181,13 @@ export async function createCommunicationBroker(options: {
       pending.add(task); void task.finally(() => pending.delete(task));
     }) ?? (() => {}),
     lifecycle: (hook: { reconcile(): Promise<void>; dispose(): Promise<void> }) => { lifecycles.add(hook); },
-    send(principal: CommunicationPrincipal, input: CommunicationSendInput, authorize: Access["requireSession"], signal?: AbortSignal, admit?: (record: CommunicationRecord) => void) {
+    send(principal: CommunicationPrincipal, input: CommunicationSendInput, authorize: Access["requireSession"], signal?: AbortSignal, admit?: (record: CommunicationRecord) => void, beforePost?: () => void) {
       if (closed) return Promise.reject(new Error("Communication broker closed"));
       const task = dispatch.send(principal, input, signal, async (id) => {
         const tab = await authorize(id);
         if (closed) throw new Error("Communication broker closed");
         return tab;
-      }, admit);
+      }, admit, beforePost);
       pending.add(task); void task.then(() => pending.delete(task), () => pending.delete(task));
       return task;
     },

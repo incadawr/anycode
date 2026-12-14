@@ -20,7 +20,7 @@ export function createSessionPeersHandler(deps: {
   open?: ReturnType<typeof createSessionPeerOpener>;
   prepare(): Promise<void>;
   files?: FileActivityIndex;
-  send?(caller: PeerHost, input: Extract<SessionPeerRequest, { operation: "send" }>["input"], authorize: (id: string) => Promise<PeerHost>): Promise<{ envelope: { messageId: string }; state: "queued" | "acknowledged" | "rejected" | "unknown" }>;
+  send?(caller: PeerHost, input: Extract<SessionPeerRequest, { operation: "send" }>["input"], authorize: (id: string) => Promise<PeerHost>): Promise<{ envelope: { messageId: string }; subscription?: { state: string }; state: "queued" | "acknowledged" | "rejected" | "unknown" }>;
 }) {
   const pending = new Map<object, Set<string>>();
   const handle = async (tabId: string, proc: object, raw: unknown): Promise<SessionPeerResponse | null> => {
@@ -54,11 +54,13 @@ export function createSessionPeersHandler(deps: {
           return allowed && !!latest?.root && !latest.restricted && !latest.readOnly &&
             latest.workspace === caller.workspace && latest.workspaceKey === caller.workspaceKey;
         };
+        let wake = false;
         const result = await deps.open({ ...request.input, workspace: request.input.workspace ?? caller.workspace,
           engine: request.input.engine ?? caller.engine }, { kind: "native", openerSessionId: caller.sessionId, authorize,
           deliverFirstMessage: async (sessionId, payload) => {
             const response = await handle(tabId, proc, { requestId: `${request.requestId}:first`, operation: "send",
               input: { sessionId, payload, reply: request.input.reply } });
+            wake = response?.status === "sent" && response.automaticWakeup === true;
             return response?.status === "sent" ? { state: response.state, messageId: response.messageId }
               : { state: response?.status === "refused" ? "rejected" : "unknown" };
           },
@@ -66,6 +68,7 @@ export function createSessionPeersHandler(deps: {
         if (!result.ok) return result.sessionId && result.tabId
           ? { status: "unknown", sessionId: result.sessionId, tabId: result.tabId } : { status: "refused" };
         return parseSessionPeerResponse({ status: "opened", sessionId: result.sessionId, tabId: result.tabId,
+          ...(wake && result.delivery?.state !== "rejected" && result.delivery?.messageId ? { automaticWakeup: true, pollingRequired: false } : {}),
           ...(result.handle ? { label: result.handle } : {}), ...(result.delivery ? { delivery: result.delivery } : {}) });
       }
       if (request.operation === "send" && deps.send) {
@@ -82,7 +85,9 @@ export function createSessionPeersHandler(deps: {
         };
         try {
           const delivery = await deps.send({ ...now, turnContext: caller.turnContext }, request.input, authorize);
-          return current() ? parseSessionPeerResponse({ status: "sent", messageId: delivery.envelope.messageId, state: delivery.state }) : null;
+          return current() ? parseSessionPeerResponse({ status: "sent", messageId: delivery.envelope.messageId, state: delivery.state,
+            ...(delivery.subscription?.state === "pending" && (delivery.state === "queued" || delivery.state === "acknowledged")
+              ? { automaticWakeup: true, pollingRequired: false } : {}) }) : null;
         } catch (error) {
           return current() ? (error instanceof Error && error.message === "loop_limited"
             ? { status: "refused", reason: "loop_limited" } : { status: "refused" }) : null;

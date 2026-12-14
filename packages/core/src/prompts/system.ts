@@ -143,6 +143,9 @@ export function buildSystemPrompt(options?: SystemPromptOptions): string {
     SECTION_CONVENTIONS,
     SECTION_SAFETY,
     renderToolDisciplineSection(options?.toolNames),
+    options?.toolNames?.includes("SessionSend")
+      ? 'For peer assignments use reply="on_turn_end" with SessionSend or the first message of SessionOpen. When automaticWakeup is true, finish independent work and end your turn. Do not poll. The reply starts another turn automatically. Network updates are progress only.'
+      : "",
     renderVisionFallbackSection(options?.visionFallbackEnabled),
     renderLspDiagnosticsSection(options?.lspCoveredExtensions),
     renderEnvSection(options?.env),

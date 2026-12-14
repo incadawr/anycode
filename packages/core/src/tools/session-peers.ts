@@ -71,14 +71,15 @@ const shellCandidate = z.strictObject({
 const sampler = z.strictObject({ coverage: z.enum(["complete", "partial", "unknown"]),
   baselineCoverage: z.enum(["complete", "partial", "unknown"]), freshness: z.enum(["fresh", "stale"]) });
 const deliveryReceipt = z.strictObject({ state: z.enum(["queued", "acknowledged", "rejected", "unknown"]), messageId: id.optional() });
+const wakeReceipt = { automaticWakeup: z.literal(true).optional(), pollingRequired: z.literal(false).optional() };
 const responseSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("file_activity"), path: z.string().min(1).max(4096),
     candidates: z.array(shellCandidate).max(20), sampler,
     records: z.array(fileEvidence).max(20), coverage: z.literal("partial"),
     startsAt: z.number().finite(), limitations: z.string().min(1).max(2000),
   }),
-  z.strictObject({ status: z.literal("opened"), sessionId: id, tabId: id, label: id.optional(), delivery: deliveryReceipt.optional() }),
-  z.strictObject({ status: z.literal("sent"), messageId: id, state: z.enum(["queued", "acknowledged", "rejected", "unknown"]) }),
+  z.strictObject({ status: z.literal("opened"), ...wakeReceipt, sessionId: id, tabId: id, label: id.optional(), delivery: deliveryReceipt.optional() }),
+  z.strictObject({ status: z.literal("sent"), ...wakeReceipt, messageId: id, state: z.enum(["queued", "acknowledged", "rejected", "unknown"]) }),
   z.strictObject({ status: z.literal("ok"), sessions: z.array(peerSummary).max(50) }),
   z.strictObject({ status: z.literal("refused"), reason: z.literal("loop_limited").optional() }),
   z.strictObject({ status: z.literal("unavailable"), reason: z.literal("steer_unsupported").optional(), detail: z.string().min(1).max(2000).optional() }),
@@ -93,14 +94,15 @@ export function parseSessionPeerResponse(value: unknown): SessionPeerResponse {
 }
 
 export interface SessionPeerAuthority { mode: PermissionMode; orchestrate?: boolean }
+const wakeGuidance = 'For delegated work set reply="on_turn_end" with the message. When automaticWakeup is true, the result starts a new turn if idle or queues behind your current turn. Do not poll sessions. Finish independent work and end your turn. Keep both sessions open. Network updates are nonterminal. Without this option there is no automatic reply.';
 const names = ["SessionsList", "SessionOpen", "SessionSend", "WhoEdits"] as const;
 /** Shared declarations and handlers for Core and both native engine doors. */
 export function createSessionPeerTools(authority: () => SessionPeerAuthority): AnyToolDefinition[] {
   return sessionPeerRequestSchema.options.map((schema, index) => {
     const readOnly = index === 0 || index === 3;
     const metadata = {
-      name: names[index]!, description: ["List accessible peer sessions.", "Open a peer root session.",
-        "Send a peer message without waiting for its answer.", "Look up exact workspace file activity with evidence and coverage limits. Empty records do not prove no writers."][index]!,
+      name: names[index]!, description: ["List accessible peer sessions.", "Open a peer root session. For firstMessage: " + wakeGuidance,
+        "Send a peer message asynchronously. " + wakeGuidance, "Look up exact workspace file activity with evidence and coverage limits. Empty records do not prove no writers."][index]!,
       readOnly, destructive: false, concurrentSafe: readOnly, riskLevel: readOnly ? "low" as const : "high" as const,
       sideEffectScope: readOnly ? "none" as const : "network" as const,
       needsApproval: !readOnly, timeoutMs: 20_000, maxOutputBytes: 100000,

@@ -90,10 +90,21 @@ characters; reasoning, tool output and history are excluded. An accepted explici
 reply suppresses that automatic result. A reply starts a new request in the
 sender's engine when its inbox drains, waiting if busy; the original tool call does not wait or poll for it.
 
+When an accepted request reports `automaticWakeup: true` and
+`pollingRequired: false`, finish independent work and end the turn.
+Keep both sessions open. A sustained network wait of one minute can produce a
+`waiting_for_network` update followed by `resumed` if work continues.
+These updates carry `terminal: false` and leave the final reply pending.
+If the worker process disappears, the local supervisor can instead report
+`worker_lost` to the original live requester. The outcome is unknown.
+Check any partial changes before retrying.
+
 Limits and uncertainty:
 
 - Chains allow at most 8 hops and 32 messages within 30 minutes; exceeding them
-  returns `refused` with `reason: "loop_limited"`. Sends, including replies,
+  returns `refused` with `reason: "loop_limited"`. The automatic terminal result
+  of an already accepted request may arrive after 30 minutes. This does not
+  extend the deadline for new work. Sends, including replies,
   are limited to 20/minute per sender and 60/minute per workspace. Creation shares
   the HTTP budget of 5/minute and the configurable active agent-opened tab limit (default 8).
 - `queued` is inbox admission; `acknowledged` is turn start, not proof the model

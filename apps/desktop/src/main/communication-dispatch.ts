@@ -40,7 +40,7 @@ export function createCommunicationDispatch(options: {
     timer.unref(); expiryTimers.set(messageId, timer);
   };
   const checkAbort = (signal?: AbortSignal) => { if (signal?.aborted) throw new Error("Send aborted"); };
-  const send = async (principal: CommunicationPrincipal, input: CommunicationSendInput, signal?: AbortSignal, authorize = options.authorize, admit?: (record: CommunicationRecord) => void): Promise<CommunicationRecord> => {
+  const send = async (principal: CommunicationPrincipal, input: CommunicationSendInput, signal?: AbortSignal, authorize = options.authorize, admit?: (record: CommunicationRecord) => void, beforePost?: () => void): Promise<CommunicationRecord> => {
     checkAbort(signal);
     const recipient = await authorize(input.sessionId);
     const workspace = await options.resolvePath(recipient.workspace);
@@ -81,6 +81,7 @@ export function createCommunicationDispatch(options: {
         // checks its own cancellation independently after joining it.
         if (signal?.aborted) return record;
         try {
+          beforePost?.();
           const response = projectResponse(await options.post(input.sessionId, envelope, recipient.workspace));
           applyDeliveryUpdate(record, response);
         } catch { record.state = "unknown"; record.detail = unavailable; }

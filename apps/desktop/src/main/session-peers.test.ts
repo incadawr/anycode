@@ -52,11 +52,15 @@ it("bounds duplicate and concurrent requests and releases deadline reservations"
   } finally { vi.useRealTimers(); }
 });
 
-it("keeps the created ids when first-message admission refuses and forwards reply mode", async () => {
+it.each(["rejected", "plain", "subscribed"])("reports a wakeup only for an accepted subscribed first message (%s)", async mode => {
   const caller: PeerHost = { tabId: "a", sessionId: "a", proc: {}, generation: 1, workspace: "/a", workspaceKey: "/a",
     live: true, root: true, restricted: false, readOnly: false, engine: "claude", activity: "idle" };
   const target = { ...caller, sessionId: "new", tabId: "new" };
-  const send = vi.fn(async () => { throw new Error("private refusal"); });
+  const send = vi.fn(async () => {
+    if (mode === "rejected") throw new Error("private refusal");
+    return { envelope: { messageId: "first" }, state: "queued" as const,
+      ...(mode === "subscribed" ? { subscription: { state: "pending" } } : {}) };
+  });
   type Open = NonNullable<Parameters<typeof createSessionPeersHandler>[0]["open"]>;
   const open = vi.fn(async (request: Parameters<Open>[0], policy: Parameters<Open>[1]) => {
     expect(request).toMatchObject({ workspace: "/a", engine: "claude", firstMessage: "hello" });
@@ -66,9 +70,12 @@ it("keeps the created ids when first-message admission refuses and forwards repl
   });
   const handler = createSessionPeersHandler({ current: () => caller, targets: () => [target], open, send,
     prepare: async () => {}, access: { canAccess: () => true, canAccessWorkspace: async () => true } });
-  expect(await handler("a", caller.proc!, { requestId: "r", operation: "open", input: { firstMessage: "hello", reply: "on_turn_end" } }))
-    .toEqual({ status: "opened", sessionId: "new", tabId: "new", label: "peer", delivery: { state: "rejected" } });
-  expect(send).toHaveBeenCalledWith(expect.anything(), { sessionId: "new", payload: "hello", reply: "on_turn_end" }, expect.any(Function));
+  const reply = mode === "plain" ? "explicit" : "on_turn_end";
+  expect(await handler("a", caller.proc!, { requestId: "r", operation: "open", input: { firstMessage: "hello", reply } }))
+    .toEqual({ status: "opened", sessionId: "new", tabId: "new", label: "peer",
+      delivery: mode === "rejected" ? { state: "rejected" } : { state: "queued", messageId: "first" },
+      ...(mode === "subscribed" ? { automaticWakeup: true, pollingRequired: false } : {}) });
+  expect(send).toHaveBeenCalledWith(expect.anything(), { sessionId: "new", payload: "hello", reply }, expect.any(Function));
 });
 
 it("refuses peer steering before target discovery without disclosing target details", async () => {

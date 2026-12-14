@@ -50,20 +50,44 @@ export function createNativePeerRuntime(deps: {
         snapshots.set(record, { sender: { ...sender }, recipient: { ...recipient } });
       };
       if (!replies) {
-        const coordinator = createSessionPeerReplyCoordinator(active, { current, sendAuto: async (sender, source, payload) => {
-          await prepare();
-          let recipient: PeerHost | undefined;
-          return replies!.auto(sender, source, payload, async id => {
-            const now = current(sender.sessionId), target = current(id);
-            if (!now || now.proc !== sender.proc || now.generation !== sender.generation || now.workspace !== sender.workspace ||
-                now.workspaceKey !== sender.workspaceKey || !target || !await access!.canAccess(now, target, "send")) throw new Error("Peer access refused");
-            if (current(sender.sessionId)?.proc !== sender.proc || current(id)?.proc !== target.proc) throw new Error("Peer generation changed");
-            recipient = target;
-            const tab = deps.manager()?.listTabs().find(item => item.sessionId === id && item.tabId === target.tabId);
-            if (!tab) throw new Error("Peer unavailable");
-            return tab;
-          }, undefined, record => pin(record, sender, recipient!));
-        } });
+        const coordinator = createSessionPeerReplyCoordinator(active, { current,
+          // A vanished worker cannot author a peer message. Only main may
+          // report loss, using fixed metadata from the original request.
+          notifyLoss: async (sender, source) => {
+            const pinned = () => {
+              const host = current(sender.sessionId);
+              if (!host?.live || !host.root || host.restricted || host.readOnly ||
+                  host.proc !== sender.proc || host.generation !== sender.generation || host.tabId !== sender.tabId ||
+                  host.workspace !== sender.workspace || host.workspaceKey !== sender.workspaceKey) throw new Error("Peer requester changed");
+              return host;
+            };
+            return active.send({ kind: "external" }, {
+              sessionId: sender.sessionId, mode: "next_turn", kind: "task_result", replyTo: source.envelope.messageId,
+              payload: JSON.stringify({ source: "peer_lifecycle", requestId: source.envelope.messageId,
+                sessionId: source.envelope.recipientSessionId, terminalReason: "unknown", status: "worker_lost" }),
+            }, async () => {
+              if (!await access!.canAccessWorkspace(pinned(), sender.workspace, sender.workspaceKey, "send")) throw new Error("Peer access refused");
+              const host = pinned();
+              const tab = deps.manager()?.listTabs().find(item => item.sessionId === host.sessionId && item.tabId === host.tabId);
+              if (!tab) throw new Error("Peer unavailable");
+              return tab;
+            }, undefined, undefined, pinned);
+          },
+          sendAuto: async (sender, source, payload, progress) => {
+            await prepare();
+            let recipient: PeerHost | undefined;
+            return replies!.auto(sender, source, payload, async id => {
+              const now = current(sender.sessionId), target = current(id);
+              if (!now || now.proc !== sender.proc || now.generation !== sender.generation || now.workspace !== sender.workspace ||
+                  now.workspaceKey !== sender.workspaceKey || !target || !await access!.canAccess(now, target, "send")) throw new Error("Peer access refused");
+              if (current(sender.sessionId)?.proc !== sender.proc || current(id)?.proc !== target.proc) throw new Error("Peer generation changed");
+              recipient = target;
+              const tab = deps.manager()?.listTabs().find(item => item.sessionId === id && item.tabId === target.tabId);
+              if (!tab) throw new Error("Peer unavailable");
+              return tab;
+            }, undefined, record => pin(record, sender, recipient!), progress);
+          },
+        });
         replies = createSessionPeerReplies(active, Date.now, coordinator);
       }
       let recipient: PeerHost | undefined;

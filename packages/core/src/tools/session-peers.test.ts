@@ -1,3 +1,4 @@
+import { buildSystemPrompt } from "../prompts/system.js";
 import { expect, it, vi } from "vitest";
 import { createSessionPeerTools, parseSessionPeerRequest, parseSessionPeerResponse } from "./session-peers.js";
 import { executeToolCall, type DispatchContext } from "../dispatch/dispatcher.js";
@@ -127,4 +128,14 @@ it("preserves the actionable steering refusal in the tool result", async () => {
   const result = await tool.handler({ sessionId: "peer", payload: "hello", mode: "steer" },
     { sessionPeers: { request: async () => parseSessionPeerResponse(refusal) } } as never);
   expect(result).toMatchObject({ ok: true, output: refusal });
+});
+
+it("teaches the wake contract only when peer tools are available", () => {
+  const tools = createSessionPeerTools(() => ({ mode: "build" }));
+  for (const tool of tools.slice(1, 3)) {
+    expect(tool.metadata.description).toContain("on_turn_end");
+    expect(tool.metadata.description).toContain("Do not poll");
+  }
+  expect(buildSystemPrompt({ toolNames: tools.map(t => t.metadata.name) })).toContain("automaticWakeup");
+  expect(buildSystemPrompt({ toolNames: ["Read"] })).not.toContain("automaticWakeup");
 });

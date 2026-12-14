@@ -215,6 +215,7 @@ describe("session peer matrix on the real TabHostManager", () => {
     const results = () => [...rig.broker.ledger.messages.values()].filter(r => r.envelope.kind === "task_result");
     const ask = async (sequence: number) => {
       const sent = await rig.call("s", { sessionId: "t", payload: `question ${sequence}`, reply: "on_turn_end" });
+      expect(sent).toMatchObject({ automaticWakeup: true, pollingRequired: false });
       if ((sent as { status?: string })?.status !== "sent") throw new Error("send failed " + JSON.stringify(sent));
       return (sent as unknown as { messageId: string }).messageId;
     };
