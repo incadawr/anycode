@@ -33,7 +33,6 @@ import { tabRegistry } from "../tab-registry.js";
 import { isSessionBusy, recoveryAdmissionBlocked, type ContextUsage, type DesktopState, type QueuedPrompt, type SessionTokens, type TurnState } from "../store.js";
 import { useSettingsStore } from "../settings-store.js";
 import { useTabsStore } from "../tabs-store.js";
-import { Button } from "../ui/index.js";
 import type { ProviderConnection } from "../../../shared/settings.js";
 import type { WireContextBreakdown, WireUsageAuditStep, WireUsageAuditTotals } from "../../../shared/protocol.js";
 import {

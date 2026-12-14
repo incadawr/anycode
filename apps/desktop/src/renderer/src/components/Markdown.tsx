@@ -30,7 +30,6 @@ import type { ReactNode } from "react";
 import type { Token, Tokens } from "marked";
 import { decodeMarkedText, fenceLabel, lexMarkdown } from "../markdown/lex.js";
 import { focusExistingPreview } from "../dock/dock-store.js";
-import { IconButton } from "../ui/index.js";
 import { isLocalMdHref, localFileUrlPath, resolveDocRelative } from "../markdown/doc-links.js";
 import { classifyHtmlToken } from "../markdown/html-token.js";
 import { findPathSpans } from "../markdown/path-spans.js";
