@@ -3434,7 +3434,7 @@ export function ConnectionDrawer({ open, onClose, ...fieldsProps }: ConnectionDr
       }}
       onClickCapture={(event) => {
         const target = event.target as HTMLElement;
-        if (target.closest(".connection-drawer-rate-mode, .connection-drawer-model-done, .connection-drawer-segmented-btn")) markDirty();
+        if (target.closest(".connection-drawer-rate-mode, .connection-drawer-model-done, .connection-drawer-segmented .ak-seg__item")) markDirty();
       }}
     >
       <div className="connection-drawer-header" inert={confirmDiscard || undefined} aria-hidden={confirmDiscard || undefined}>

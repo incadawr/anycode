@@ -496,6 +496,23 @@ it("uses a secondary Cancel and protects unsaved changes for Cancel, Escape, and
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
+it("protects unsaved changes after a Max output preset segment click", async () => {
+  const connection = { id:"c1", providerId:"glm", model:"glm-5.3" };
+  const rig = catalogRig(connection), onClose = vi.fn();
+  const {container, root} = await mountDrawer(connection, rig, onClose);
+  try {
+    const preset = container.querySelector<HTMLButtonElement>('.connection-drawer-segmented .ak-seg__item[data-segment="8192"]')!;
+    expect(preset).not.toBeNull();
+    expect(preset.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => { preset.focus(); preset.click(); });
+    expect(preset.getAttribute("aria-pressed")).toBe("true");
+    const cancel = [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === "Cancel")!;
+    await act(async () => { cancel.focus(); cancel.click(); });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Discard unsaved changes?");
+  } finally { await act(async () => root.unmount()); container.remove(); }
+});
+
 it("clears the unsaved warning after Save succeeds but not after a failed Save", async () => {
   const connection = { id:"c1", providerId:"glm", model:"glm-5.3" };
   const rig = catalogRig(connection), onClose = vi.fn();
