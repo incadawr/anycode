@@ -132,3 +132,57 @@ it("rechecks chain expiry after fresh prepare at the permit boundary", async () 
      expect(await pending).toBeNull();
    }
  });
+
+
+function lateAutoFixture(mutate?: { source?: (record: CommunicationRecord) => void; terminal?: (record: CommunicationRecord) => void }) {
+  const now = Date.now(), old = now - 31 * 60_000;
+  const host = (id: string): PeerHost => ({ sessionId: id, tabId: id, proc: {}, generation: 1, workspace: `/${id}`, workspaceKey: `/${id}`,
+    live: true, root: true, restricted: false, readOnly: false, engine: "core", activity: "idle" });
+  const a = host("a"), b = host("b");
+  const source: CommunicationRecord = { envelope: { messageId: "source", sender: "session:a", recipientSessionId: "b", payload: "question",
+    kind: "agent_message", mode: "next_turn", createdAt: new Date().toISOString() }, state: "acknowledged", workspace: "/b",
+    principal: { kind: "session", sessionId: "a", tabId: "a" },
+    peer: { chainId: "chain", startedAt: old, hop: 0, acceptedAt: old, senderWorkspace: "/a" },
+    subscription: { state: "auto", messageId: "terminal" } };
+  const terminal: CommunicationRecord = { envelope: { messageId: "terminal", sender: "session:b", recipientSessionId: "a", payload: "answer",
+    kind: "task_result", mode: "next_turn", replyTo: "source", createdAt: new Date().toISOString() }, state: "queued", workspace: "/a",
+    principal: { kind: "session", sessionId: "b", tabId: "b" },
+    peer: { chainId: "chain", startedAt: old, hop: 1, acceptedAt: now, senderWorkspace: "/b" } };
+  mutate?.source?.(source); mutate?.terminal?.(terminal);
+  const records = new Map([["source", source], ["terminal", terminal]]);
+  const registry = createSessionPeerDrain({ lookup: id => records.get(id), current: id => [a, b].find(h => h.sessionId === id),
+    prepare: vi.fn(async () => {}), access: { canAccess: vi.fn(() => true) } });
+  const request = { type: "session_peer_drain_request", messageId: "terminal", nonce: "n", recipientSessionId: "a", generation: 1 } as const;
+  return { registry, register: () => registry.register(terminal, b, a), run: () => registry.request(a.proc!, request), source, terminal };
+}
+
+it("issues a permit for a broker-authenticated automatic terminal after 31 minutes", async () => {
+  const f = lateAutoFixture();
+  expect(f.register()).toBe(true);
+  expect(await f.run()).toEqual({ type: "session_peer_drain_permit", messageId: "terminal", nonce: "n", recipientSessionId: "a", generation: 1 });
+});
+
+const lateTamper: Array<[string, { source?: (record: CommunicationRecord) => void; terminal?: (record: CommunicationRecord) => void }]> = [
+  ["ordinary late message", { terminal: r => { r.envelope.kind = "agent_message"; } }],
+  ["missing replyTo", { terminal: r => { delete r.envelope.replyTo; } }],
+  ["subscription not auto", { source: r => { r.subscription = { state: "pending" }; } }],
+  ["subscription for another message", { source: r => { r.subscription = { state: "auto", messageId: "other" }; } }],
+  ["reversed requester", { source: r => { r.principal = { kind: "session", sessionId: "c", tabId: "a" }; } }],
+  ["wrong requester tab", { source: r => { r.principal = { kind: "session", sessionId: "a", tabId: "other" }; } }],
+  ["wrong source recipient", { source: r => { r.envelope.recipientSessionId = "c"; } }],
+  ["wrong source workspace", { source: r => { r.workspace = "/c"; } }],
+  ["wrong source senderWorkspace", { source: r => { r.peer!.senderWorkspace = "/c"; } }],
+  ["chain id mismatch", { source: r => { r.peer!.chainId = "other"; } }],
+  ["chain start mismatch", { source: r => { r.peer!.startedAt += 1; } }],
+  ["chain hop mismatch", { source: r => { r.peer!.hop = 2; } }],
+  ["correlation mismatch", { terminal: r => { r.envelope.correlationId = "other"; } }],
+  ["rejected original", { source: r => { r.state = "rejected"; } }],
+  ["original without peer admission", { source: r => { delete r.peer; } }],
+  ["original admission expired", { source: r => { r.peer!.acceptedAt = r.peer!.startedAt + 30 * 60_000; } }],
+  ["original kind not a request", { source: r => { r.envelope.kind = "task_result"; } }],
+];
+it.each(lateTamper)("refuses %s even when the chain is old", async (_name, mutate) => {
+  const f = lateAutoFixture(mutate);
+  expect(f.register()).toBe(true);
+  expect(await f.run()).toBeNull();
+});

@@ -5,6 +5,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createCommunicationBroker } from "./communication-broker.js";
 import { createSessionPeerReplies } from "./session-peer-replies.js";
 import { createSessionPeerReplyCoordinator } from "./session-peer-reply-coordinator.js";
+import { createSessionPeerDrain } from "./session-peer-drain.js";
+import { createSessionPeerDrainTransport } from "../host/session-peer-drain.js";
 import { writePrivateFile } from "./communication-ledger.js";
 import type { PeerHost } from "./session-peers.js";
 import type { SessionPeerTurnEvent } from "../shared/session-peers.js";
@@ -197,4 +199,28 @@ it("allows a late terminal without extending the chain for follow-up work", asyn
   const id = source.subscription!.messageId!;
   f.hosts[0]!.turnContext = { sequence: 2, turnId: "wake", requestId: id, deliveredMessageIds: [id] };
   await expect(f.replies.send(f.hosts[0]!, { sessionId: "b", payload: "again" }, f.authorize)).rejects.toThrow("loop_limited");
+});
+
+it("requests and consumes a drain permit for a subscribed terminal admitted after 31 minutes", async () => {
+  const f = await fixture(), source = await f.seed();
+  source.peer!.startedAt -= 31 * 60_000;
+  source.peer!.acceptedAt = source.peer!.startedAt;
+  f.end(source.envelope.messageId);
+  await vi.waitFor(() => expect(f.post).toHaveBeenCalledTimes(2));
+  const autoId = source.subscription!.messageId!;
+  const auto = f.broker.ledger.messages.get(autoId)!;
+  expect(auto.envelope).toMatchObject({ kind: "task_result", replyTo: source.envelope.messageId });
+  const registry = createSessionPeerDrain({ lookup: id => f.broker.ledger.messages.get(id),
+    current: id => f.hosts.find(h => h.sessionId === id), prepare: async () => {}, access: { canAccess: () => true } });
+  expect(registry.register(auto, f.hosts[1]!, f.hosts[0]!)).toBe(true);
+  let transport: ReturnType<typeof createSessionPeerDrainTransport>;
+  transport = createSessionPeerDrainTransport(message => {
+    void registry.request(f.hosts[0]!.proc!, message).then(permit => { if (permit) transport.handle(permit); });
+  }, { recipientSessionId: "a", generation: 1 });
+  const permit = await transport.request(autoId);
+  expect(permit).not.toBeNull();
+  expect(permit!.messageId).toBe(autoId);
+  expect(transport.consume(permit!)).toBe(true);
+  f.hosts[0]!.turnContext = { sequence: 2, turnId: "wake", requestId: autoId, deliveredMessageIds: [autoId] };
+  await expect(f.replies.send(f.hosts[0]!, { sessionId: "b", payload: "followup" }, f.authorize)).rejects.toThrow("loop_limited");
 });

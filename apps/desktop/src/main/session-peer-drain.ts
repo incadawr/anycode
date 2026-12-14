@@ -13,6 +13,34 @@ export function createSessionPeerDrain(deps: {
   let disposed = false;
   const entries = new Map<string, Entry>();
   const identity = (r: CommunicationRecord) => JSON.stringify([r.envelope, r.principal, r.workspace, r.peer]);
+  // A subscribed terminal settles the original request at its accepted time,
+  // so its chain may legitimately be older than the follow-up work window.
+  // Only that exact broker-authenticated settlement skips the drain age gate.
+  const validLateAutoTerminal = (entry: Entry): boolean => {
+    const record = entry.record, source = record.envelope.replyTo ? deps.lookup(record.envelope.replyTo) : undefined;
+    if (record.envelope.kind !== "task_result" || !record.peer || !source?.peer || source.principal?.kind !== "session" ||
+        record.principal?.kind !== "session" || source.envelope.kind !== "agent_message" || source.envelope.mode !== "next_turn" ||
+        source.state === "rejected") return false;
+    if (source.subscription?.state !== "auto" || source.subscription.messageId !== record.envelope.messageId) return false;
+    // Peers are exact reverses: the worker replies to the requester that sent the source.
+    if (record.principal.sessionId !== entry.sender.sessionId || record.principal.tabId !== entry.sender.tabId ||
+        record.envelope.sender !== `session:${entry.sender.sessionId}` || record.envelope.recipientSessionId !== entry.recipient.sessionId ||
+        source.principal.sessionId !== entry.recipient.sessionId || source.principal.tabId !== entry.recipient.tabId ||
+        source.envelope.sender !== `session:${entry.recipient.sessionId}` || source.envelope.recipientSessionId !== entry.sender.sessionId) return false;
+    if (record.peer.senderWorkspace !== entry.sender.workspaceKey || record.workspace !== entry.recipient.workspaceKey ||
+        source.workspace !== entry.sender.workspaceKey || source.peer.senderWorkspace !== entry.recipient.workspaceKey) return false;
+    // The original admission must still be within its own hop and time budget.
+    if (typeof source.peer.chainId !== "string" || !source.peer.chainId || !Number.isInteger(source.peer.hop) ||
+        source.peer.hop < 0 || source.peer.hop > 8 || !Number.isFinite(source.peer.startedAt) ||
+        !Number.isFinite(source.peer.acceptedAt) || source.peer.startedAt > source.peer.acceptedAt ||
+        source.peer.acceptedAt - source.peer.startedAt >= 30 * 60_000) return false;
+    // And this terminal must continue that exact chain without renewing it.
+    if (record.peer.chainId !== source.peer.chainId || record.peer.startedAt !== source.peer.startedAt ||
+        record.peer.hop !== source.peer.hop + 1 || record.peer.hop > 8 || !Number.isFinite(record.peer.acceptedAt) ||
+        record.peer.acceptedAt < source.peer.acceptedAt ||
+        record.envelope.correlationId !== source.envelope.correlationId) return false;
+    return true;
+  };
   const current = (pinned: PeerHost) => {
     const host = deps.current(pinned.sessionId);
     return host?.live && host.proc && host.proc === pinned.proc && host.tabId === pinned.tabId &&
@@ -53,7 +81,7 @@ export function createSessionPeerDrain(deps: {
         if (entries.get(request.messageId) !== entry || !sender || !recipient || deps.lookup(request.messageId) !== entry.record ||
             identity(entry.record) !== entry.identity || entry.record.state === "rejected" ||
             (entry.record.state === "unknown" && entry.record.detail !== "Dispatch pending") ||
-            Date.now() - entry.record.peer!.startedAt >= 30 * 60_000 ||
+            (Date.now() - entry.record.peer!.startedAt >= 30 * 60_000 && !validLateAutoTerminal(entry)) ||
             !await Promise.race([Promise.resolve(deps.access.canAccess(sender, recipient, "send")), deadline])) return null;
         if (!current(entry.sender) || !current(entry.recipient) || entries.get(request.messageId) !== entry) return null;
         entry.state = "issued";
