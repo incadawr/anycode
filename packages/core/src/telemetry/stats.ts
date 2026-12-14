@@ -39,8 +39,8 @@ export interface ProfileStats {
   days: Record<string, ProfileDayStats>;
   /** FULL model list (no top-N cut), tokens desc then name. Absent `engine`
    *  means every session attributed to that model was core (no engine boot). */
-  models: { model: string; tokens: number; sessions: number; engine?: "codex" | "claude" }[];
-  /** "core" | "codex" | "claude" -> lifetime tokens attributed to that engine.
+  models: { model: string; tokens: number; sessions: number; engine?: "codex" | "claude" | "acp" }[];
+  /** "core" | "codex" | "claude" | "acp" -> lifetime tokens attributed to that engine.
    *  Session-level: an inline subagent's tokens count here even when its
    *  `sub.model` overrides the model (they land in a different `models`/
    *  `days[].models` bucket, but the subagent still executes inside its
@@ -533,7 +533,7 @@ export function aggregateProfileStats(
           if (typeof rec.model === "string" && rec.model.length > 0) {
             session.model = rec.model;
           }
-          if (rec.engine === "codex" || rec.engine === "claude") {
+          if (rec.engine === "codex" || rec.engine === "claude" || rec.engine === "acp") {
             session.engine = rec.engine;
           }
           break;
@@ -614,7 +614,11 @@ export function aggregateProfileStats(
     // which `models` row the tokens land in, never which engine ran them.
     // This keeps engineTokens summing to exactly lifetimeTokens.
     const engineKey = session.engine ?? "core";
-    engineTokensMap.set(engineKey, (engineTokensMap.get(engineKey) ?? 0) + session.tokens);
+    // ACP does not report usage. Do not turn an absent reading into a zero.
+    // A reported zero still creates a day entry and is retained.
+    if (session.engine !== "acp" || session.tokensByDay.size > 0 || session.tokens > 0) {
+      engineTokensMap.set(engineKey, (engineTokensMap.get(engineKey) ?? 0) + session.tokens);
+    }
 
     const sessionDay = dayKey(session.firstTs);
     ensureDay(sessionDay).sessions += 1;
@@ -634,7 +638,7 @@ export function aggregateProfileStats(
       model,
       tokens: agg.tokens,
       sessions: agg.sessions,
-      ...(agg.engine !== undefined ? { engine: agg.engine as "codex" | "claude" } : {}),
+      ...(agg.engine !== undefined ? { engine: agg.engine as "codex" | "claude" | "acp" } : {}),
     }))
     .sort((a, b) => b.tokens - a.tokens || a.model.localeCompare(b.model));
 
@@ -732,7 +736,7 @@ export interface ProfileFilePartialSession {
   /** Last valid `session_start.model` IN THIS FILE (§2); absent = none seen. */
   model?: string;
   /** Last valid `session_start.engine` IN THIS FILE (§2); absent = core. */
-  engine?: "codex" | "claude";
+  engine?: "codex" | "claude" | "acp";
   /** Min/max ts of this session's valid records in this file. */
   firstTs: number;
   lastTs: number;
@@ -821,7 +825,7 @@ export interface MergeProfilePartialsResult {
 interface PartialSessionAgg {
   id: string;
   model: string | undefined;
-  engine: "codex" | "claude" | undefined;
+  engine: "codex" | "claude" | "acp" | undefined;
   firstTs: number;
   lastTs: number;
   tokens: number;
@@ -934,7 +938,7 @@ export function aggregateFilePartial(
         if (typeof rec.model === "string" && rec.model.length > 0) {
           session.model = rec.model;
         }
-        if (rec.engine === "codex" || rec.engine === "claude") {
+        if (rec.engine === "codex" || rec.engine === "claude" || rec.engine === "acp") {
           session.engine = rec.engine;
         }
         break;
@@ -1029,7 +1033,7 @@ interface MergedSessionSegment {
 interface MergedSession {
   id: string;
   model: string | undefined;
-  engine: "codex" | "claude" | undefined;
+  engine: "codex" | "claude" | "acp" | undefined;
   firstTs: number;
   tokens: number;
   tokensByDay: Map<string, number>;
@@ -1221,7 +1225,11 @@ export function mergeProfilePartials(
     }
 
     const engineKey = session.engine ?? "core";
-    engineTokensMap.set(engineKey, (engineTokensMap.get(engineKey) ?? 0) + session.tokens);
+    // ACP does not report usage. Do not turn an absent reading into a zero.
+    // A reported zero still creates a day entry and is retained.
+    if (session.engine !== "acp" || session.tokensByDay.size > 0 || session.tokens > 0) {
+      engineTokensMap.set(engineKey, (engineTokensMap.get(engineKey) ?? 0) + session.tokens);
+    }
 
     ensureDayAgg(dayAggs, dayKey(session.firstTs)).sessions += 1;
   }
@@ -1240,7 +1248,7 @@ export function mergeProfilePartials(
       model,
       tokens: agg.tokens,
       sessions: agg.sessions,
-      ...(agg.engine !== undefined ? { engine: agg.engine as "codex" | "claude" } : {}),
+      ...(agg.engine !== undefined ? { engine: agg.engine as "codex" | "claude" | "acp" } : {}),
     }))
     .sort((a, b) => b.tokens - a.tokens || a.model.localeCompare(b.model));
 

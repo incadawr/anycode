@@ -163,7 +163,9 @@ export type TelemetryLifecycleRecord =
        *  path) — correct by construction for every pre-existing file, since
        *  codex/claude engine boots wrote no records before this field
        *  existed. */
-      engine?: "codex" | "claude";
+      engine?: "codex" | "claude" | "acp";
+      /** Closed ACP profile identifier, supplied only for ACP sessions. */
+      acpProfileId?: "opencode";
       /** Present exactly when `engine` is present: the engine's own
        *  permission-preset id (codex: `ask|approve-for-me|full-access|
        *  read-only`; claude: `read-only|ask|workspace`) — a name from a

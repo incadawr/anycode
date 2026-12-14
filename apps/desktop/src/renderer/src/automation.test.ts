@@ -2117,7 +2117,7 @@ describe("automation facade — startScreenState (design/slice-P7.12-cut.md §5 
       // `availableEngines` is the compiled-in catalog regardless of draft state.
       engine: undefined,
       // SLICE-CC A1: the compiled-in catalog now also includes "claude".
-      availableEngines: ["core", "codex", "claude"],
+      availableEngines: ["core", "codex", "claude", "acp"],
     });
   });
 
@@ -2144,7 +2144,7 @@ describe("automation facade — startScreenState (design/slice-P7.12-cut.md §5 
       // draft's engine to "core" (tabs-store.ts) — the catalog is unchanged.
       engine: "core",
       // SLICE-CC A1: the compiled-in catalog now also includes "claude".
-      availableEngines: ["core", "codex", "claude"],
+      availableEngines: ["core", "codex", "claude", "acp"],
     });
   });
 

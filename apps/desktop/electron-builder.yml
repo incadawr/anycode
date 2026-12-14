@@ -33,6 +33,8 @@ files:
 extraResources:
   - from: ../../THIRD-PARTY-NOTICES.md
     to: THIRD-PARTY-NOTICES.md
+  - from: ../../licenses
+    to: licenses
   - from: ../../docs/user
     to: docs/user
   # the stdio adapter the Sessions API copies to userData (main/communication-adapter.ts).

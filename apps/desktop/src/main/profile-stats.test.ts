@@ -393,6 +393,25 @@ describe("ProfileStatsCacheStore scan — newest-end skips", () => {
 });
 
 describe("ProfileStatsCacheStore scan — newest-end skips across a restart", () => {
+  it("restores ACP attribution from the persisted cache after restart", async () => {
+    const fs = new MemoryProfileFs("/telemetry");
+    const cachePath = "/cache/profile-stats-cache.json";
+    fs.add("acp.jsonl", jsonl([
+      { v: 1, ts: DAY1, session: "s", t: "session_start", model: "OpenCode", provider: "acp", engine: "acp", acpProfileId: "opencode" },
+      ...usage("s", DAY1 + 1, 42),
+    ]), MT_NEWEST);
+    const first = createProfileStatsCacheStore(fs, cachePath, "UTC");
+    const scanned = okView(await first.scan(fs.telemetryDir, resolveScanBudgets(), NOW));
+    expect(scanned.stats.engineTokens.acp).toBe(42);
+    const restarted = createProfileStatsCacheStore(fs, cachePath, "UTC");
+    const opens = fs.snapshotOpens.length;
+    const cached = await restarted.cachedStats(fs.telemetryDir, NOW);
+    expect(cached.ok).toBe(true);
+    if (!cached.ok) return;
+    expect(cached.stats.engineTokens.acp).toBe(42);
+    expect(cached.stats.models).toContainEqual({ model: "OpenCode", tokens: 42, sessions: 1, engine: "acp" });
+    expect(fs.snapshotOpens).toHaveLength(opens);
+  });
   it("a NEW store over the persisted cache replays the skipped tail without reading the telemetry directory", async () => {
     const fs = new MemoryProfileFs("/telemetry");
     const cachePath = "/cache/profile-stats-cache.json";

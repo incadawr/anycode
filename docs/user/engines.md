@@ -1,7 +1,7 @@
 # Engines
 
 An **engine** decides which agent runtime drives a tab: AnyCode's own loop
-(Native), the Codex CLI, or Claude Code. A **provider connection** decides which
+(Native), the Codex CLI, Claude Code, or OpenCode through ACP. A **provider connection** decides which
 model API the requests go to. The two choices are independent.
 
 ## Engine versus provider
@@ -14,13 +14,14 @@ model API the requests go to. The two choices are independent.
 - Codex and Claude tabs sign in through their CLI, not through a connection.
   Connections still matter for AnyCode subagents that run on Native children.
 
-## The three engines
+## Engines
 
 | Engine | Tab type | Runs on | Configured in |
 |---|---|---|---|
 | Native | core tabs | AnyCode's in-process loop | Settings → Provider |
 | Codex | codex tabs | the `codex` CLI as an agent process | Settings → Codex |
 | Claude Code | claude tabs | the `claude` CLI as an agent process | Settings → Claude |
+| OpenCode (ACP) | acp tabs | the local `opencode` CLI | OpenCode CLI |
 
 ### Native
 
@@ -44,6 +45,31 @@ window on macOS and runs `claude auth login` under your shell environment.
 On other platforms, run that command yourself in a terminal. Read the pane's status line before you
 rely on a Claude tab: it shows whether the binary and the signed-in account are
 both ready.
+
+### OpenCode (ACP)
+
+Install the OpenCode CLI and make `opencode` available on the application PATH.
+Sign in using `opencode acp --login` if the app reports that authentication is
+required, then retry starting the tab. OpenCode uses its own account and
+configuration; it does not require an AnyCode provider connection. Select
+**OpenCode (ACP)** on the start screen and choose a local folder. Consent to
+trust the folder when prompted. The CLI runs with your local user permissions,
+and its own tools can access your files and execute commands. The CLI may
+perform actions without asking; AnyCode only shows the questions the CLI chooses
+to send. Review each interactive request carefully; approvals apply once.
+
+Permission previews show up to 16,384 UTF-16 code units per command or text field,
+16,384 per side of a diff, 1,024 per path, and 65,536 in total. They
+include at most 40 locations and 20 content items. Long unchanged diff context
+may be omitted and is marked; if changed data or other important details are
+omitted, approval is disabled. Preview fields can be scrolled.
+
+ACP tabs support text conversations and Stop. AnyCode keeps local history;
+continuation after reopening depends on OpenCode supporting session loading.
+If restoration fails, the saved conversation remains available for reading and
+you can start a new session. Model and effort selection, images, engine
+switching, rewind, snapshots, workflows, tasks, delegation and MCP forwarding
+are unavailable in ACP tabs. OpenCode Go is a separate Native provider.
 
 ## Trust for the engine binaries
 
@@ -161,7 +187,7 @@ Native filesystem skills, hooks, workflows and LSP diagnostics do not become
 CLI-native features. The three app skills have shorter engine-oriented bodies
 and use the aliases above. Ordinary tool approval still belongs to the CLI.
 
-You can switch engines inside a session while retaining conversation history.
+You can switch between Native, Codex and Claude inside a session while retaining conversation history.
 The new engine uses its own runtime, account and approval controls.
 
 ## How to verify it applied

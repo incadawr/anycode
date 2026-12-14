@@ -14,6 +14,7 @@ import {
   handleWorkspaceTrustDecide,
   offerEmptyFolderTrust,
   confirmEmptyFolderTrust,
+  authorizeAcpWorkspace,
   handleWorkspaceTrustForget,
   handleWorkspaceTrustList,
   workspaceTrustOnceFor,
@@ -179,6 +180,32 @@ describe("offerEmptyFolderTrust", () => {
       return true;
     });
     expect((await readTrustStore(fs, STORE)).folders).toEqual({});
+  });
+});
+
+describe("authorizeAcpWorkspace", () => {
+  it("requires consent for an empty folder and refuses an existing denial", async () => {
+    const fs = makeFs();
+    const projectFs = { ...fs, stat: async () => ({ size: 0, mtimeMs: 0, isFile: false, isDirectory: true }), mkdir: async () => {}, readdir: async () => [] };
+    const confirm = vi.fn(async () => false);
+    expect(await authorizeAcpWorkspace(projectFs, fs, WS, HOME, p => p, undefined, confirm)).toBe(false);
+    expect(fs.writes).toEqual([]);
+    confirm.mockResolvedValue(true);
+    expect(await authorizeAcpWorkspace(projectFs, fs, WS, HOME, p => p, undefined, confirm)).toBe(true);
+    const record = (await readTrustStore(fs, STORE)).folders[WS]!;
+    await writeTrustDecision(fs, STORE, WS, 'denied', record.hash);
+    confirm.mockClear();
+    expect(await authorizeAcpWorkspace(projectFs, fs, WS, HOME, p => p, undefined, confirm)).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+  it("refuses changed folders and corrupt trust stores", async () => {
+    const fs = makeFs();
+    const projectFs = { ...fs, stat: async () => ({ size: 0, mtimeMs: 0, isFile: false, isDirectory: true }), mkdir: async () => {}, readdir: async () => [] };
+    let target = WS;
+    expect(await authorizeAcpWorkspace(projectFs, fs, WS, HOME, () => target, undefined, async () => { target = '/other'; return true; })).toBe(false);
+    fs.files.set(STORE, '{bad');
+    await expect(authorizeAcpWorkspace(projectFs, fs, WS, HOME, p => p, undefined, async () => true)).rejects.toThrow();
+    expect(fs.writes).toEqual([]);
   });
 });
 

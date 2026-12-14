@@ -17,6 +17,7 @@ export const ENGINE_SWITCH_CONSEQUENCE = "Conversation text will be imported. Na
 export interface EngineSwitchChoice { label: string; target: EngineSwitchTarget }
 
 export function engineSwitchChoices(current: EngineId, ready: readonly EngineId[], snapshot: SettingsSnapshot | null, codexModels: readonly EngineModelChoice[], claudeModels: readonly EngineModelChoice[] = CLAUDE_DRAFT_MODELS): EngineSwitchChoice[] {
+  if (current === "acp") return [];
   const choices: EngineSwitchChoice[] = [];
   if (current !== "core" && ready.includes("core") && snapshot) {
     const connections = snapshot.settings.provider.connections.filter(connection => {
@@ -69,7 +70,7 @@ export function EngineSwitchPicker() {
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
   }, [open]);
-  if (!enabled) return null;
+  if (!enabled || current === "acp") return null;
   const choices = engineSwitchChoices(current, ready, snapshot, models, claudeModels);
   const rect = trigger.current?.getBoundingClientRect();
   return <>

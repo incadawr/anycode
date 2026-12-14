@@ -14,6 +14,8 @@
  * whole column breathes in as one `fade-in` instead). A `role="status"`
  * region outside the aria-live column announces turn start/end exactly once.
  */
+import { acpStrings } from "../acp-i18n.js";
+import { useTabsStore } from "../tabs-store.js";
 import { useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 import type {
@@ -1579,6 +1581,8 @@ export function MessageList({
                   <ToolCallCard block={block} enter={enterIds.has(block.id)} />
                 </div>
               );
+            case "acp_plan":
+              return <div key={block.id} className="message message-assistant" aria-label={acpStrings().plan}><strong>{acpStrings().plan}</strong><ul>{block.entries.map((entry, index) => <li key={index}>{entry.content} — {acpStrings()[entry.status]}</li>)}</ul></div>;
             case "error":
 
               // so the failure detail (name/message) is legible in the transcript.
@@ -1590,6 +1594,7 @@ export function MessageList({
                     {block.error.message ? `: ${block.error.message}` : ""}
                     {formatErrorRetrySuffix(block.retry)}
                   </div>
+                  {!readOnly && workspace && block.error.code === "acp_connection_lost" && <Button size="sm" onClick={() => { useTabsStore.getState().openDraft(workspace); useTabsStore.getState().setDraftEngine("acp"); }}>{acpStrings().restart}</Button>}
                   {!readOnly && tabId && restartAvailable && !orchestrating && !block.restartResolved && block.error.message?.startsWith("Claude exited while idle") && (
                     <Button size="sm" className="claude-restart-button" disabled={running || connection !== "ready"}
                       onClick={() => tabRegistry.sendToTab(tabId, { type: "claude_restart_request" })}>

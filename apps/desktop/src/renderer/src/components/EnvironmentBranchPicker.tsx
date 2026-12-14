@@ -45,7 +45,7 @@ export function EnvironmentBranchPicker({ back, retry, switched, pendingChanged 
   }
   useEffect(() => { if (!locked) filterRef.current?.querySelector<HTMLInputElement>("input")?.focus(); }, [locked]);
   function performSwitch(name: string, create = creating.current) {
-    if (inFlight.current) return;
+    if (inFlight.current || store.getState().shell?.gitUserMutations === false) return;
     creating.current = create;
     setLocalError(false);
     if (store.getState().connection !== "ready") {
@@ -71,7 +71,7 @@ export function EnvironmentBranchPicker({ back, retry, switched, pendingChanged 
     send({ type: "git_command", requestId, command: create ? { op: "create_branch", name, switch: true } : { op: "switch_branch", name } });
   }
   function select(name: string, create = false) {
-    if (locked || inFlight.current) return;
+    if (locked || inFlight.current || store.getState().shell?.gitUserMutations === false) return;
     creating.current = create;
     setTarget(name);
     if ((store.getState().git.status?.dirtyCount ?? 0) > 0) setPhase("warning");

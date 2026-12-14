@@ -909,3 +909,15 @@ it("preserves a full-id fallback pick as the confirmed catalog alias on submit",
   await submitStartDraft(deps);
   expect(createTab).toHaveBeenCalledWith(expect.objectContaining({ engineModel: "opus" }));
 });
+
+it('starts OpenCode without Core settings and does not carry orchestration or model choices', async () => {
+  const { deps, tabsStore, createTab, queueInitialPrompt } = makeDeps({ ok: true, tabId: 't1', workspace: '/ws/a' });
+  tabsStore.getState().openDraft('/ws/a');
+  tabsStore.getState().setDraftEngine('acp');
+  tabsStore.getState().setDraftModel('old-core-model');
+  tabsStore.getState().setDraftOrchestrate(true);
+  tabsStore.getState().setDraftPrompt('hello');
+  expect(await submitStartDraft(deps)).toEqual({ ok: true, tabId: 't1' });
+  expect(createTab).toHaveBeenCalledWith({ kind: 'new', workspace: '/ws/a', engine: 'acp', acpProfileId: 'opencode' });
+  expect(queueInitialPrompt.mock.calls[0]?.[1]).toBe('hello');
+});

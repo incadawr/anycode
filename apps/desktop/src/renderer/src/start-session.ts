@@ -95,6 +95,7 @@ export function createStartTabRequest(
       ...(draft.connectionId !== undefined ? { connectionId: draft.connectionId } : {}),
     };
   }
+  if (draft.engine === "acp") return { kind: "new", workspace: draft.workspace, engine: "acp", acpProfileId: "opencode" };
   const claudeModel = resolveClaudeDraftModel(draft.model, claudeModels);
   return {
     kind: "new",
@@ -127,6 +128,7 @@ export async function submitStartDraft(
   if (workspace === null) {
     return { ok: false, message: "Choose a project first." };
   }
+  if (engine === "acp" && (images?.length ?? 0) > 0) return { ok: false, message: "OpenCode supports text only. Remove attachments before starting." };
   if (SLASH_COMMANDS.some((command) => prompt.trim() === `/${command.id}`) && prompt.trim() !== "/orchestrate") {
     return { ok: false, message: "Wait for this session to connect before running a command." };
   }

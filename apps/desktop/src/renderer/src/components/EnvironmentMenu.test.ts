@@ -131,24 +131,47 @@ it("opens one dialog trigger with sections and preserves access toggle handlers"
   }
 });
 
-async function branchMenu(run: (host: HTMLDivElement, store: ReturnType<typeof createDesktopStore>, send: ReturnType<typeof vi.spyOn>) => Promise<void>, { placement = "header", branch = true }: { placement?: "header" | "composer"; branch?: boolean } = {}) {
+async function branchMenu(run: (host: HTMLDivElement, store: ReturnType<typeof createDesktopStore>, send: ReturnType<typeof vi.spyOn>) => Promise<void>, { placement = "header", branch = true, canMutate = true }: { placement?: "header" | "composer"; branch?: boolean; canMutate?: boolean } = {}) {
   const { tabRegistry } = await import("../tab-registry.js");
   const send = vi.spyOn(tabRegistry, "sendToTab").mockImplementation(() => {});
   const bridge = Object.getOwnPropertyDescriptor(window, "anycode");
   Object.defineProperty(window, "anycode", { configurable: true, value: { communication: { get: async () => ({ ok: false }) }, browserAccess: { get: async () => ({ ok: false }), onChanged: () => () => {} }, sessionPeers: { get: async () => ({ ok: false }) } } });
   const store = createDesktopStore();
-  store.setState({ connection: "ready", workspace: "/fixture/repo", git: { ...store.getState().git, statusKnown: true,
+  store.setState({ connection: "ready", workspace: "/fixture/repo", shell: { gitReadOnly: true, gitUserMutations: canMutate, terminal: true }, git: { ...store.getState().git, statusKnown: true,
     status: branch ? { head: { branch: "main", sha: "abcdef123", detached: false, ahead: null, behind: null }, staged: [], unstaged: [], untracked: [], dirtyCount: 0, filesTruncated: false } : null } });
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   try {
     await act(async () => root.render(createElement(TabContext.Provider, { value: { tabId: "tab", store } }, createElement(EnvironmentMenu, { placement }))));
     await act(async () => host.querySelector<HTMLButtonElement>(".environment-trigger")!.click());
-    if (branch) await act(async () => Array.from(host.querySelectorAll("button")).find(b => b.textContent?.startsWith("Branch"))!.click());
+    if (branch && canMutate) await act(async () => Array.from(host.querySelectorAll("button")).find(b => b.textContent?.startsWith("Branch"))!.click());
     await run(host, store, send);
   } finally { await act(async () => root.unmount()); host.remove(); send.mockRestore(); if (bridge) Object.defineProperty(window, "anycode", bridge); else Reflect.deleteProperty(window, "anycode"); }
 }
 const branchItems = ["topic/z", "main", "topic/a"].map(name => ({ name, current: name === "main", sha: "abcdef123" }));
+
+it("keeps the branch visible but blocks the menu and shortcut when mutations are disabled", async () => {
+  await branchMenu(async (host, store, send) => {
+    const button = Array.from(host.querySelectorAll("button")).find(b => b.textContent?.startsWith("Branch"))!;
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toContain("main");
+    await act(async () => {
+      button.click();
+      window.dispatchEvent(new CustomEvent("anycode:switch-branch", { detail: "tab" }));
+    });
+    expect(host.querySelector('section[aria-label="Switch branch"]')).toBeNull();
+    expect((send.mock.calls as [string, UiToHostMessage][]).some(([, message]) => message.type === "git_command" && ["switch_branch", "create_branch"].includes(message.command.op))).toBe(false);
+    expect(Object.values(store.getState().git.pending).some(p => p.kind === "mutation")).toBe(false);
+  }, { canMutate: false });
+});
+
+it("closes an open branch picker if mutations become disabled", async () => {
+  await branchMenu(async (host, store, send) => {
+    await act(async () => store.setState({ git: { ...store.getState().git, pending: {}, branches: branchItems }, shell: { gitReadOnly: true, gitUserMutations: false, terminal: true } }));
+    expect(host.querySelector('section[aria-label="Switch branch"]')).toBeNull();
+    expect((send.mock.calls as [string, UiToHostMessage][]).some(([, message]) => message.type === "git_command" && ["switch_branch", "create_branch"].includes(message.command.op))).toBe(false);
+  });
+});
 
 it("drills into a branch screen, groups and filters in server order, and goes back", async () => {
   await branchMenu(async (host, store) => {
@@ -563,6 +586,29 @@ it("connects App's shortcut and palette command to the active tab panel and disa
       useTabsStore.setState({ activeTabId: "foreign" });
       expect(branchSwitchAction(null).enabled).toBe(false);
     } finally { getStore.mockRestore(); useTabsStore.setState({ activeTabId: previous }); }
+  });
+});
+
+it("keeps the branch action in sync with shell mutation capability", async () => {
+  await branchMenu(async (_host, store) => {
+    const { tabRegistry } = await import("../tab-registry.js");
+    const previous = useTabsStore.getState().activeTabId;
+    const getStore = vi.spyOn(tabRegistry, "getStore").mockImplementation(id => id === "tab" ? store : undefined);
+    const dispatch = vi.spyOn(window, "dispatchEvent");
+    useTabsStore.setState({ activeTabId: "tab" });
+    try {
+      const action = branchSwitchAction(null);
+      expect(action.enabled).toBe(true);
+      store.setState({ shell: { gitReadOnly: true, gitUserMutations: false, terminal: true } });
+      expect(action.enabled).toBe(false);
+      action.run();
+      runBranchSwitchAction("branch.switch");
+      expect(dispatch).not.toHaveBeenCalled();
+      store.setState({ shell: null });
+      expect(action.enabled).toBe(true);
+      action.run();
+      expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "anycode:switch-branch", detail: "tab" }));
+    } finally { dispatch.mockRestore(); getStore.mockRestore(); useTabsStore.setState({ activeTabId: previous }); }
   });
 });
 

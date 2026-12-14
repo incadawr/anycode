@@ -310,6 +310,7 @@ function toWireExpired(expired: ExpiredAsk): WireExpiredApproval {
 
 interface PendingAsk {
   resolve: (decision: PermissionDecision) => void;
+  resolveOnce?: (decision: PermissionDecision, origin: SettleOrigin) => void;
   request: PermissionRequest;
   /** Armed only once `present()` sends the request to the UI; null while queued. */
   timer: ReturnType<typeof setTimeout> | null;
@@ -381,6 +382,7 @@ export class IpcPermissionBroker implements PermissionBroker {
    * of the ask looking like it never existed. Oldest evicted past the cap.
    */
   private readonly settled = new Map<string, SettleOrigin>();
+  private readonly settledOneShots = new Set<string>();
 
   constructor(
     private readonly emit: (message: HostToUiMessage) => void,
@@ -432,6 +434,24 @@ export class IpcPermissionBroker implements PermissionBroker {
     });
   }
 
+  /** External protocol asks never consult or create reusable grants. */
+  requestPermissionOnce(request: PermissionRequest): Promise<{ decision: PermissionDecision; origin: SettleOrigin }> {
+    if (this.unattended) return Promise.resolve({ decision: { behavior: "deny", reason: "unattended" }, origin: "timeout" });
+    const requestId = randomUUID();
+    return new Promise(resolve => {
+      const entry: PendingAsk = {
+        resolve: () => {}, resolveOnce: (decision, origin) => resolve({ decision, origin }), request,
+        timer: null, createdAt: Date.now(), presentedAt: null, presentedTimeoutMs: null, remainingTimeoutMs: null,
+      };
+      this.pending.set(requestId, entry);
+      this.activityChanged();
+      if (this.current === null) this.present(requestId, entry);
+      else this.queue.push(requestId);
+    });
+  }
+
+  isOneShot(requestId: string): boolean { return this.pending.get(requestId)?.resolveOnce !== undefined; }
+
   /**
    * rule matching with a scoped CodexExec compatibility retry. The
    * original toolName/raw input is tried FIRST so a CodexExec-specific rule
@@ -473,6 +493,7 @@ export class IpcPermissionBroker implements PermissionBroker {
    * dispatcher re-validates it against the tool schema.
    */
   handleResponse(requestId: string, behavior: "allow" | "deny", updatedInput?: unknown): void {
+    if (this.settledOneShots.has(requestId)) return;
     // A click is proof of a human — disarm before settling, and do it even for an
     // unknown/already-settled requestId, since the click happened either way.
     this.noteHumanPresent();
@@ -792,7 +813,7 @@ export class IpcPermissionBroker implements PermissionBroker {
           requestId, request, expiredAt: Date.now(), inputKey,
           mode: request.mode, orchestrate: request.orchestrate,
           cwd: request.cwd, resolvedPath: request.workspace?.resolvedPath, inside: workspaceWriteInside(request),
-          canApproveOnce: !unpinnedCommand && request.metadata.mandatoryApproval !== true && inputKey !== null && !clipForWire(request.input).clipped,
+          canApproveOnce: !entry.resolveOnce && !unpinnedCommand && request.metadata.mandatoryApproval !== true && inputKey !== null && !clipForWire(request.input).clipped,
         };
         this.deniedWhileUnattended = 0;
       }
@@ -857,9 +878,10 @@ export class IpcPermissionBroker implements PermissionBroker {
     this.pending.delete(requestId);
     this.activityChanged();
     this.settled.set(requestId, origin);
+    if (entry.resolveOnce) this.settledOneShots.add(requestId);
     if (this.settled.size > SETTLED_RECORD_CAP) {
       const oldest = this.settled.keys().next().value;
-      if (oldest !== undefined) this.settled.delete(oldest);
+      if (oldest !== undefined) { this.settled.delete(oldest); this.settledOneShots.delete(oldest); }
     }
     this.emit({
       type: "permission_settled",
@@ -867,6 +889,7 @@ export class IpcPermissionBroker implements PermissionBroker {
       behavior: decision.behavior,
       origin,
     });
-    entry.resolve(decision);
+    if (entry.resolveOnce) entry.resolveOnce(decision, origin);
+    else entry.resolve(decision);
   }
 }

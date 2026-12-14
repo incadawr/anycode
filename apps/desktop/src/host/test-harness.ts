@@ -345,6 +345,7 @@ export interface HarnessOptions {
    * unaffected).
    */
   git?: (outbound: Outbound) => GitUiBridge;
+  shell?: SessionOptions["shell"];
   /** 6.DP-1: LspPort for the diagnostics-parity e2e. When present the harness
    *  mirrors host boot EXACTLY: registers diagnosticsEditTool/diagnosticsWriteTool
    *  (silentDuplicateWarning) into its registry AND threads `lsp` into
@@ -828,6 +829,7 @@ export function createHarness(options: HarnessOptions): Harness {
     ...(options.compactionRecords !== undefined ? { compactionRecords: options.compactionRecords } : {}),
     refineTitle: options.refineTitle,
     git: options.git?.(outbound),
+    shell: options.shell,
     ...(options.tasks ? { tasks: options.tasks } : {}),
     ...(options.lspSeam
       ? { lsp: options.lspSeam }

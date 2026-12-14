@@ -45,7 +45,7 @@ export function resolveStartOrchestrate(
   prompt: string,
   claudeEnabled = false,
 ): StartOrchestratePlan {
-  if (engine === "claude" && !claudeEnabled) {
+  if (engine === "acp" || (engine === "claude" && !claudeEnabled)) {
     return { orchestrate: false, text: prompt, bareSlash: false };
   }
   const slash = parseOrchestrateSlash(prompt);

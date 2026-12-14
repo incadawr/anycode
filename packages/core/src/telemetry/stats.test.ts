@@ -2081,3 +2081,29 @@ describe("prompt-cache counters", () => {
     expect(mergedStats(files, now, utcDayKey)).toEqual(legacyStats(files, now, utcDayKey));
   });
 });
+
+describe("ACP telemetry", () => {
+  it("attributes ACP usage to its engine in both aggregation paths", () => {
+    const file = { name: "acp.jsonl", lines: [
+      JSON.stringify({ v: 1, ts: 1000, session: "s", t: "session_start", model: "unknown", provider: "unknown", engine: "acp", acpProfileId: "opencode" }),
+      JSON.stringify({ v: 1, ts: 2000, session: "s", t: "usage", totalTokens: 7 }),
+    ] };
+    const full = aggregateProfileStats([file], { now: 2000 });
+    expect(full.engineTokens).toEqual({ acp: 7 });
+    expect(full.models[0]?.engine).toBe("acp");
+    const merged = mergeProfilePartials([{ name: file.name, partial: aggregateFilePartial(file) }], { now: 2000 }).stats;
+    expect(merged.engineTokens).toEqual({ acp: 7 });
+    expect(merged.models[0]?.engine).toBe("acp");
+  });
+});
+
+
+it("does not report missing ACP usage as zero engine tokens", () => {
+  const start = JSON.stringify({ v: 1, ts: 1000, session: "s", t: "session_start", model: "OpenCode", provider: "acp", engine: "acp", acpProfileId: "opencode" });
+  const missing = { name: "acp.jsonl", lines: [start] };
+  const zero = { name: "acp.jsonl", lines: [start, JSON.stringify({ v: 1, ts: 2000, session: "s", t: "usage", totalTokens: 0 })] };
+  for (const [file, expected] of [[missing, {}], [zero, { acp: 0 }]] as const) {
+    expect(aggregateProfileStats([file], { now: 2000 }).engineTokens).toEqual(expected);
+    expect(mergeProfilePartials([{ name: file.name, partial: aggregateFilePartial(file) }], { now: 2000 }).stats.engineTokens).toEqual(expected);
+  }
+});

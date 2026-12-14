@@ -1,4 +1,5 @@
-import { ToolbarButton, TextareaControl, IconButton, MenuSurface, MenuRow } from "../ui/index.js";
+import { acpStrings } from "../acp-i18n.js";
+import { Button, ToolbarButton, TextareaControl, IconButton, MenuSurface, MenuRow } from "../ui/index.js";
 import { modelCapabilitiesFor, modelOverrideFor } from "../../../shared/model-overrides.js";
 import { SYSTEM_CODEX_ACCOUNT_ID } from "../../../shared/codex-account.js";
 import { resolveProfileRoles, rolesPatch } from "../../../shared/role-profiles.js";
@@ -184,6 +185,7 @@ export function computeProjectLabel(workspace: string | null): string {
  * original behavior.
  */
 export function computeSendDisabledReason(draft: SessionDraft, imageCount: number = 0): string | undefined {
+  if (draft.engine === "acp" && imageCount > 0) return "OpenCode supports text only";
   if (draft.workspace === null) {
     return "Choose a project first";
   }
@@ -1567,7 +1569,9 @@ export function StartScreen({ onToast }: StartScreenProps) {
               Claude
             </button>
           )}
+          <Button variant="ghost" className={`start-engine-choice${draft.engine === "acp" ? " start-engine-choice-selected" : ""}`} aria-pressed={draft.engine === "acp"} onClick={() => useTabsStore.getState().setDraftEngine("acp")}>OpenCode (ACP)</Button>
         </div>
+        {draft.engine === "acp" && <p>{acpStrings().warning}</p>}
         {/* codex-profiles cut §3.3/W3-F: the account-profile chip sits next to
             (not inside) the Agent selector — visible only for a Codex draft
             with at least one registered profile (the `system` pseudo-profile
@@ -1738,7 +1742,7 @@ export function StartScreen({ onToast }: StartScreenProps) {
               className="composer-attach"
               aria-label="Attach image"
               title="Attach image"
-              disabled={submitting}
+              disabled={submitting || draft.engine === "acp"}
               onClick={openImagePicker}
             >
               <ImageIcon />
@@ -1829,7 +1833,7 @@ export function StartScreen({ onToast }: StartScreenProps) {
                     : {})}
                 />
               </>
-            ) : (
+            ) : draft.engine === "acp" ? <span>OpenCode (ACP)</span> : (
               <>
                 <ModeMenu
                   mode={draft.mode}

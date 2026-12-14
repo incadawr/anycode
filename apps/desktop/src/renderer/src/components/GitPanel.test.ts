@@ -124,3 +124,28 @@ describe("GitPanel branch lock", () => {
     });
   });
 });
+
+describe('Git mutation capabilities', () => {
+  it.each([false, true, null])('gates writes and retains reads for shell setting %s', async canMutate => {
+    const { tabRegistry } = await import('../tab-registry.js');
+    const send = vi.spyOn(tabRegistry, 'sendToTab').mockImplementation(() => {});
+    const store = createDesktopStore();
+    store.setState({ shell: canMutate === null ? null : { gitReadOnly: true, gitUserMutations: canMutate, terminal: true }, git: { ...store.getState().git, panelOpen: true, status: status({ staged: [{ path: 'a', kind: 'modified' }], unstaged: [{ path: 'b', kind: 'modified' }], untracked: ['c'] }) } });
+    const host = document.createElement('div'), root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(TabContext.Provider, { value: { tabId: 'tab', store } }, createElement(GitPanel))));
+      const buttons = [...host.querySelectorAll('button')];
+      const find = (label: string) => buttons.find(button => button.textContent?.trim() === label);
+      expect(find('Diff')?.disabled).toBe(false);
+      expect(find('Refresh')?.disabled).toBe(false);
+      expect(find('Stage')?.disabled).toBe(canMutate === false);
+      expect(find('Unstage')?.disabled).toBe(canMutate === false);
+      expect(find('Discard')?.disabled).toBe(canMutate === false);
+      expect(host.querySelector<HTMLSelectElement>('select[aria-label="Current branch"]')?.disabled).toBe(canMutate === false);
+      expect(!!find('Stage all')).toBe(canMutate !== false);
+      expect(!!find('Stash')).toBe(canMutate !== false);
+      await act(async () => host.querySelector<HTMLButtonElement>('.git-file-actions button')!.click());
+      expect(Object.values(store.getState().git.pending).some(request => request.kind === 'diff')).toBe(true);
+    } finally { await act(async () => root.unmount()); send.mockRestore(); }
+  });
+});

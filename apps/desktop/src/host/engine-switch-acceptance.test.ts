@@ -39,7 +39,7 @@ class Runtime implements SessionEngine {
   }
 }
 
-function transaction(source: EngineId, target: EngineId, stage?: "resolve" | "factory" | "commit" | "projection" | "children" | "cleanup", admission?: "busy" | "approval" | "child", history?: RuntimeSessionHistory) {
+function transaction(source: Exclude<EngineId, "acp">, target: Exclude<EngineId, "acp">, stage?: "resolve" | "factory" | "commit" | "projection" | "children" | "cleanup", admission?: "busy" | "approval" | "child", history?: RuntimeSessionHistory) {
   const old = new Runtime(source), next = new Runtime(target);
   const durableCommit = vi.fn((_target: EngineSwitchTarget, identity: EngineSwitchIdentity) => {
     if (stage === "commit") throw new Error("disk full");

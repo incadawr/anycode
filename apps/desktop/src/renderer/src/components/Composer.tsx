@@ -33,6 +33,7 @@ import { tabRegistry } from "../tab-registry.js";
 import { isSessionBusy, recoveryAdmissionBlocked, type ContextUsage, type DesktopState, type QueuedPrompt, type SessionTokens, type TurnState } from "../store.js";
 import { useSettingsStore } from "../settings-store.js";
 import { useTabsStore } from "../tabs-store.js";
+import { Button } from "../ui/index.js";
 import type { ProviderConnection } from "../../../shared/settings.js";
 import type { WireContextBreakdown, WireUsageAuditStep, WireUsageAuditTotals } from "../../../shared/protocol.js";
 import {
@@ -2134,6 +2135,7 @@ export function Composer() {
   const usageAudit = useTabStore((state) => state.usageAudit);
   const quota = useTabStore((state) => state.quota);
   const engine = useTabStore((state) => state.engine);
+  const historyReadOnly = engine?.recovery === "read_only";
   const claudeCommandsResult = useTabStore((state) => state.claudeCommands);
   const claudeRequestRef = useRef<string | null>(null);
   // which Codex account THIS tab runs on, for the context
@@ -2216,7 +2218,7 @@ export function Composer() {
   // because a prompt sent now would be busy-rejected by the host.
   const running = isSessionBusy(turn.status);
   const switchPending = useTabStore(state => Boolean(state.pendingEngineSwitch));
-  const ready = connection === "ready" && !switchPending;
+  const ready = connection === "ready" && !switchPending && !historyReadOnly;
   // Running no longer blocks send (F15 prompt queue): a send while running
   // enqueues instead of dispatching directly (handleSend below).
   const loadingImages = (pendingImages?.length ?? 0) > 0 || (completedImages?.length ?? 0) > 0;
@@ -2745,6 +2747,7 @@ export function Composer() {
   }
 
   function handleSend(): void {
+    if (tabStore.getState().engine?.recovery === "read_only") return;
     if (tabStore.getState().pendingEngineSwitch) return;
     if (policyUnavailable()) return;
     if (imagesStillLoading()) return;
@@ -3166,6 +3169,13 @@ export function Composer() {
           finishRolePicker(picker.id, connection);
         }}
       />
+      {historyReadOnly && <div role="status" className="composer-history-read-only">
+        This OpenCode conversation could not be restored. Its history is read-only; delivery of an interrupted input may be unknown.
+        <Button variant="ghost" onClick={() => {
+          useTabsStore.getState().openDraft(projectRoot ?? sessionWorkspace ?? undefined);
+          useTabsStore.getState().setDraftEngine("acp");
+        }}>Start a new OpenCode session</Button>
+      </div>}
       {isNewSession && sessionWorkspace && <div className="composer-environment">
         <EnvironmentMenu placement="composer" />
         <SessionExtensionsMenu />
@@ -3226,6 +3236,7 @@ export function Composer() {
         onClick={(event) => syncCaret(event.currentTarget)}
         onPaste={handlePaste}
         onKeyDown={(event) => {
+          if (historyReadOnly) { event.preventDefault(); return; }
           // IME composition: pass everything through untouched (cut §4.3) —
           // neither the menu nor the send binding may react to a composing
           // keystroke's Enter/arrows. React's KeyboardEvent type doesn't
@@ -3446,7 +3457,7 @@ export function Composer() {
               className="composer-send"
               aria-label="Send"
               title={sendDisabledReason ?? (hintHidden ? undefined : hintText)}
-              disabled={loadingImages || (!canSend && !isBareCommand)}
+              disabled={historyReadOnly || loadingImages || (!canSend && !isBareCommand)}
               onClick={handleSend}
             >
               <ArrowUp />

@@ -13,7 +13,7 @@
 
 import { isProxyUrl } from "./settings.js";
 
-export const ENGINE_IDS = ["core", "codex", "claude"] as const;
+export const ENGINE_IDS = ["core", "codex", "claude", "acp"] as const;
 export type EngineId = (typeof ENGINE_IDS)[number];
 
 export function isEngineId(value: string | undefined): value is EngineId {
@@ -25,6 +25,8 @@ export const ENV_ENGINE = "ANYCODE_ENGINE";
 export const ENV_CODEX_BIN = "ANYCODE_CODEX_BIN";
 /** Absolute main-validated Claude Code CLI path (SLICE-CC A1) — mirrors ENV_CODEX_BIN; wired to the host process starting CC-C. */
 export const ENV_CLAUDE_BIN = "ANYCODE_CLAUDE_BIN";
+export const ENV_ACP_BIN = "ANYCODE_ACP_BIN";
+export const ENV_ACP_PROFILE = "ANYCODE_ACP_PROFILE";
 /** Main-owned utility-process generation; never trusted from renderer input. */
 export const ENV_HOST_GENERATION = "ANYCODE_HOST_GENERATION";
 

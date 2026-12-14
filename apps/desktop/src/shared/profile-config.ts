@@ -152,8 +152,8 @@ export interface ProfileStatsView {
   /** dayKey (same `dayKey(ts)` call as the core aggregator) -> that day's stats. slice 2: the period filter's only data source below the heatmap. */
   days: Record<string, ProfileDayStatsView>;
   /** FULL model list (no top-N cut), tokens desc then name. Absent `engine` means every session attributed to that model was core (no engine boot). */
-  models: { model: string; tokens: number; sessions: number; engine?: "codex" | "claude" }[];
-  /** "core" | "codex" | "claude" -> LIFETIME tokens attributed to that engine (session-scoped, not day-bucketed — always the full-history total, never filtered by period). */
+  models: { model: string; tokens: number; sessions: number; engine?: "codex" | "claude" | "acp" }[];
+  /** "core" | "codex" | "claude" | "acp" -> LIFETIME tokens attributed to that engine (session-scoped, not day-bucketed — always the full-history total, never filtered by period). */
   engineTokens: Record<string, number>;
   /** LIFETIME prompt-cache counters — same shape and meaning as `ProfileDayStatsView.cache`. */
   cache: { reportedInputTokens: number; cachedInputTokens: number };

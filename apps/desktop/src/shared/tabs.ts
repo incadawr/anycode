@@ -177,7 +177,7 @@ export interface AvailableEngines {
   // handler (main/tab-ipc.ts) still filters this through canSpawn, so its
   // presence here is a type-widening only, not a behavior change (main/tabs.ts
   // refuses every claude canSpawn call unconditionally until CC-C).
-  engineIds: readonly ("core" | "codex" | "claude")[];
+  engineIds: readonly ("core" | "codex" | "claude" | "acp")[];
 }
 
 /** Request to open a tab: a brand-new session (workspace chosen by main) or a resume. */
@@ -191,7 +191,8 @@ export type CreateTabRequest =
       // SLICE-CC A1: "claude" widened alongside "codex" (main/tab-ipc.ts's zod
       // schema enum is the paired edit) — a request naming "claude" is still
       // refused by spawnableWhenKnown/canSpawn until CC-C, never by this type.
-      engine?: "core" | "codex" | "claude";
+      engine?: "core" | "codex" | "claude" | "acp";
+      acpProfileId?: string;
       /**
        * The New Session start screen's Codex draft picks (W3 join, closing
        * dangling wire: the draft picker existed, main's argv

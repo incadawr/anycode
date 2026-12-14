@@ -330,7 +330,7 @@ it("shows external engine choices and Codex toggle when mounted with the shell w
   const root = createRoot(container);
   try {
     await act(async () => { root.render(createElement(Shell)); });
-    expect([...container.querySelectorAll(".start-engine-choice")].map(b => b.textContent)).toEqual(["AnyCode", "Codex", "Claude"]);
+    expect([...container.querySelectorAll(".start-engine-choice")].map(b => b.textContent)).toEqual(["AnyCode", "Codex", "Claude", "OpenCode (ACP)"]);
     expect(container.querySelector('button[aria-label="Orchestrate: request orchestration when the session starts"]')).not.toBeNull();
   } finally { await act(async () => root.unmount()); }
 });
@@ -391,5 +391,20 @@ it.each([null, "gpt-other"])("shows CLI default for an unmatched Claude draft %s
     const chip = container.querySelector<HTMLButtonElement>('button[aria-label="Engine model and effort"]');
     expect(chip?.textContent).toContain("CLI default");
     expect(chip?.textContent).not.toContain("Pinned Opus");
+  } finally { await act(async () => root.unmount()); }
+});
+
+it('offers OpenCode without a configured Core provider and hides model and image controls', async () => {
+  useSettingsStore.setState({ snapshot: null });
+  useTabsStore.setState({ availableEngines: ['core'], draft: { workspace: '/ws', prompt: 'hello', engine: 'core', model: null, mode: 'build' } });
+  const { container, root } = await mountStartScreen();
+  try {
+    const button = Array.from(container.querySelectorAll('button')).find(b => b.textContent === 'OpenCode (ACP)');
+    expect(button).toBeDefined();
+    await act(async () => button!.click());
+    expect(useTabsStore.getState().draft?.engine).toBe('acp');
+    expect(container.textContent).toContain('local account');
+    expect(container.querySelector<HTMLButtonElement>('[aria-label="Attach image"]')?.disabled).toBe(true);
+    expect(container.querySelector('.start-model')).toBeNull();
   } finally { await act(async () => root.unmount()); }
 });

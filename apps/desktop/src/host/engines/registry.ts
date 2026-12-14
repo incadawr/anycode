@@ -24,6 +24,7 @@ export interface EngineBootContext {
   codexEngine?: SessionEngine;
   /** Claude composition supplies an already-connected native lifecycle owner (wired starting CC-C; unused until then). */
   claudeEngine?: SessionEngine;
+  acpEngine?: SessionEngine;
 }
 
 export interface BootedEngine {
@@ -88,10 +89,20 @@ const claudePlugin: EnginePlugin = {
   },
 };
 
+const acpPlugin: EnginePlugin = {
+  id: "acp",
+  async probe() { return { available: true }; },
+  async boot(ctx) {
+    if (ctx.acpEngine?.id !== "acp") throw new Error("ACP engine bootstrap was not provided");
+    return { engine: ctx.acpEngine };
+  },
+};
+
 export const ENGINE_REGISTRY: ReadonlyMap<EngineId, EnginePlugin> = new Map([
   [corePlugin.id, corePlugin],
   [codexPlugin.id, codexPlugin],
   [claudePlugin.id, claudePlugin],
+  [acpPlugin.id, acpPlugin],
 ]);
 
 export function getEnginePlugin(id: string): EnginePlugin | undefined {

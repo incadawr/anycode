@@ -86,6 +86,7 @@ export function EnvironmentMenu({ placement }: { placement: EnvironmentPlacement
   const workspace = useTabStore((state) => state.workspace);
   const status = useTabStore((state) => state.git.status);
   const statusKnown = useTabStore((state) => state.git.statusKnown);
+  const canMutate = useTabStore((state) => state.shell?.gitUserMutations ?? true);
   const gitAvailable = status !== null;
   const [open, setOpen] = useState(false);
   const [peersOpen, setPeersOpen] = useState(false);
@@ -108,6 +109,7 @@ export function EnvironmentMenu({ placement }: { placement: EnvironmentPlacement
   // header dropdown is up.
   useOverlayFlag(open);
   const [branchesOpen, setBranchesOpen] = useState(false);
+  useEffect(() => { if (!canMutate) setBranchesOpen(false); }, [canMutate]);
   const [copied, setCopied] = useState(false);
   const [switchPending, setSwitchPending] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -188,7 +190,7 @@ export function EnvironmentMenu({ placement }: { placement: EnvironmentPlacement
 
   useEffect(() => {
     function openBranches(event: Event) {
-      if ((event as CustomEvent<string>).detail !== tabId || !workspace || !gitAvailable || ownedWorktree) return;
+      if ((event as CustomEvent<string>).detail !== tabId || !workspace || !gitAvailable || ownedWorktree || !canMutate) return;
       setDiagnosticsRequest(0);
       setBranchesOpen(true);
       setOpen(true);
@@ -196,7 +198,7 @@ export function EnvironmentMenu({ placement }: { placement: EnvironmentPlacement
     }
     window.addEventListener("anycode:switch-branch", openBranches);
     return () => window.removeEventListener("anycode:switch-branch", openBranches);
-  }, [tabId, workspace, gitAvailable, ownedWorktree]);
+  }, [tabId, workspace, gitAvailable, ownedWorktree, canMutate]);
 
   useEffect(() => {
     const exportDiagnostics = (event: Event) => {
@@ -296,7 +298,7 @@ export function EnvironmentMenu({ placement }: { placement: EnvironmentPlacement
               (event.shiftKey ? last : first)?.focus();
             }
           }}>
-          {branchesOpen && !ownedWorktree ? <EnvironmentBranchPicker back={() => { returning.current = true; setBranchesOpen(false); }}
+          {branchesOpen && !ownedWorktree && canMutate ? <EnvironmentBranchPicker back={() => { returning.current = true; setBranchesOpen(false); }}
             pendingChanged={setSwitchPending}
             retry={() => dispatch({ op: "branches" }, { kind: "branches", label: "branches" })}
             switched={close} /> : <>
@@ -320,7 +322,7 @@ export function EnvironmentMenu({ placement }: { placement: EnvironmentPlacement
                   type="button"
                   className="environment-menu-row"
                   ref={branchRef}
-                  disabled={ownedWorktree}
+                  disabled={ownedWorktree || !canMutate}
                   title={ownedWorktree ? lockReason : undefined}
                   aria-haspopup="listbox"
                   onClick={() => { setDiagnosticsRequest(0); setBranchesOpen(true); }}

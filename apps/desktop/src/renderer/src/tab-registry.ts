@@ -419,6 +419,7 @@ export function createTabRegistry(
       return;
     }
     const state = entry.store.getState();
+    if (state.engine?.recovery === "read_only") { holdInitial(entry, { text, images, orchestrate, ...picks }, "OpenCode history is read-only. Start a new session and review the saved draft."); return; }
     if (state.orchestration.posture === "transitioning" || state.orchestration.posture === "quarantined" || (orchestrate && (!state.orchestration.available || !state.orchestration.protocol?.atomicSubmit))) {
       holdInitial(entry, { text, images, orchestrate, ...picks }, "Session policy is unavailable. Restore the draft before sending; close the tab if policy cannot be verified.");
       return;
@@ -544,6 +545,7 @@ export function createTabRegistry(
     cancelPendingModel(tabId, entry);
     if (!liveConnection(entry)) { retain("Connection unavailable. Restore the draft to review it before sending."); return; }
     const state = entry.store.getState();
+    if (state.engine?.recovery === "read_only") { retain("OpenCode history is read-only. Start a new session and review the saved draft."); return; }
     if (state.orchestration.posture === "transitioning" || state.orchestration.posture === "quarantined" || (prompt.orchestrate && (!state.orchestration.available || !state.orchestration.protocol?.atomicSubmit))) {
       retain("Session policy is unavailable. Restore the draft before sending; close the tab if policy cannot be verified."); return;
     }

@@ -74,6 +74,7 @@ import {
 } from "@anycode/core/permissions/bash-risk-plaque";
 import type { BashRiskFacts, BashRiskPlaque } from "@anycode/core/permissions/bash-risk-plaque";
 import "../settings.css";
+import { acpStrings } from "../acp-i18n.js";
 
 export interface PermissionModalProps {
   /** The active permission request (store.permission), or null when none is pending — controls the dialog's mount/visibility. */
@@ -558,6 +559,7 @@ export function PermissionModal({
   }
 
   const input = summarizeInput(request.toolName, request.input);
+  const acp = request.toolName === "ACP" && request.input && typeof request.input === "object" ? request.input as { profile?: string; title?: string; kind?: string; paths?: string[]; previewIncomplete?: boolean; previewTruncated?: boolean; content?: Array<{ type: string; path?: string; oldText?: string; newText?: string; text?: string }> } : null;
   const suggestedPattern = suggestAlwaysAllowPattern(request.toolName, request.input, workspace, request.workspaceWriteInside);
   const title = formatPermissionTitle(request.toolName);
   const platform = window.anycode?.platform ?? "darwin";
@@ -593,7 +595,7 @@ export function PermissionModal({
   const invalidWriteMask = ["Write", "Edit", "MultiEdit"].includes(request.toolName) && pattern.trim() !== "" && !isValidWriteMask(pattern.trim(), home);
   function fireAllow(): void {
     if (showRemember && alwaysAllow && invalidWriteMask) return;
-    if (saving) return;
+    if (saving || (request?.toolName === "ACP" && (!acp || acp.previewIncomplete !== false))) return;
     setSaveError("");
     setSaving(true);
     Promise.resolve().then(() => onAllow(showRemember && alwaysAllow ? { pattern: suggestedPattern !== undefined ? pattern : undefined } : undefined))
@@ -721,6 +723,19 @@ export function PermissionModal({
                 {presentation.elidedChars === 1 ? "" : "s"} not shown
               </div>
             )}
+          </div>
+        ) : acp ? (
+          <div className="permission-input">
+            <div className="permission-input-label">{acp.profile || "OpenCode (ACP)"} · {acp.kind || acpStrings().action}</div>
+            <pre className="permission-input-value" tabIndex={0} aria-label={acpStrings().scrollable}>{acp.title || acpStrings().fallback}</pre>
+            {acp.previewTruncated && <div className="permission-preview-more" role="status">{acpStrings().truncated}</div>}
+            {acp.previewIncomplete !== false && <div className="permission-preview-more" role="status">{acpStrings().incomplete}</div>}
+            {(acp.paths ?? []).map((path, index) => <pre className="permission-input-value" tabIndex={0} aria-label={acpStrings().scrollable} key={index}>{path}</pre>)}
+            {(acp.content ?? []).map((item, index) => <div key={index}>
+              {item.path && <pre className="permission-input-value" tabIndex={0} aria-label={acpStrings().scrollable}>{item.path}</pre>}
+              {item.type === "diff" && <><div className="permission-input-label">{acpStrings().before}</div><pre className="permission-input-value" tabIndex={0} aria-label={acpStrings().scrollable}>{item.oldText}</pre><div className="permission-input-label">{acpStrings().after}</div><pre className="permission-input-value" tabIndex={0} aria-label={acpStrings().scrollable}>{item.newText}</pre></>}
+              {item.type === "text" && <pre className="permission-input-value" tabIndex={0} aria-label={acpStrings().scrollable}>{item.text}</pre>}
+            </div>)}
           </div>
         ) : (
           <div className="permission-input">
@@ -859,7 +874,7 @@ export function PermissionModal({
         <Button ref={denyRef} className="permission-deny-button" onClick={onDeny}>
           {presentation.denyLabel}
         </Button>
-        <Button variant="primary" className="permission-allow-button" onClick={fireAllow} disabled={saving || (showRemember && alwaysAllow && invalidWriteMask)}>
+        <Button variant="primary" className="permission-allow-button" onClick={fireAllow} disabled={saving || (request.toolName === "ACP" && (!acp || acp.previewIncomplete !== false)) || (showRemember && alwaysAllow && invalidWriteMask)}>
           {presentation.allowLabel}
           <span className="permission-allow-kbd" aria-hidden="true">
             {platform === "darwin" ? "⌘ Enter" : "Ctrl+Enter"}
@@ -905,7 +920,7 @@ export function PermissionModal({
  * `permission_response` from such a session outright (session.ts's `route`).
  */
 export function canRememberPermission(engine: EnginePresentation | null): boolean {
-  return engine === null || engine.capabilities.supportsInteractiveApprovals;
+  return engine === null || (engine.id !== "acp" && engine.capabilities.supportsInteractiveApprovals);
 }
 
 export function ConnectedPermissionModal() {

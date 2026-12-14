@@ -340,11 +340,11 @@ function decodeSession(value: unknown): ProfileFilePartialSession | undefined {
   // wrong by orders of magnitude, not by an ulp.
   if (activeMs > lastTs - firstTs + 1) return undefined;
   if (obj.m !== undefined && typeof obj.m !== "string") return undefined;
-  if (obj.e !== undefined && obj.e !== "codex" && obj.e !== "claude") return undefined;
+  if (obj.e !== undefined && obj.e !== "codex" && obj.e !== "claude" && obj.e !== "acp") return undefined;
   return {
     id,
     ...(typeof obj.m === "string" ? { model: obj.m } : {}),
-    ...(obj.e === "codex" || obj.e === "claude" ? { engine: obj.e } : {}),
+    ...(obj.e === "codex" || obj.e === "claude" || obj.e === "acp" ? { engine: obj.e } : {}),
     firstTs,
     lastTs,
     tokens,

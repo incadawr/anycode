@@ -493,6 +493,7 @@ export interface ErrorRetryMeta {
  * instead of appending a new block.
  */
 export type TranscriptBlock =
+  | { kind: "acp_plan"; id: string; entries: Extract<WireAgentEvent, { type: "plan_update" }>["entries"] }
   | {
       kind: "user_text";
       id: string;
@@ -4438,6 +4439,15 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
         case "todo_reminder_state":
           set({ todoReminderState: { count: event.count, threshold: event.threshold } });
           return;
+        case "acp_tool_update":
+          patchToolCall(event.toolCallId, { input: event.input }, false);
+          return;
+        case "plan_update": {
+          const exists = get().transcript.some(block => block.kind === "acp_plan" && block.id === event.planId);
+          if (exists) set(state => ({ transcript: state.transcript.map(block => block.kind === "acp_plan" && block.id === event.planId ? { ...block, entries: event.entries } : block) }));
+          else appendBlock({ kind: "acp_plan", id: event.planId, entries: event.entries });
+          return;
+        }
         case "tool_call": {
           // a replayed tool_call for an id ALREADY on screen
           // (hydrated block from session_history, or a live block from an
@@ -7282,6 +7292,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
       },
 
       consumeRetry(): RetryOffer | null {
+        if (get().engine?.recovery === "read_only") return null;
         const offer = get().retry;
         if (offer !== null) {
           set({ retry: null });
@@ -7290,6 +7301,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
       },
 
       consumeContinue(): { loopEndBlockId: string } | null {
+        if (get().engine?.recovery === "read_only") return null;
         const offer = get().continueOffer;
         if (offer !== null) {
           set({ continueOffer: null });
@@ -7390,6 +7402,7 @@ export function createDesktopStore(scheduler: FrameScheduler = defaultScheduler,
       },
 
       takeQueueHead(requestId: string): QueuedPrompt | null {
+        if (get().engine?.recovery === "read_only") return null;
         if (get().orchestration.posture === "transitioning" || get().orchestration.posture === "quarantined" || get().orchestrationDeliveries.some(item => ((item.orchestrate === "enable" && (item.status === "pending" || item.status === "unknown") && !item.reviewed) || ((item.orchestrate === "enable" || item.origin === "system") && item.status === "started" && !item.terminalReason)))) return null;
         const { promptQueue, queuePaused, queueInFlight, queueEditDraft } = get();
         // Atomic double-guard: held, or a drain already in flight. Read-then-set

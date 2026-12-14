@@ -250,7 +250,7 @@ export function SessionHeader({ sidebarCollapsed, onToggleSidebar, onToast }: Se
         </span>
       )}
 
-      {externalEngine && <span className="engine-identity session-header-engine">{engine.id === "codex" ? "Codex" : engine.id}</span>}
+      {externalEngine && <span className="engine-identity session-header-engine">{engine.id === "codex" ? "Codex" : engine.id === "acp" ? "OpenCode (ACP)" : engine.id}</span>}
 
       <ChildWorktreeControl key={tabId} tabId={tabId} />
       {!isNewSession && <EnvironmentMenu placement="header" />}

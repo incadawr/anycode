@@ -132,6 +132,22 @@ async function runRegisteredCreate(deps: TabIpcDeps, raw: unknown) {
 }
 
 describe("createTabRequestSchema — new-tab workspace matrix (§2F.4)", () => {
+  it("fails closed for unknown ACP profiles and untrusted workspaces", async () => {
+    const { manager, createTab } = makeManager();
+    const { dialog } = makeDialog({ canceled: false, filePaths: [] });
+    const deps: TabIpcDeps = { manager, dialog, persistence: persistenceStub, validateAcpWorkspace: async () => false };
+    expect(await handleCreate(deps, { kind: "new", workspace: "/x", engine: "acp", acpProfileId: "unknown" })).toMatchObject({ ok: false });
+    expect(await handleCreate(deps, { kind: "new", workspace: "/x", engine: "acp", acpProfileId: "opencode" })).toMatchObject({ ok: false });
+    expect(createTab).not.toHaveBeenCalled();
+  });
+  it("creates a trusted ACP tab from the fixed profile without forwarding provider picks", async () => {
+    const { manager, createTab } = makeManager();
+    const { dialog } = makeDialog({ canceled: false, filePaths: [] });
+    const deps: TabIpcDeps = { manager, dialog, persistence: persistenceStub, validateAcpWorkspace: async () => true };
+    expect(await handleCreate(deps, { kind: "new", workspace: "/x", engine: "acp", acpProfileId: "opencode" })).toMatchObject({ ok: true });
+    expect(createTab).toHaveBeenCalledWith(expect.objectContaining({ workspace: "/x", engine: "acp" }));
+    expect(createTab.mock.calls[0]![0]).not.toHaveProperty("connectionId");
+  });
   it("accepts { kind: 'new' } (workspace absent — legacy dialog path)", () => {
     expect(createTabRequestSchema.safeParse({ kind: "new" }).success).toBe(true);
   });
@@ -3066,6 +3082,28 @@ it.each([false, true])("publishes the manager launch flag for start intent: %s",
   setIpcGuardMainWindow(() => MAIN_SENDER);
   registerTabIpc({ manager } as unknown as TabIpcDeps);
   expect(await ipcHandlers.get("anycode:engines-list")!(TRUSTED_EVENT)).toEqual({ engineIds: ["claude"], claudeOrchestrateEnabled: enabled });
+});
+
+it.each([false, true])("lists ACP only when its CLI is available: %s", async available => {
+  const canSpawn = vi.fn((engine: string) => engine === "core" || (engine === "acp" && available));
+  const manager = { canSpawn, claudeOrchestrationIntentEnabled: () => false };
+  setIpcGuardMainWindow(() => MAIN_SENDER);
+  registerTabIpc({ manager } as unknown as TabIpcDeps);
+  expect(await ipcHandlers.get("anycode:engines-list")!(TRUSTED_EVENT)).toEqual({ engineIds: available ? ["core", "acp"] : ["core"], claudeOrchestrateEnabled: false });
+  expect(canSpawn).toHaveBeenCalledWith("acp");
+});
+
+it("reopens ACP history even without the CLI or a Core connection", async () => {
+  const { manager, createTab } = makeManager({ canSpawn: false });
+  const { dialog } = makeDialog({ canceled: false, filePaths: [] });
+  const resolveResumePin = vi.fn(async () => ({ ok: false as const, connectionId: "missing" }));
+  const primeMcpSecrets = vi.fn();
+  const persistence = { ...persistenceStub, getRootSession: async () => ({ id: "s-resume", workspace: "/project", model: "OpenCode", mode: "build" as const, engineId: "acp", createdAt: 1, updatedAt: 1 }) };
+  const result = await handleCreate({ manager, dialog, persistence, resolveResumePin, primeMcpSecrets }, { kind: "resume", sessionId: "s-resume" });
+  expect(result).toMatchObject({ ok: true });
+  expect(createTab).toHaveBeenCalledWith(expect.objectContaining({ engine: "acp", resume: true, historyOnly: true }));
+  expect(resolveResumePin).not.toHaveBeenCalled();
+  expect(primeMcpSecrets).not.toHaveBeenCalled();
 });
 
 it("refuses managed history before reading a legacy row or priming a host", async () => {

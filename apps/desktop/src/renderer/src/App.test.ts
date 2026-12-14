@@ -20,6 +20,7 @@ import {
   emptyPaneSidebarAffordance,
   selectMainPaneView,
   shouldShowWelcome,
+  firstExternalEngine,
   shouldSuppressEscForDraft,
 } from "./App.js";
 import { createDesktopStore, type RetryOffer } from "./store.js";
@@ -496,4 +497,10 @@ describe("CLOSE_TAB_CONFIRM", () => {
     expect(CLOSE_TAB_CONFIRM.body).toBe("This tab has a turn in progress. Close it anyway?");
     expect(CLOSE_TAB_CONFIRM.confirmLabel).toBe("Close tab");
   });
+});
+
+
+it("selects OpenCode when it is the only available external engine", () => {
+  expect(firstExternalEngine(["core", "acp"])).toBe("acp");
+  expect(firstExternalEngine(["core", "codex", "acp"])).toBe("codex");
 });

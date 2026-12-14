@@ -23,6 +23,7 @@
     "postinstall": "node ./scripts/fix-node-pty-perms.mjs"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "0.14.1",
     "@vscode/ripgrep": "1.18.0",
     "electron-updater": "^6.6.2",
     "node-pty": "^1.1.0",

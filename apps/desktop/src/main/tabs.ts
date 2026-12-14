@@ -1409,7 +1409,7 @@ export class TabHostManager {
 
   peerHost(tabId: string): PeerHost | undefined {
     const tab = this.tabs.get(tabId);
-    if (!tab || this.unpublishedTabs.has(tabId)) return undefined;
+    if (!tab || tab.engine === "acp" || this.unpublishedTabs.has(tabId)) return undefined;
     return { tabId, sessionId: tab.sessionId, proc: tab.proc, generation: tab.hostGeneration,
       turnContext: tab.proc ? this.peerTurns.active(tab.proc) : undefined,
       workspace: tab.workspace, workspaceKey: tab.peerWorkspaceKey ?? "",

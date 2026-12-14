@@ -350,6 +350,7 @@ function enginePresentation(engine: SessionEngine, settings?: EngineSettingsSeam
   const quota = settings?.quotaSnapshot?.() ?? null;
   return {
     id: engine.id,
+    ...(engine.recovery !== undefined ? { recovery: engine.recovery } : {}),
     capabilities: {
       supportsCorePermissions: capabilities.supportsCorePermissions,
       supportsRewind: capabilities.supportsRewind,
@@ -1601,6 +1602,7 @@ export class Session {
   private peerAuthorityMode(): PermissionMode {
     const engine = this.engine;
     if (engine.id === "core") return engine.mode();
+    if (engine.id === "acp") return "plan";
     if (this.engineSettings === undefined || this.peerAuthorityClosed()) return "plan";
     return nativePeerAuthorityMode(engine.id, this.engineSettings.snapshot().activePresetId, this.engineSettings.pendingSnapshot?.()?.activePresetId);
   }
@@ -2174,6 +2176,7 @@ export class Session {
   }
 
   private runtimeOrchestrationSettings(engine: SessionEngine, baseMode: PermissionMode) {
+    if (engine.id === "acp") throw new Error("ACP orchestration is unavailable");
     const base = engine.orchestrationPolicy?.nativeBase?.();
     if (engine.id !== "core" && this.runtimeHistory && !base) throw new Error("Verified native base is required before saving ON");
     return { orchestration: { enabled: true as const, baseMode,
@@ -2232,6 +2235,8 @@ export class Session {
   }
 
   /** Attaches (or retargets) the UI wire: routes inbound messages, denies on close. */
+  interactiveUiAvailable(): boolean { return this.uiReady && !this.childPortClosed && !this.shuttingDown; }
+
   bindPort(port: WirePort): void {
     const generation = randomUUID();
     // Slice P7.25/F3 W1-FIX: a freshly (re)attached port is not-yet-ready by
@@ -2284,6 +2289,8 @@ export class Session {
       if (this.shuttingDown) {
         return;
       }
+      // ACP one-shot questions cannot survive a lost interactive client.
+      if (this.engine.id === "acp") this.broker.denyAll("ui disconnected", "disconnect");
       // Current port closed and no successor bound yet. The reload fix:
       // instead of settling NOW, arm the bounded grace window — bindPort of
       // a successor cancels it; expiry denies exactly as before (fail-closed
@@ -2926,6 +2933,10 @@ export class Session {
    * (opus2 F1: the renderer records the id as already re-queued).
    */
   private handleUiSteerMessage(requestId: string, text: string): void {
+    if (this.engine.id === "acp") {
+      this.outbound.emit({ type: "turn_rejected", requestId, reason: "not_ready" });
+      return;
+    }
     if (this.postureBlocked()) {
       // Frame diagnostic only: no terminal claim and no automatic requeue.
       this.outbound.sendDirect({ type: "user_message_unavailable", requestId, reason: "posture_unavailable" });
@@ -3543,11 +3554,11 @@ export class Session {
         // history holds only post-switch turns — rebuilding from it would drop
         // the pre-switch transcript; keep the switch-time snapshot (the ring
         // carries everything newer, the native-engine discipline).
-        if (!this.runtimeHistory && this.engine.id === "core" && !this.engineSwitched) {
+        if (!this.runtimeHistory && (this.engine.id === "core" || this.engine.id === "acp") && !this.engineSwitched) {
           this.sessionHistory = buildSessionHistory([...this.engine.historyItems()], this.historyMaxItems, this.bootTurnErrors);
         }
         this.sendSessionHistory();
-        const historyTracksTurns = this.runtimeHistory !== undefined || (this.engine.id === "core" && !this.engineSwitched);
+        const historyTracksTurns = this.runtimeHistory !== undefined || ((this.engine.id === "core" || this.engine.id === "acp") && !this.engineSwitched);
         const journalSnapshot = this.presentationJournal.snapshot(
           historyTracksTurns ? (this.runtimeHistory ? this.runtimeHistory.state().items : this.engine.historyItems()) : undefined,
           this.turnId ?? undefined,
@@ -4019,7 +4030,7 @@ export class Session {
         // gate (git_result is only ever emitted deep inside GitBridge after a
         // command actually runs) — a silent drop mirrors the existing
         // gitUserMutations refusal on this exact line.
-        if (!isGitMutation(message.command) || ((this.shell?.gitUserMutations ?? true) && !this.relocating)) {
+        if (!isGitMutation(message.command) || (this.engine.id !== "acp" && (this.shell?.gitUserMutations ?? true) && !this.relocating)) {
           this.git?.handleCommand(message);
         }
         break;
@@ -5099,6 +5110,7 @@ export class Session {
     if (this.engineSwitchCoordinator && message.generation !== this.engineSwitchCoordinator.generation) return fail("stale host generation");
     if (this.engineSwitchRequestIds.has(message.requestId)) return fail("duplicate engine switch request");
     this.engineSwitchRequestIds.add(message.requestId);
+    if (this.engine.id === "acp") return fail("ACP engine switching is unavailable");
     if (this.engineSwitchRequestIds.size > 1024) {
       const oldest = this.engineSwitchRequestIds.values().next().value;
       if (oldest !== undefined) this.engineSwitchRequestIds.delete(oldest);
@@ -5432,6 +5444,10 @@ export class Session {
   }
 
   private onUserMessage(requestId: string, text: string, images?: ImageAttachment[], origin?: "system", fromQueue?: true): void {
+    if (this.engine.recovery === "read_only") {
+      this.outbound.emit({ type: "turn_rejected", requestId, reason: "not_ready" });
+      return;
+    }
     if (this.runtimeHistory?.requiresRecovery()) {
       this.outbound.sendDirect({type:"turn_rejected",requestId,reason:"not_ready"});
       this.pushRuntimeInputRecovery();
@@ -5463,7 +5479,7 @@ export class Session {
       // chain rather than losing them. 4730 xfix D3: the entry carries its
       // `origin` so a system-origin message (agent-inbox delivery, detached
       // report) drained later is still not recorded as human context.
-      if (fromQueue || this.child !== undefined || (this.engine.id === "claude" && this.turnId !== null)) {
+      if (this.engine.id !== "acp" && (fromQueue || this.child !== undefined || (this.engine.id === "claude" && this.turnId !== null))) {
         // The renderer may drain after completed while the host is still
         // settling, or a Sessions API next_turn may win admission. Retain
         // that dispatch exactly once on every engine until the next seam.
@@ -6644,7 +6660,7 @@ export class Session {
       }
       if (controller.signal.aborted || this.shuttingDown) {
         recordResult("cancelled");
-        if (this.engine.id === "claude" && text !== undefined) {
+        if ((this.engine.id === "claude" || this.engine.id === "acp") && text !== undefined) {
           this.outbound.emit({ type: "turn_rejected", requestId, reason: "input_not_sent" });
         }
         if (!this.shuttingDown) {
@@ -6671,7 +6687,7 @@ export class Session {
         text = `${this.engineSwitchImportPending.prompt}\n\n# user (current message)\n${text}`;
         this.engineSwitchImportPending = null;
       }
-      if (this.engine.id === "claude" && text !== undefined) {
+      if ((this.engine.id === "claude" || this.engine.id === "acp") && text !== undefined) {
         // Keep the pending journal row durable; link the renderer draft so
         // the later recovery announcement merges with it instead of duplicating it.
         const notSent = deliveryHooks.onInputNotSent;
@@ -7253,7 +7269,7 @@ export class Session {
     behavior: "allow" | "deny",
     remember: { pattern?: string } | undefined,
   ): void {
-    if (behavior !== "allow" || !remember) {
+    if (behavior !== "allow" || !remember || this.broker.isOneShot(requestId)) {
       return;
     }
     const toolName = this.broker.pendingToolName(requestId);

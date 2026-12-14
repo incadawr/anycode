@@ -46,8 +46,9 @@ export const nodeTrustStoreFs: TrustStoreFs = {
     try {
       await access(path);
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
     }
   },
   readFile: (path) => readFile(path, "utf8"),
@@ -121,6 +122,39 @@ export async function confirmEmptyFolderTrust(
     detail: `Agents can open tasks here only if the folder is trusted. This folder currently declares no project settings.\n\n${workspace}`,
   });
   return answer.response === 0;
+}
+
+/** Ask for explicit CLI access only for an undecided empty project. */
+export async function authorizeAcpWorkspace(
+  fs: FileSystemPort, storeFs: TrustStoreFs, workspace: string, home: string,
+  realpathSync: (path: string) => string, onceHash: string | undefined,
+  confirm: (folder: string) => Promise<boolean>,
+): Promise<boolean> {
+  const path = defaultTrustStorePath(home);
+  const strictStore = async () => {
+    if (await storeFs.exists(path)) {
+      const raw: unknown = JSON.parse(await storeFs.readFile(path));
+      if (!raw || typeof raw !== "object" || (raw as { version?: unknown }).version !== 1 || !(raw as { folders?: unknown }).folders || typeof (raw as { folders?: unknown }).folders !== "object" || Array.isArray((raw as { folders?: unknown }).folders)) throw new Error("Invalid workspace trust store");
+      for (const value of Object.values((raw as { folders: Record<string, unknown> }).folders)) {
+        if (!value || typeof value !== "object" || !["trusted", "denied"].includes(String((value as { decision?: unknown }).decision)) || (typeof (value as { hash?: unknown }).hash !== "string" || !(value as { hash: string }).hash) || typeof (value as { decidedAt?: unknown }).decidedAt !== "string") throw new Error("Invalid workspace trust record");
+      }
+    }
+    return readTrustStore(storeFs, path);
+  };
+  const probe = (once?: string) => resolveWorkspaceTrust(fs, { workspace, home, storePath: path, realpathSync, onceHash: once });
+  const initial = await probe(onceHash);
+  if (initial.state === "trusted") return true;
+  if (initial.state !== "none") return false;
+  const existing = (await strictStore()).folders[initial.folder];
+  if (existing) return existing.decision === "trusted" && existing.hash === initial.hash;
+  if (!(await confirm(initial.folder))) return false;
+  return queueStoreMutation(async () => {
+    const fresh = await probe();
+    const record = (await strictStore()).folders[fresh.folder];
+    if (fresh.state !== "none" || fresh.folder !== initial.folder || fresh.hash !== initial.hash || realpathSync(workspace) !== initial.folder || (record && (record.decision !== "trusted" || record.hash !== fresh.hash))) return false;
+    if (!record) await writeTrustDecision(storeFs, path, fresh.folder, "trusted", fresh.hash);
+    return true;
+  });
 }
 
 export async function offerEmptyFolderTrust(

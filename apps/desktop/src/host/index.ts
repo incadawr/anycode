@@ -215,7 +215,7 @@ import { restrictChildPermissions, restrictChildRegistry } from "./child-profile
 import { randomUUID } from "node:crypto";
 import { homedir, release, tmpdir } from "node:os";
 import { realpath as fsRealpath } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { defaultChildReportDir, saveFullChildReport } from "./child-report-spill.js";
 import {
   AgentLoop,
@@ -239,7 +239,7 @@ import {
   createModelAskClassifier,
   parseRunAllowBash,
   RuleAwarePermissionEngine,
-  type SessionPermissionRules,
+  SessionPermissionRules,
   RunAllowBashPermissionEngine,
   SafeCommandPermissionEngine,
   SqlitePersistenceAdapter,
@@ -372,7 +372,7 @@ import { createForeignOrchestrationComposition, selectedCodexPreset } from "./fo
 import { RoleHealthCache, resolveRoleRouteChain } from "./role-route.js";
 import { parseSettings } from "../settings/schema.js";
 import { ENV_APP_VERSION, parseAppVersionEnv } from "../main/host-env.js";
-import { readFileSync, realpathSync, existsSync } from "node:fs";
+import { accessSync, constants, readFileSync, realpathSync, existsSync, statSync } from "node:fs";
 import type { HostToUiMessage, ShellCapabilitiesProjection, WireRepoMapStatus } from "../shared/protocol.js";
 import {
   CREDENTIAL_RESPONSE_TYPE,
@@ -499,6 +499,16 @@ import { readHostProcessOwnership } from "./engines/codex/process-ownership.js";
 import { SqliteCodexShadowLog } from "./engines/codex/shadow-log.js";
 import { checkCodexBinaryTrustOnDisk } from "./engines/codex/app-server-client.js";
 import { ENV_CODEX_BIN } from "../shared/engines.js";
+import { ENV_ACP_BIN, ENV_ACP_PROFILE, ENGINE_PROCESS_REGISTRATION_TYPE } from "../shared/engines.js";
+import { AcpEngine } from "./engines/acp/engine.js";
+import { acpSessionServices } from "./acp-session-services.js";
+import { AcpSessionStore } from "./engines/acp/history.js";
+import { acpHistoryOnlyEngine } from "./engines/acp/history-only.js";
+import { startAcpTelemetry } from "./engines/acp/telemetry.js";
+import { isAcpWorkspaceTrusted } from "./engines/acp/trust.js";
+import { buildAcpChildEnv } from "./engines/acp/environment.js";
+import { defaultTrustStorePath, readTrustStore, resolveWorkspaceTrust } from "@anycode/core/workspace-trust";
+import { WORKSPACE_TRUST_ONCE_ENV } from "../shared/workspace-trust.js";
 // SLICE-CC C4 (cut §1.4): new import lines — the Claude composition mirrors the
 // codex one above. `readHostProcessOwnership` is aliased because the claude
 // directory carries its own deliberate duplicate of that module (cut §1.3), and
@@ -3038,6 +3048,66 @@ class VisionTelemetryModelPort implements ModelPort {
   }
 }
 
+async function bootAcpSession(bootstrap: EngineBootstrap, plugin: EnginePlugin): Promise<void> {
+  const args = parseHostArgs(process.argv.slice(2));
+  if (args.child) throw new Error("ACP is available only for local root sessions");
+  if (process.env[ENV_ACP_PROFILE] !== "opencode") throw new Error("Unknown ACP profile");
+  if (!isAbsolute(workspace)) throw new Error("OpenCode requires a local workspace");
+  persistence = hostPersistence(resolveCodexDbPath(process.env));
+  const sessionId = args.sessionId ?? randomUUID();
+  const store = new AcpSessionStore(persistence, sessionId, workspace);
+  const saved = args.resume ? await store.load() : undefined;
+  const existing = saved?.meta;
+  const savedHistory = saved?.history ?? [];
+  const reference = saved?.reference;
+  const broker = new IpcPermissionBroker(emit);
+  const fs = new NodeFileSystemAdapter();
+  const services = acpSessionServices(workspace, outbound, gitAbort.signal, persistence, sessionId);
+  gitBridge = services.git;
+  const persistenceForSession = {
+    touch: (patch: { title?: string }) => persistence!.touchSession(sessionId, patch),
+    commitTitle: (title: string) => persistence!.touchSession(sessionId, { title }),
+  };
+  const showHistory = async () => {
+    const historyEngine = acpHistoryOnlyEngine(savedHistory);
+    session = new Session({ outbound, engine: historyEngine, broker, rules: new SessionPermissionRules(), fs, workspace, model: "OpenCode", sessionId, bootHistory: savedHistory, bootTurnErrors: await loadTurnErrors(sessionId), initialTitle: existing?.title, persistence: persistenceForSession, ...services });
+  };
+  if (existing && !reference) { await showHistory(); return; }
+  const binary = process.env[ENV_ACP_BIN];
+  let engine: AcpEngine;
+  try {
+    if (!hostWorkspaceTrust.projectTrusted) throw new Error("OpenCode requires a trusted local workspace");
+    const trust = await resolveWorkspaceTrust(fs, { workspace, home: hostProfileHome(), storePath: defaultTrustStorePath(hostProfileHome()), onceHash: process.env[WORKSPACE_TRUST_ONCE_ENV] || undefined, realpathSync });
+    const record = trust.state === "none" ? (await readTrustStore(fs, defaultTrustStorePath(hostProfileHome()))).folders[trust.folder] : undefined;
+    if (!isAcpWorkspaceTrusted(trust, record)) throw new Error("OpenCode requires an explicitly trusted workspace");
+    if (!binary || !isAbsolute(binary)) throw new Error("OpenCode CLI is unavailable; install it and retry");
+    try { if (!statSync(workspace).isDirectory() || !statSync(binary).isFile()) throw new Error(); accessSync(binary, constants.X_OK); }
+    catch { throw new Error("OpenCode CLI or workspace is unavailable; check the installation and retry"); }
+    const generation = Number(process.env.ANYCODE_HOST_GENERATION);
+    engine = await AcpEngine.boot(binary, workspace, buildAcpChildEnv(process.env), (pid, exited) => {
+      if (!Number.isSafeInteger(generation) || generation <= 0) return;
+      process.parentPort.postMessage({ type: ENGINE_PROCESS_REGISTRATION_TYPE, hostPid: process.pid, generation, enginePid: pid, pgid: pid, ...(exited ? { exited: true } : {}) });
+    }, { broker, available: () => session?.interactiveUiAvailable() ?? false }, reference ? { ...reference, history: savedHistory } : undefined,
+    (nativeId, items, complete) => store.save(nativeId, items, complete));
+  } catch (error) {
+    if (existing) { await showHistory(); return; }
+    throw error;
+  }
+  bootstrap.adopt(() => engine.dispose("host-shutdown"));
+  if (!existing) await store.create(engine.nativeSessionId());
+  const booted = await plugin.boot({ acpEngine: engine });
+  let acpEventTap: ReturnType<typeof startAcpTelemetry> | undefined;
+  try {
+    const loaded = await loadTelemetryConfig(fs, workspace, hostProfileHome(), process.env, { projectTrusted: hostWorkspaceTrust.projectTrusted });
+    if (loaded.telemetry !== null) {
+      const port = new JsonlTelemetrySink({ dir: loaded.telemetry.dir, fileName: `${sessionId}.jsonl` });
+      acpEventTap = startAcpTelemetry(port, sessionId);
+      telemetry = { port, session: sessionId };
+    }
+  } catch { console.warn("[host] ACP telemetry unavailable"); }
+  session = new Session({ outbound, engine: booted.engine, broker, rules: new SessionPermissionRules(), fs, workspace, model: "OpenCode", sessionId, bootHistory: engine.historyItems(), bootTurnErrors: await loadTurnErrors(sessionId), initialTitle: existing?.title, persistence: persistenceForSession, ...services, ...(acpEventTap ? { eventTap: acpEventTap } : {}) });
+}
+
 async function boot(): Promise<void> {
   try {
     // part C: the MCP secret values main handed this fork. Read and
@@ -3098,6 +3168,10 @@ async function boot(): Promise<void> {
     hostMcpLoginPath = await loginPathProbe;
     const plugin = selectEnginePlugin(process.env);
     engineBootstrap = await beginEngineBootstrap(plugin);
+    if (engineBootstrap.id === "acp") {
+      await bootAcpSession(engineBootstrap, plugin);
+      return;
+    }
     if (engineBootstrap.id === "codex") {
       await bootCodexSession(engineBootstrap, plugin, mcpSecrets);
       return;

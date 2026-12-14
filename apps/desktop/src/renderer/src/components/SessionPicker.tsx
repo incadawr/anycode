@@ -42,6 +42,7 @@ export function describeCreateTabFailure(
     case "already_open":
       return "That task is already open in another tab.";
     case "not_ready":
+      if (engine === "acp") return result.detail || "OpenCode could not start. Install the OpenCode CLI and retry.";
       if (engine === "claude") {
         return "Set up and sign in to Claude Code in Settings → Claude before opening a task.";
       }

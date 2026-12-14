@@ -123,7 +123,8 @@ export function branchSwitchAction(hint: string | null): PaletteAction {
   const current = () => {
     const tabsState = useTabsStore.getState();
     const tabId = tabsState.activeTabId;
-    return { tabId, enabled: !!tabId && !isBranchLocked(tabsState, tabId) && tabRegistry.getStore(tabId)?.getState().git.status != null };
+    const state = tabId ? tabRegistry.getStore(tabId)?.getState() : undefined;
+    return { tabId, enabled: !!tabId && !isBranchLocked(tabsState, tabId) && state?.git.status != null && (state.shell?.gitUserMutations ?? true) };
   };
   return {
     id: "branch.switch", label: "Switch branch…", hint, get enabled() { return current().enabled; },
@@ -184,6 +185,11 @@ export function shouldShowWelcome(
     return false;
   }
   return snapshot.settings.provider.connections.length <= 1;
+}
+
+/** Pick an available external runtime when onboarding has no Core provider. */
+export function firstExternalEngine(ids: readonly string[]): "codex" | "claude" | "acp" | "core" {
+  return ids.find((id): id is "codex" | "claude" | "acp" => id === "codex" || id === "claude" || id === "acp") ?? "core";
 }
 
 export type MainPaneView = "start" | "active" | "empty";
@@ -1346,7 +1352,7 @@ function AppContent({ settingsOpen, setSettingsOpen }: { settingsOpen: boolean; 
   // pending close-tab confirm (tabId of the tab awaiting the user's
   // verdict) — replaces the blocking window.confirm in handleCloseTab.
   const [closeTabConfirm, setCloseTabConfirm] = useState<string | null>(null);
-  const welcomeEngineRef = useRef<"core" | "codex" | "claude">("core");
+  const welcomeEngineRef = useRef<"core" | "codex" | "claude" | "acp">("core");
   const welcomeVisible = shouldShowWelcome(settingsSnapshot, tabs.length, hasExternalEngine);
   const wasWelcomeVisible = useRef(false);
   useEffect(() => {
@@ -1428,8 +1434,8 @@ function AppContent({ settingsOpen, setSettingsOpen }: { settingsOpen: boolean; 
   }, []);
 
   useEffect(() => watchExternalEngines(window.anycode, (available, engineIds) => {
-    if (available && !engineIds.includes(welcomeEngineRef.current)) {
-      welcomeEngineRef.current = engineIds.find((engine) => engine !== "core") ?? "core";
+    if (available && (welcomeEngineRef.current === "core" || !engineIds.includes(welcomeEngineRef.current))) {
+      welcomeEngineRef.current = firstExternalEngine(engineIds);
     }
     hasExternalEngineRef.current = available;
     setHasExternalEngine(available);

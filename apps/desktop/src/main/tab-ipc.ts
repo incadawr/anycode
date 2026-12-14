@@ -258,6 +258,7 @@ export interface TabIpcDeps {
    * the caller and leaves the gate fail-closed.
    */
   hydrateEngineReady?(engine: EngineId, codexProfileId?: string): Promise<unknown>;
+  validateAcpWorkspace?(workspace: string): Promise<boolean>;
   /**
    * the last cached Codex doctor verdict for this profile
    * (absent id = the active one), or undefined when none landed. Read-only —
@@ -285,6 +286,7 @@ async function notReady(
   codexProfileId?: string,
 ): Promise<CreateTabResult> {
   if (engine !== "core") {
+    if (engine === "acp") return { ok: false, reason: "not_ready", detail: "OpenCode CLI is unavailable; install it and retry." };
     // with the doctor-cache dependency wired, carry the exact
     // verdict for the requested/resumed profile into the refusal. No report,
     // a ready report inconsistent with the spawn gate, a getter failure, or
@@ -341,7 +343,8 @@ export const createTabRequestSchema: z.ZodType<CreateTabRequest> = z.discriminat
     // SLICE-CC A1: "claude" widened alongside "codex" — a claude tab request
     // is still refused by spawnableWhenKnown (canSpawn is unconditionally
     // false until CC-C, main/tabs.ts), never by this schema.
-    engine: z.enum(["core", "codex", "claude"]).optional(),
+    engine: z.enum(["core", "codex", "claude", "acp"]).optional(),
+    acpProfileId: z.string().min(1).max(128).optional(),
     // W3 join: bounds only (a hostile-length string). IDENTITY is the host's
     // job (its own live catalog / frozen preset table), never main's.
     engineModel: z.string().min(1).max(128).optional(),
@@ -672,6 +675,7 @@ export async function handleCreate(deps: TabIpcDeps, req: CreateTabRequest): Pro
   // notice.
   if (req.kind === "new") {
     const engine = req.engine ?? "core";
+    if (engine === "acp" ? req.acpProfileId !== "opencode" || req.engineModel !== undefined || req.enginePreset !== undefined || req.codexProfileId !== undefined || req.connectionId !== undefined : req.acpProfileId !== undefined) return { ok: false, reason: "not_ready", detail: "Invalid ACP profile or launch options." };
     // Codex-profiles S3-1: gate on the draft's PICKED profile (raw renderer id —
     // a pure cache lookup, unknown ⇒ fail-closed refuse; identity authority stays
     // with resolveCodexProfile below), so a ready non-active pick spawns even when
@@ -755,6 +759,7 @@ export async function handleCreate(deps: TabIpcDeps, req: CreateTabRequest): Pro
       }
       workspace = dialogWorkspace;
     }
+    if (engine === "acp" && !(await deps.validateAcpWorkspace?.(workspace))) return { ok: false, reason: "not_ready", detail: "OpenCode requires a trusted local workspace." };
     // W10: a NEW core session is pinned to the active connection at
     // creation (main stamps it into the fork env, the host persists it), so a
     // later default-switch never retargets this session's account. Codex owns
@@ -764,7 +769,7 @@ export async function handleCreate(deps: TabIpcDeps, req: CreateTabRequest): Pro
     // itself is never touched by this pick (session-scoped, not a default
     // change).
     const newConnectionId = engine === "core" ? (explicitConnectionId ?? deps.activeConnectionId?.()) : undefined;
-    await deps.primeMcpSecrets?.(workspace);
+    if (engine !== "acp") await deps.primeMcpSecrets?.(workspace);
     // GitHub #6: a first fork parked in a provider refresh is AWAITED here. Until
     // it resolves this new session does not exist yet, so reporting success would
     // add a tab, queue the first prompt (and its attachments) into a host that may
@@ -818,7 +823,9 @@ export async function handleCreate(deps: TabIpcDeps, req: CreateTabRequest): Pro
   // A resumed engine is persisted host metadata, never renderer input. Old
   // rows have no identity and remain the historical core engine.
   const engine = meta.engineId ?? "core";
-  const historyOnly = engine === "claude" && !meta.externalSessionRef;
+  // ACP can always open its durable projection; the host attempts recovery
+  // and falls back to read-only if the CLI or native history is unavailable.
+  const historyOnly = (engine === "claude" && !meta.externalSessionRef) || engine === "acp";
   // Codex-profiles S3-1: gate on the profile the session was CREATED under
   // (persisted `meta.codexProfileId` — never the renderer's current active pick),
   // consistent with the re-resolve below; a legacy/system session (no id) keeps
@@ -853,7 +860,7 @@ export async function handleCreate(deps: TabIpcDeps, req: CreateTabRequest): Pro
   let replacingCoreConnection = false;
   let releasePin: (() => void) | undefined;
   try {
-    if (deps.resolveResumePin !== undefined) {
+    if (engine !== "acp" && deps.resolveResumePin !== undefined) {
       let pin = await deps.resolveResumePin(meta);
       if (pin.ok) {
         releasePin = pin.release;
@@ -880,7 +887,7 @@ export async function handleCreate(deps: TabIpcDeps, req: CreateTabRequest): Pro
     // Keep the imported model pending until the first host actually forks.
     // A deferred fork consumes it in its completion callback; a synchronous
     // refusal or a deferred failure leaves it available for retry.
-    await deps.primeMcpSecrets?.(meta.workspace);
+    if (engine !== "acp") await deps.primeMcpSecrets?.(meta.workspace);
     const importModelOverride = deps.peekPendingImportModel?.(req.sessionId);
     const result = deps.manager.createTab({
       workspace: meta.workspace,
@@ -1154,7 +1161,7 @@ export function registerTabIpc(deps: TabIpcDeps): void {
     // `canSpawn("claude") === false` was removed once `bootClaude` existed
     // (main/tabs.ts), so the Claude button appears exactly when the doctor
     // reports the profile ready, and not before (cut §1.4 DoD).
-    engineIds: (["core", "codex", "claude"] as const).filter((engine) => deps.manager.canSpawn(engine)),
+    engineIds: (["core", "codex", "claude", "acp"] as const).filter((engine) => deps.manager.canSpawn(engine)),
     claudeOrchestrateEnabled: deps.manager.claudeOrchestrationIntentEnabled(),
   }));
 }

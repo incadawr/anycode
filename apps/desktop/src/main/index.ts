@@ -82,6 +82,7 @@ import {
   queueStoreMutation,
   offerEmptyFolderTrust,
   confirmEmptyFolderTrust,
+  authorizeAcpWorkspace,
   registerWorkspaceTrustIpc,
   workspaceTrustOnceFor,
 } from "./workspace-trust-ipc.js";
@@ -280,6 +281,8 @@ import { runtimeResumeIdentity } from "./runtime-resume.js";
 import { ENV_CODEX_BIN, ENV_ENGINE, ENV_HOST_GENERATION, type EngineId } from "../shared/engines.js";
 // SLICE-CC A1 (cut §1.2): new import line — ENV_CLAUDE_BIN mirrors ENV_CODEX_BIN above.
 import { ENV_CLAUDE_BIN } from "../shared/engines.js";
+import { ENV_ACP_BIN, ENV_ACP_PROFILE } from "../shared/engines.js";
+import { findOpenCode } from "./acp.js";
 // Context-window LIMIT carrier (settings.claude.contextWindowTokens) — rides the same every-fork overlay as ENV_CLAUDE_BIN.
 import { ENV_CLAUDE_CONTEXT_WINDOW } from "../shared/engines.js";
 import { readSessionLimits, resolveChildSessionsPerParentMax } from "../shared/session-limits.js";
@@ -2630,6 +2633,7 @@ void app.whenReady().then(async () => {
     // spawn unconditionally until CC-C — CC-C then only removes that hard
     // block, since this readiness fact is already wired correctly.
     engineReady: (engine: EngineId, codexProfileId?: string) =>
+      (engine === "acp" && findOpenCode(bootEnv) !== undefined) ||
       (engine === "claude" && (claudeOnboarding?.readyFor() ?? false)) ||
       (engine === "core" ? providerReady : engine === "codex" && (codexOnboarding?.readyFor(codexProfileId) ?? false)),
     // A codex child whose parent tab carries no profile of its own (a core or
@@ -2708,6 +2712,8 @@ void app.whenReady().then(async () => {
     // semantics the connection-level field has.
     engineEnv: (engine: EngineId, generation: number) => ({
       [ENV_ENGINE]: engine,
+      [ENV_ACP_PROFILE]: engine === "acp" ? "opencode" : "",
+      [ENV_ACP_BIN]: engine === "acp" ? findOpenCode(bootEnv) ?? "" : "",
       [ENV_HOST_GENERATION]: String(generation),
       ...(codexBinaryPath !== null ? { [ENV_CODEX_BIN]: codexBinaryPath } : {}),
       ...(claudeBinaryPath !== null ? { [ENV_CLAUDE_BIN]: claudeBinaryPath } : {}),
@@ -2874,6 +2880,17 @@ void app.whenReady().then(async () => {
   // resume path (same priming, same readiness gate, same argv resolution).
   const tabIpcDeps: TabIpcDeps = {
     manager,
+    validateAcpWorkspace: async workspace => {
+      try {
+        if (!isAbsolute(workspace) || !statSync(workspace).isDirectory()) return false;
+        const home = selfCheckProfile ?? resolveSkillsProfileHome(process.env, app.isPackaged) ?? homedir();
+        return await authorizeAcpWorkspace(new NodeLspConfigFs(), nodeTrustStoreFs, workspace, home, realpathSync, workspaceTrustOnceFor(workspaceTrustOnceApprovals, workspace, realpathSync), async folder => {
+          const answer = await dialog.showMessageBox(win!, { type: "question", buttons: ["Trust and start", "Cancel"], defaultId: 1, cancelId: 1, message: "Trust this folder and start OpenCode?", detail: `OpenCode runs with your local account's permissions. It can access files and run programs; it may not ask about every action.\n\n${folder}` });
+          return answer.response === 0;
+        });
+      }
+      catch { return false; }
+    },
     persistence,
     readSessionTitles: id => persistence!.readSessionTitles(id),
     setSessionUserTitle: (id, title, allow) => persistence!.setSessionUserTitle(id, title, allow),
@@ -2947,6 +2964,7 @@ void app.whenReady().then(async () => {
     // even though canSpawn refuses it unconditionally regardless
     // (main/tabs.ts). The core/codex expression is left exactly as it was.
     engineReadyKnown: (engine, codexProfileId) =>
+      engine === "acp" ||
       (engine === "claude" && (claudeOnboarding?.hasVerdictFor() ?? false)) ||
       (engine === "core" ? true : engine === "codex" && (codexOnboarding?.hasVerdictFor(codexProfileId) ?? false)),
     hydrateEngineReady: async (engine, codexProfileId) => {

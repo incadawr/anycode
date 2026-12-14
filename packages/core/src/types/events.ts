@@ -242,6 +242,8 @@ export type CeilingRefusalReason =
 /** Full event stream produced by the agent loop; superset of the model stream vocabulary. */
 export type AgentEvent =
   | ModelStreamEvent
+  | { type: "acp_tool_update"; toolCallId: string; input: unknown }
+  | { type: "plan_update"; planId: string; entries: Array<{ content: string; status: "pending" | "in_progress" | "completed"; priority: "high" | "medium" | "low" }> }
   | { type: "claude_background_task"; taskId: string; toolCallId: string; kind: "bash" | "monitor"; description: string; startedAt: number; status: "running" | "completed" | "failed" | "stopped" | "unknown"; summary?: string; outputFile?: string; /** The CLI tracks it for a foreground call (`is_backgrounded:false`): not a background task for display. */ foreground?: true; /** Observation ended with the Claude connection. */ abandoned?: true }
   /**
    * How many agents the session's engine has working in the background. Emitted

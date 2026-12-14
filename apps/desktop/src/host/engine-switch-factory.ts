@@ -29,6 +29,7 @@ export function createSwitchEngineFactory(ctx: SwitchEngineFactoryContext): Sess
     const request = { workspace: ctx.workspace, sessionId: ctx.sessionId, model: parsed.data.model };
     let config: SwitchRuntimeConfig;
     switch (engine) {
+      case "acp": throw new Error("Switching to ACP is unavailable");
       case "core": {
         const resolved = await ctx.resolveCore(request);
         if (!resolved || resolved.model !== request.model) throw new Error(`Requested model ${request.model} is unavailable for core`);

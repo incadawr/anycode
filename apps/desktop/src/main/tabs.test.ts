@@ -7289,7 +7289,7 @@ describe("ChildRunSend", () => {
    * stays state "running" with a live proc, exactly the addressable window
    * send_to exists for.
    */
-  function runningChild(sessionId: string, engine: EngineId = "core") {
+  function runningChild(sessionId: string, engine: Exclude<EngineId, "acp"> = "core") {
     const { fork, hosts } = shutdownableForkRig();
     const { window } = windowRig();
     const manager = childManager(fork, window, { validateChildModel: () => {}, engineReady: () => true });

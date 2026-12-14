@@ -280,11 +280,12 @@ function GitFileNavigator({
 interface ChangesViewProps {
   status: WireGitStatus | null;
   turnRunning: boolean;
+  canMutate: boolean;
   dispatch(command: GitCommand, pending: GitPendingRequest): void;
   onDiff(path: string, target: GitDiffTarget): void;
 }
 
-function GitChangesView({ status, turnRunning, dispatch, onDiff }: ChangesViewProps) {
+function GitChangesView({ status, turnRunning, canMutate, dispatch, onDiff }: ChangesViewProps) {
   const tabStore = useTabStoreApi();
   const [message, setMessage] = useState("");
 
@@ -343,7 +344,7 @@ function GitChangesView({ status, turnRunning, dispatch, onDiff }: ChangesViewPr
       <div className="git-changes-section">
         <div className="git-changes-section-header">
           <span>Staged ({staged.length})</span>
-          <Button size="sm" variant="ghost" onClick={handleUnstageAll} disabled={staged.length === 0}>
+          <Button size="sm" variant="ghost" onClick={handleUnstageAll} disabled={!canMutate || staged.length === 0}>
             Unstage all
           </Button>
         </div>
@@ -358,7 +359,7 @@ function GitChangesView({ status, turnRunning, dispatch, onDiff }: ChangesViewPr
               onOpen={() => onDiff(file.path, "staged")}
               actions={[
                 { label: "Diff", onClick: () => onDiff(file.path, "staged") },
-                { label: "Unstage", onClick: () => handleUnstage(file.path) },
+                { label: "Unstage", disabled: !canMutate, onClick: () => handleUnstage(file.path) },
               ]}
             />
           ))
@@ -372,7 +373,7 @@ function GitChangesView({ status, turnRunning, dispatch, onDiff }: ChangesViewPr
             size="sm"
             variant="danger"
             onClick={handleDiscardAll}
-            disabled={turnRunning || unstaged.length === 0}
+            disabled={!canMutate || turnRunning || unstaged.length === 0}
           >
             Discard all
           </Button>
@@ -388,8 +389,8 @@ function GitChangesView({ status, turnRunning, dispatch, onDiff }: ChangesViewPr
               onOpen={() => onDiff(file.path, "worktree")}
               actions={[
                 { label: "Diff", onClick: () => onDiff(file.path, "worktree") },
-                { label: "Stage", onClick: () => handleStage(file.path) },
-                { label: "Discard", onClick: () => handleDiscardOne(file.path), destructive: true, disabled: turnRunning },
+                { label: "Stage", disabled: !canMutate, onClick: () => handleStage(file.path) },
+                { label: "Discard", onClick: () => handleDiscardOne(file.path), destructive: true, disabled: !canMutate || turnRunning },
               ]}
             />
           ))
@@ -404,12 +405,12 @@ function GitChangesView({ status, turnRunning, dispatch, onDiff }: ChangesViewPr
           <div className="git-changes-empty">No untracked files.</div>
         ) : (
           untracked.map((path) => (
-            <GitFileRow key={path} path={path} actions={[{ label: "Stage", onClick: () => handleStage(path) }]} />
+            <GitFileRow key={path} path={path} actions={[{ label: "Stage", disabled: !canMutate, onClick: () => handleStage(path) }]} />
           ))
         )}
       </div>
 
-      <div className="git-commit-form">
+      {canMutate && <div className="git-commit-form">
         <TextareaControl
           className="git-commit-message"
           aria-label="Commit message"
@@ -425,9 +426,9 @@ function GitChangesView({ status, turnRunning, dispatch, onDiff }: ChangesViewPr
             Commit
           </Button>
         </div>
-      </div>
+      </div>}
 
-      <GitStashResetControls turnRunning={turnRunning} onStashPush={handleStashPush} onStashPop={handleStashPop} onReset={handleReset} />
+      {canMutate && <GitStashResetControls turnRunning={turnRunning} onStashPush={handleStashPush} onStashPop={handleStashPop} onReset={handleReset} />}
     </div>
   );
 }
@@ -557,7 +558,7 @@ function GitBranchControls({ status, branches, dispatch, lockReason }: BranchCon
           </option>
         ))}
       </SelectControl>
-      {creating ? (
+      {creating && lockReason === null ? (
         <span className="git-branch-create-form">
           <InputControl
             className="git-branch-create-input"
@@ -593,6 +594,7 @@ export function GitPanel({ visible = true }: { visible?: boolean }) {
   const tabId = useContext(TabContext)?.tabId;
   const lockReason = useTabsStore((state) => branchLockReason(state, tabId));
 
+  const canMutate = useTabStore((state) => state.shell?.gitUserMutations ?? true);
   const panelOpen = useTabStore((state) => state.git.panelOpen);
   const pendingRefresh = useTabStore((state) => Object.values(state.git.pending).some((request) => request.kind === "refresh" || request.kind === "branches"));
   const refreshNeeded = useRef(false);
@@ -606,11 +608,12 @@ export function GitPanel({ visible = true }: { visible?: boolean }) {
 
   const dispatch = useCallback(
     (command: GitCommand, pending: GitPendingRequest): void => {
+      if (pending.kind === "mutation" && !canMutate) return;
       const requestId = crypto.randomUUID();
       tabStore.getState().gitRequestStarted(requestId, pending);
       send({ type: "git_command", requestId, command });
     },
-    [tabStore, send],
+    [tabStore, send, canMutate],
   );
 
   const refresh = useCallback((): void => {
@@ -655,7 +658,7 @@ export function GitPanel({ visible = true }: { visible?: boolean }) {
     <aside className="git-panel" aria-label="Review changes">
       <div className="git-panel-header">
         <span className="git-panel-title">Review</span>
-        <GitBranchControls status={status} branches={branches} dispatch={dispatch} lockReason={lockReason} />
+        <GitBranchControls status={status} branches={branches} dispatch={dispatch} lockReason={!canMutate ? "Git mutations are unavailable" : lockReason} />
         <Button size="sm" className="git-panel-refresh" onClick={refresh}>
           Refresh
         </Button>
@@ -693,7 +696,7 @@ export function GitPanel({ visible = true }: { visible?: boolean }) {
 
       <div className={`git-panel-body${view === "diff" ? " git-panel-body-diff" : ""}`}>
         {view === "changes" && (
-          <GitChangesView status={status} turnRunning={turnRunning} dispatch={dispatch} onDiff={handleDiff} />
+          <GitChangesView status={status} turnRunning={turnRunning} canMutate={canMutate} dispatch={dispatch} onDiff={handleDiff} />
         )}
         {view === "history" && <GitHistoryView log={log} />}
         {view === "diff" && (

@@ -7,6 +7,10 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- OpenCode (ACP) tabs run the local OpenCode CLI with interactive approvals and text conversation history.
+
 ## [0.0.124] - 2026-12-12
 
 ### Added

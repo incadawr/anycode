@@ -19,10 +19,15 @@
     "vitest": "^4.1.9"
   },
   "pnpm": {
-    "overrides": { "jsdom": "26.1.0" },
+    "overrides": {
+      "jsdom": "26.1.0"
+    },
     "onlyBuiltDependencies": [
       "esbuild",
       "electron"
-    ]
+    ],
+    "patchedDependencies": {
+      "@agentclientprotocol/sdk@0.14.1": "patches/@agentclientprotocol__sdk@0.14.1.patch"
+    }
   }
 }

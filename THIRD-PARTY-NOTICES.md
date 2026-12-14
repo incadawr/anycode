@@ -25,3 +25,7 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Agent Client Protocol TypeScript SDK
+
+`@agentclientprotocol/sdk` 0.14.1, Copyright 2025 Zed Industries, Inc. and contributors, is licensed under the Apache License, Version 2.0. The license text is included in `licenses/agentclientprotocol-sdk-APACHE-2.0.txt`. AnyCode modifies the SDK to redact diagnostics.

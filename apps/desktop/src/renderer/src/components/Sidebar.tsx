@@ -116,7 +116,7 @@ export function rowAriaLabel(
 export function rowNameDetails(row: { openedByAgent?: boolean; engineId?: string; worktree?: { id: string; branch: string } | null }): string[] {
   return [
     row.openedByAgent === true ? "opened by an agent" : null,
-    row.engineId !== undefined ? `engine ${row.engineId}` : null,
+    row.engineId !== undefined ? `engine ${row.engineId === "acp" ? "OpenCode (ACP)" : row.engineId}` : null,
     row.worktree ? `worktree ${row.worktree.id}, branch ${row.worktree.branch}` : null,
   ].filter((part): part is string => part !== null);
 }
@@ -278,7 +278,7 @@ export function buildSidebarGroups(
   // (no wire change — SessionSummary.engineId).
   const engineByOpenTab = new Map<string, string>();
   for (const s of sessions ?? []) {
-    if (s.engineId !== "codex" && s.engineId !== "claude") {
+    if (s.engineId !== "codex" && s.engineId !== "claude" && s.engineId !== "acp") {
       continue;
     }
     if (s.openInTabId !== undefined && liveTabIds.has(s.openInTabId)) {
@@ -340,7 +340,7 @@ export function buildSidebarGroups(
         age: formatAge(s.updatedAt, now),
         sessionId: s.id,
         ...(s.worktree !== undefined ? { worktree: s.worktree } : {}),
-        ...((s.engineId === "codex" || s.engineId === "claude") ? { engineId: s.engineId } : {}),
+        ...((s.engineId === "codex" || s.engineId === "claude" || s.engineId === "acp") ? { engineId: s.engineId } : {}),
         ...(arming?.has(s.id) ? { opening: true as const } : {}),
       }));
 
@@ -1397,7 +1397,7 @@ export function Sidebar({
                         >
                           <span className="sidebar-row-title">{highlight(row.title, ranges)}</span>
                           {row.openedByAgent === true && <span className="sidebar-row-agent" title="Opened by an agent">agent</span>}
-                          {row.engineId !== undefined && <Cube className="sidebar-row-engine" aria-label={`Engine: ${row.engineId}`} />}
+                          {row.engineId !== undefined && <Cube className="sidebar-row-engine" aria-label={`Engine: ${row.engineId === "acp" ? "OpenCode (ACP)" : row.engineId}`} />}
                           {row.worktree && (
                             <span
                               className="sidebar-row-worktree"
@@ -1438,7 +1438,7 @@ export function Sidebar({
                         onKeyDown={event => { if (event.key === "F2") { event.preventDefault(); onRenameRequest(row); } }}
                       >
                         <span className="sidebar-row-title">{highlight(row.title, ranges)}</span>
-                        {row.engineId !== undefined && <Cube className="sidebar-row-engine" aria-label={`Engine: ${row.engineId}`} />}
+                        {row.engineId !== undefined && <Cube className="sidebar-row-engine" aria-label={`Engine: ${row.engineId === "acp" ? "OpenCode (ACP)" : row.engineId}`} />}
                         {row.worktree && (
                           <span
                             className="sidebar-row-worktree"

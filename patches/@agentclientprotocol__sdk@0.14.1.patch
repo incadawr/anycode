@@ -1,0 +1,71 @@
+diff --git a/dist/acp.js b/dist/acp.js
+index 8dbc05cf535931aa1d07604d7854eed5ec4d9bd6..bfde02b355dfbeabe4d65eaf0590100d2782f1f9 100644
+--- a/dist/acp.js
++++ b/dist/acp.js
+@@ -732,7 +732,7 @@ class Connection {
+                     this.#processMessage(message);
+                 }
+                 catch (err) {
+-                    console.error("Unexpected error during message processing:", message, err);
++                    console.error("ACP protocol diagnostic suppressed");
+                     // Only send error response if the message had an id (was a request)
+                     if ("id" in message && message.id !== undefined) {
+                         this.#sendMessage({
+@@ -757,7 +757,7 @@ class Connection {
+             // It's a request
+             const response = await this.#tryCallRequestHandler(message.method, message.params);
+             if ("error" in response) {
+-                console.error("Error handling request", message, response.error);
++                console.error("ACP protocol diagnostic suppressed");
+             }
+             await this.#sendMessage({
+                 jsonrpc: "2.0",
+@@ -769,7 +769,7 @@ class Connection {
+             // It's a notification
+             const response = await this.#tryCallNotificationHandler(message.method, message.params);
+             if ("error" in response) {
+-                console.error("Error handling notification", message, response.error);
++                console.error("ACP protocol diagnostic suppressed");
+             }
+         }
+         else if ("id" in message) {
+@@ -777,7 +777,7 @@ class Connection {
+             this.#handleResponse(message);
+         }
+         else {
+-            console.error("Invalid message", { message });
++            console.error("ACP protocol diagnostic suppressed");
+         }
+     }
+     async #tryCallRequestHandler(method, params) {
+@@ -852,7 +852,7 @@ class Connection {
+             this.#pendingResponses.delete(response.id);
+         }
+         else {
+-            console.error("Got response to unknown request", response.id);
++            console.error("ACP protocol diagnostic suppressed");
+         }
+     }
+     async sendRequest(method, params) {
+@@ -879,7 +879,7 @@ class Connection {
+         })
+             .catch((error) => {
+             // Continue processing writes on error
+-            console.error("ACP write error:", error);
++            console.error("ACP protocol diagnostic suppressed");
+         });
+         return this.#writeQueue;
+     }
+diff --git a/dist/stream.js b/dist/stream.js
+index 6680d36f15dbb7b54c584df2652d35d95bbb68f3..ef94b010ade4822106f91344de0e1b472ab76e68 100644
+--- a/dist/stream.js
++++ b/dist/stream.js
+@@ -35,7 +35,7 @@ export function ndJsonStream(output, input) {
+                                 controller.enqueue(message);
+                             }
+                             catch (err) {
+-                                console.error("Failed to parse JSON message:", trimmedLine, err);
++                                console.error("ACP protocol diagnostic suppressed");
+                             }
+                         }
+                     }

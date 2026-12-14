@@ -82,6 +82,13 @@ afterEach(() => {
 });
 
 describe("buildSidebarGroups", () => {
+  it("retains OpenCode identity for saved and open sessions", () => {
+    const saved = session({ id: "acp", workspace: "/ws", engineId: "acp" });
+    expect(buildSidebarGroups([], [saved])[0]?.rows[0]).toMatchObject({ kind: "resumable", engineId: "acp" });
+    const open = tab({ tabId: "tab-acp", workspace: "/ws", sessionId: "acp" });
+    expect(buildSidebarGroups([open], [saved])[0]?.rows[0]).toMatchObject({ kind: "open", engineId: "acp" });
+    expect(rowNameDetails({ engineId: "acp" })).toEqual(["engine OpenCode (ACP)"]);
+  });
   it("marks engine rows via engineId: open tab from a codex session, claude resumable, absent/core get none (item 5)", () => {
     const groups = buildSidebarGroups(
       [tab({ tabId: "t1", workspace: "/ws" })],

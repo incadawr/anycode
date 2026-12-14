@@ -77,6 +77,7 @@ export function confirmDialogCopy(intent: GitDestructiveIntent): GitConfirmCopy 
 }
 
 export function GitConfirmDialog() {
+  const canMutate = useTabStore((state) => state.shell?.gitUserMutations ?? true);
   const intent = useTabStore((state) => state.git.confirm);
   const tabStore = useTabStoreApi();
   const send = useTabSend();
@@ -106,6 +107,10 @@ export function GitConfirmDialog() {
     // buildConfirmedGitCommand(null) is the only way this could yield null,
     // and `intent` is non-null here by construction (early return above) —
     // the guard is defensive, not a reachable branch.
+    if (!tabStore.getState().shell?.gitUserMutations && tabStore.getState().shell !== null) {
+      tabStore.getState().gitClearConfirm();
+      return;
+    }
     const command = buildConfirmedGitCommand(intent);
     if (!command) {
       return;
@@ -129,7 +134,7 @@ export function GitConfirmDialog() {
           <Button ref={cancelRef} onClick={handleCancel}>
             Cancel
           </Button>
-          <Button variant="danger" onClick={handleConfirm}>
+          <Button variant="danger" disabled={!canMutate} onClick={handleConfirm}>
             {copy.confirmLabel}
           </Button>
         </>

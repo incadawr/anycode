@@ -50,7 +50,6 @@ import type {
 } from "@anycode/core";
 import type { LspServerStatus } from "@anycode/core";
 import type { EngineId } from "./engines.js";
-import { ENGINE_IDS } from "./engines.js";
 import type { UsageLimitNotice } from "./usage-limit.js";
 // slice 3 §2(a): the exact childSessionId shape bound every producer
 // on the host<->main child-session wire already validates against — reused
@@ -132,6 +131,7 @@ export interface EnginePermissionPreset {
  */
 export interface EnginePresentation {
   id: EngineId;
+  recovery?: "read_only";
   capabilities: EngineCapabilitiesProjection;
   model?: { current: string; available: EngineModelChoice[]; effort?: string };
   fast?: boolean;
@@ -548,7 +548,7 @@ export type UiToHostMessage =
   // honored only between turns (busy/child-attached refusals get an
   // `engine_switch_failed` reply — the switch surface is non-silent, mirror of
   // rewind_request's discipline).
-  | { type: "engine_switch_request"; requestId: string; engine: EngineId; model: string; generation?: number; connectionId?: string; codexProfileId?: string }
+  | { type: "engine_switch_request"; requestId: string; engine: Exclude<EngineId, "acp">; model: string; generation?: number; connectionId?: string; codexProfileId?: string }
   | { type: "runtime_input_discard"; turnId: string }
   // Slice 5.7 (design slice-5.7-cut.md §2.1): one user-initiated git command.
   // Untrusted -> validated by `gitCommandMessageSchema` below (fail-closed). NO
@@ -1368,15 +1368,13 @@ export const engineSwitchTargetSchema = z.discriminatedUnion("engine", [
 export type EngineSwitchTarget = z.infer<typeof engineSwitchTargetSchema>;
 
 // untrusted engine_switch_request. Mirrors setEnginePresetSchema's
-// bounded-length discipline; `engine` is validated against ENGINE_IDS (the same
-// table isEngineId uses) so a hostile renderer cannot ship an unknown engine id,
-// let alone a raw factory/config object. The host re-checks id validity against
-// the live factory at route() time.
+// bounded-length discipline; only engines that support switching are accepted.
+// ACP deliberately has no switch/import path.
 export const engineSwitchRequestSchema = z
   .object({
     type: z.literal("engine_switch_request"),
     requestId: z.string().min(1).max(128),
-    engine: z.enum(ENGINE_IDS),
+    engine: z.enum(["core", "codex", "claude"]),
     model: z.string().min(1).max(128).refine(value => value.trim().length > 0),
     generation: z.number().int().positive().optional(),
     connectionId: z.string().min(1).max(128).optional(),
