@@ -50,29 +50,32 @@ export function createNativePeerRuntime(deps: {
         snapshots.set(record, { sender: { ...sender }, recipient: { ...recipient } });
       };
       if (!replies) {
+        const notifyLifecycle = async (sender: PeerHost, source: CommunicationRecord, status: "worker_lost" | "request_rejected") => {
+          const pinned = () => {
+            const host = current(sender.sessionId);
+            if (!host?.live || !host.root || host.restricted || host.readOnly ||
+                host.proc !== sender.proc || host.generation !== sender.generation || host.tabId !== sender.tabId ||
+                host.workspace !== sender.workspace || host.workspaceKey !== sender.workspaceKey) throw new Error("Peer requester changed");
+            return host;
+          };
+          return active.send({ kind: "external" }, {
+            sessionId: sender.sessionId, mode: "next_turn", kind: "task_result", replyTo: source.envelope.messageId,
+            payload: JSON.stringify({ source: "peer_lifecycle", requestId: source.envelope.messageId,
+              sessionId: source.envelope.recipientSessionId, terminalReason: "unknown", status }),
+          }, async () => {
+            if (!await access!.canAccessWorkspace(pinned(), sender.workspace, sender.workspaceKey, "send")) throw new Error("Peer access refused");
+            const host = pinned();
+            const tab = deps.manager()?.listTabs().find(item => item.sessionId === host.sessionId && item.tabId === host.tabId);
+            if (!tab) throw new Error("Peer unavailable");
+            return tab;
+          }, undefined, undefined, pinned);
+        };
         const coordinator = createSessionPeerReplyCoordinator(active, { current,
-          // A vanished worker cannot author a peer message. Only main may
-          // report loss, using fixed metadata from the original request.
-          notifyLoss: async (sender, source) => {
-            const pinned = () => {
-              const host = current(sender.sessionId);
-              if (!host?.live || !host.root || host.restricted || host.readOnly ||
-                  host.proc !== sender.proc || host.generation !== sender.generation || host.tabId !== sender.tabId ||
-                  host.workspace !== sender.workspace || host.workspaceKey !== sender.workspaceKey) throw new Error("Peer requester changed");
-              return host;
-            };
-            return active.send({ kind: "external" }, {
-              sessionId: sender.sessionId, mode: "next_turn", kind: "task_result", replyTo: source.envelope.messageId,
-              payload: JSON.stringify({ source: "peer_lifecycle", requestId: source.envelope.messageId,
-                sessionId: source.envelope.recipientSessionId, terminalReason: "unknown", status: "worker_lost" }),
-            }, async () => {
-              if (!await access!.canAccessWorkspace(pinned(), sender.workspace, sender.workspaceKey, "send")) throw new Error("Peer access refused");
-              const host = pinned();
-              const tab = deps.manager()?.listTabs().find(item => item.sessionId === host.sessionId && item.tabId === host.tabId);
-              if (!tab) throw new Error("Peer unavailable");
-              return tab;
-            }, undefined, undefined, pinned);
-          },
+          // A vanished worker or a rejected queued delivery cannot author a peer
+          // message. Only main may report it, using fixed metadata from the
+          // original request and the same pinned permission checks.
+          notifyLoss: (sender, source) => notifyLifecycle(sender, source, "worker_lost"),
+          notifyRejected: (sender, source) => notifyLifecycle(sender, source, "request_rejected"),
           sendAuto: async (sender, source, payload, progress) => {
             await prepare();
             let recipient: PeerHost | undefined;

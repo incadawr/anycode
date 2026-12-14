@@ -15,6 +15,7 @@ afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await c
 async function fixture() {
   let now = 0;
   const notifyLoss = vi.fn(async () => {});
+  const notifyRejected = vi.fn(async () => {});
   const dir = await mkdtemp(join(tmpdir(), "terminal-replies-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const hosts: PeerHost[] = ["a", "b"].map(id => ({ sessionId: id, tabId: id, proc: {}, generation: 1,
@@ -29,14 +30,14 @@ async function fixture() {
   const broker = await createCommunicationBroker(options); cleanup.push(() => broker.dispose());
   const authorize = async (id: string) => tabs.find(t => t.sessionId === id)!;
   const coordinator = createSessionPeerReplyCoordinator(broker, { current: id => hosts.find(h => h.sessionId === id),
-    clock: () => now, notifyLoss,
+    clock: () => now, notifyLoss, notifyRejected,
     sendAuto: (caller, source, payload, progress) => replies.auto(caller, source, payload, authorize, undefined, undefined, progress) });
   const replies = createSessionPeerReplies(broker, Date.now, coordinator);
   const seed = () => replies.send(hosts[0]!, { sessionId: "b", payload: "question", reply: "on_turn_end" }, authorize);
   const end = (id: string, reason: "completed" | "error" | "cancelled" = "completed", answer: string | null = "answer", generation = 1) => terminal("b", {
     type: "session_peer_terminal", generation, sequence: 1, turnId: "turn", requestId: id, deliveredMessageIds: [id],
     result: { source: "live_turn", turnId: "turn", requestId: id, nativeTurnId: null, terminalReason: reason, publicAnswer: answer, truncated: false, completedAt: 1 } });
-  return { notifyLoss, advance: (ms: number) => { now += ms; }, broker, replies, hosts, post, writer, options, authorize, seed, end, deliver: (id: string, value: import("../shared/communication.js").AgentDelivery) => delivery(id, value) };
+  return { notifyLoss, notifyRejected, advance: (ms: number) => { now += ms; }, broker, replies, hosts, post, writer, options, authorize, seed, end, deliver: (id: string, value: import("../shared/communication.js").AgentDelivery) => delivery(id, value) };
 }
 it.each(["idle", "running"] as const)("sends exactly one terminal result to a %s sender", async activity => {
   const f = await fixture(); f.hosts[0]!.activity = activity;
@@ -223,4 +224,48 @@ it("requests and consumes a drain permit for a subscribed terminal admitted afte
   expect(transport.consume(permit!)).toBe(true);
   f.hosts[0]!.turnContext = { sequence: 2, turnId: "wake", requestId: autoId, deliveredMessageIds: [autoId] };
   await expect(f.replies.send(f.hosts[0]!, { sessionId: "b", payload: "followup" }, f.authorize)).rejects.toThrow("loop_limited");
+});
+
+it("notifies the requester once when a queued subscription is rejected before the first tick", async () => {
+  const f = await fixture(), source = await f.seed();
+  f.deliver("b", { envelope: source.envelope, state: "queued" });
+  f.deliver("b", { envelope: source.envelope, state: "rejected", detail: "Cancelled by Stop before queued delivery" });
+  expect(source.everQueued).toBe(true);
+  await Promise.all([f.broker.reconcile(), f.broker.reconcile()]);
+  await f.broker.reconcile();
+  expect(f.notifyRejected).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: "a" }), source);
+  expect(f.notifyLoss).not.toHaveBeenCalled();
+  expect(source.subscription?.state).toBe("unknown");
+});
+
+it("does not notify an initial rejection that was never queued", async () => {
+  const f = await fixture(), source = await f.seed();
+  f.deliver("b", { envelope: source.envelope, state: "rejected", detail: "Inbox full" });
+  await f.broker.reconcile();
+  expect(source.everQueued).toBeUndefined();
+  expect(f.notifyRejected).not.toHaveBeenCalled();
+  expect(f.notifyLoss).not.toHaveBeenCalled();
+  expect(source.subscription?.state).toBe("unknown");
+});
+
+it.each(["explicit", "auto"] as const)("does not notify a settled %s subscription", async state => {
+  const f = await fixture(), source = await f.seed();
+  let finish: ((value: { state: string }) => void) | undefined;
+  try {
+    f.deliver("b", { envelope: source.envelope, state: "queued" });
+    if (state === "explicit") {
+      await f.replies.send(f.hosts[1]!, { replyTo: source.envelope.messageId, payload: "explicit" }, f.authorize);
+    } else {
+      f.post.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      f.end(source.envelope.messageId);
+    }
+    await vi.waitFor(() => expect(source.subscription?.state).toBe(state));
+    f.deliver("b", { envelope: source.envelope, state: "rejected", detail: "Cancelled by Stop before queued delivery" });
+    await f.broker.reconcile();
+    expect(f.notifyRejected).not.toHaveBeenCalled();
+    expect(f.notifyLoss).not.toHaveBeenCalled();
+  } finally {
+    finish?.({ state: "acknowledged" });
+    await Promise.resolve();
+  }
 });

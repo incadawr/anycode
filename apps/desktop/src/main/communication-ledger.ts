@@ -8,7 +8,7 @@ const namespace = (principal: CommunicationPrincipal) => principal.kind === "ext
 
 export interface PeerMessageBudget { chainId: string; startedAt: number; hop: number; acceptedAt: number; senderWorkspace: string }
 
-export type CommunicationRecord = AgentDelivery & { subscription?: { state: "pending" | "explicit" | "auto" | "unknown"; messageId?: string }; peer?: PeerMessageBudget; idempotencyKey?: string; principal?: CommunicationPrincipal; workspace?: string; projectRoot?: string; hostPid?: number | null };
+export type CommunicationRecord = AgentDelivery & { subscription?: { state: "pending" | "explicit" | "auto" | "unknown"; messageId?: string }; peer?: PeerMessageBudget; everQueued?: boolean; idempotencyKey?: string; principal?: CommunicationPrincipal; workspace?: string; projectRoot?: string; hostPid?: number | null };
 
 const DELIVERY_KINDS = ["core_seam", "next_turn", "native_input"];
 const REASON_CODES = ["core_seam_inactive"];
@@ -22,6 +22,7 @@ export function deliveryExtras(raw: unknown): Pick<AgentDelivery, "deliveryKind"
 }
 /** Copies a host-reported delivery observation onto the ledger record; absent optional fields clear stale ones. */
 export function applyDeliveryUpdate(record: CommunicationRecord, current: Pick<AgentDelivery, "state" | "detail"> & Partial<Pick<AgentDelivery, "deliveryKind" | "reasonCode">>): void {
+  if (current.state === "queued" || record.state === "queued") record.everQueued = true;
   record.state = current.state; record.detail = current.detail;
   delete record.deliveryKind; delete record.reasonCode;
   Object.assign(record, deliveryExtras(current));

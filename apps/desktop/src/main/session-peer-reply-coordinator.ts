@@ -8,6 +8,7 @@ export function createSessionPeerReplyCoordinator(broker: CommunicationBroker, d
   current(id: string): PeerHost | undefined;
   sendAuto(caller: PeerHost, source: CommunicationRecord, payload: string, progress?: boolean): Promise<CommunicationRecord>;
   notifyLoss?(sender: PeerHost, source: CommunicationRecord): Promise<unknown>;
+  notifyRejected?(sender: PeerHost, source: CommunicationRecord): Promise<unknown>;
   clock?: () => number;
 }) {
   type Entry = { source: CommunicationRecord; host: PeerHost; sender: PeerHost; terminal?: SessionPeerTurnEvent; sending?: boolean; waitingSince?: number; notified?: boolean; reporting?: boolean };
@@ -82,7 +83,11 @@ export function createSessionPeerReplyCoordinator(broker: CommunicationBroker, d
       const updates = [];
       for (const e of entries.values()) {
         if (!live(e)) { updates.push(lost(e)); changed = true; }
-        else if (e.source.state === "rejected") { unknown(e); changed = true; }
+        else if (e.source.state === "rejected") {
+          const wake = e.source.subscription?.state === "pending" && e.source.everQueued === true && current(e.sender);
+          unknown(e); changed = true;
+          if (wake) updates.push(deps.notifyRejected?.(e.sender, e.source).catch(() => {}));
+        }
         else updates.push(network(e));
       }
       await Promise.all(updates);
