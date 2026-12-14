@@ -759,10 +759,10 @@ function PluginCard({
                       {openLogKey === key ? "Hide log" : "View log"}
                     </Button>
                     {view?.state === "running" && view.canOpen && view.localAddress && onOpenService && (
-                      <button type="button" className="plugins-service-address" disabled={busy}
-                        onClick={() => onOpenService(row.name, serviceName)}>
+                      <Button variant="ghost" size="sm" type="button" className="plugins-service-address" disabled={busy}
+                        title={view.localAddress} onClick={() => onOpenService(row.name, serviceName)}>
                         {view.localAddress}
-                      </button>
+                      </Button>
                     )}
                     {openLogKey === key && (
                       <div className="plugins-service-log-block">

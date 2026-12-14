@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   PluginInstallPreview,
   PluginRowView,
+  PluginServiceView,
   PluginsSnapshot,
 } from "../../../shared/plugins-config.js";
 import { isPluginsServiceUnavailable, PluginsPaneBody, PluginsUnavailableCard } from "./PluginsPane.js";
@@ -401,6 +402,26 @@ describe("PluginsPaneBody — background services", () => {
     expect(render(true, "stopped")).not.toContain("127.0.0.1");
     expect(render(false, "running")).not.toContain("Open Remote");
     expect(render(true, "stopped")).not.toContain("Open Remote");
+  });
+
+  it("renders the service address as a kit ghost button keeping the class, tooltip, click, and busy disable", () => {
+    const address = "http://127.0.0.1:3210/AnyCode-Remote";
+    const service: PluginServiceView = { plugin: "bridge", name: "remote", state: "running", restarts: 0, canOpen: true, localAddress: address };
+    const snap = snapshot({ plugins: [serviceRow({ serviceNames: ["remote"] })] });
+    const open = vi.fn();
+    const elements = renderElements(PluginsPaneBody(bodyPropsFor(snap, { services: [service], onOpenService: open })));
+    const addressButton = elements.find(el => typeof el.props.className === "string" && el.props.className.includes("plugins-service-address"))!;
+    expect(addressButton.type).toBe("button");
+    expect(addressButton.props.className).toContain("ak-btn");
+    expect(addressButton.props.className).toContain("ak-btn--ghost");
+    expect(addressButton.props.title).toBe(address);
+    expect(addressButton.props.children).toBe(address);
+    expect("disabled" in addressButton.props).toBe(false);
+    (addressButton.props.onClick as () => void)();
+    expect(open).toHaveBeenCalledExactlyOnceWith("bridge", "remote");
+    const busy = renderElements(PluginsPaneBody(bodyPropsFor(snap, { busyName: "bridge", services: [service], onOpenService: open })));
+    const busyButton = busy.find(el => typeof el.props.className === "string" && el.props.className.includes("plugins-service-address"))!;
+    expect("disabled" in busyButton.props).toBe(true);
   });
 
   it("a granted service row shows no Approve services button", () => {
