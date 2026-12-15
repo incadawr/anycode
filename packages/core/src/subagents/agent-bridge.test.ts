@@ -179,6 +179,19 @@ describe("bridge role routing policy", () => {
     expect(run.mock.calls[0]![0]).not.toHaveProperty("routeStamped");
   });
 
+  it("a joining call opts in to background handoff and settles a handoff as dispatched", async () => {
+    run.mockClear();
+    run.mockResolvedValueOnce({ ...BASE_OUTCOME, finalText: "Agent: moved to background.", spawnToolCallId: "toolu_bridge_1", background: { reason: "requested" } });
+    const result = await runAgentBridgeCall({ agent_type: "planner", description: "d", prompt: "p", detach: false }, deps);
+    expect(run.mock.calls[0]![0]).toMatchObject({ allowBackgroundHandoff: true });
+    expect(result.isError).toBe(false);
+    expect(result.text).toContain("moved to background");
+    expect(result.presentation).toEqual({ subagentHandoff: { target: expect.objectContaining({ kind: "session", spawnToolCallId: "toolu_bridge_1" }), reason: "requested" } });
+    run.mockClear();
+    await runAgentBridgeCall({ agent_type: "planner", description: "d", prompt: "p" }, deps);
+    expect(run.mock.calls[0]![0]).not.toHaveProperty("allowBackgroundHandoff");
+  });
+
   it.each(["codex", "claude"] as const)("keeps the %s route engine with an explicit model", async (engine) => {
     run.mockClear();
     const resolve = () => ({ entries: [{ engine, model: "route-model", effort: "high" as const }], skipped: [] });

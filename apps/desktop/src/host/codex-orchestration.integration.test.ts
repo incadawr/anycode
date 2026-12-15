@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MessageChannel, type MessagePort as NodeMessagePort } from "node:worker_threads";
+import { readFileSync } from "node:fs";
 import { SessionPermissionRules, bashTool } from "@anycode/core";
 import type { HostToUiMessage, UiToHostMessage } from "../shared/protocol.js";
 import { createTabsStore } from "../renderer/src/tabs-store.js";
@@ -18,6 +19,7 @@ import { createForeignOrchestrationComposition } from "./foreign-orchestration-c
 import { createRoutedChildComposition } from "./routed-child-composition.js";
 import { RoleHealthCache } from "./role-route.js";
 import { CodexDynamicToolBridge } from "./engines/codex/dynamic-tool-bridge.js";
+import type { SessionSubagentOutcome } from "@anycode/core";
 
 function rig() {
   const settings = cloneDefaults();
@@ -46,14 +48,17 @@ function rig() {
     onDetachedApprovalSettled: req => queue.ack(`approval:${req.spawnToolCallId}`),
     onDetachedStall: (report, req, childSessionId) => queue.upsert(`stall:${req.spawnToolCallId}`, formatChildStallNotice({ taskId: req.spawnToolCallId, toolUseId: req.spawnToolCallId, agentId: childSessionId, subagentType: report.agentType, description: report.description, silentMs: report.silentMs, waitingForApproval: report.waitingForApproval })) });
   routed.attach(port);
+  const outcomes: SessionSubagentOutcome[] = [];
+  const run = port.run.bind(port);
+  port.run = (req, opts) => run(req, opts).then(outcome => { outcomes.push(outcome); return outcome; });
   const bridge = new CodexDynamicToolBridge([{ name: "executor", description: "executor", systemPrompt: "" }, { name: "reviewer", description: "reviewer", systemPrompt: "" }, { name: "planner", description: "planner", systemPrompt: "" }], port, undefined, composition.catalog, undefined, composition.call);
   const response = { result: vi.fn(), error: vi.fn() };
   function dispatch(id: string, role = "executor", active = { threadId: "thread", turnId: "turn" }) {
     return bridge.handle({ id: 1, method: "item/tool/call", params: { ...active, callId: id, tool: "anycode_agent", arguments: { agent_type: role, description: "work", prompt: "do work" } } }, response, active, () => {});
   }
-  function accepted(spawn: ChildSpawnRequest) { emit({ type: CHILD_RUN_EVENT_TYPE, kind: "accepted", requestId: spawn.requestId, childSessionId: "child", childTabId: "tab", model: spawn.model ?? "native" }); }
-  function terminal(spawn: ChildSpawnRequest, status: "completed" | "error" | "cancelled" | "max_turns", text: string, lengthCut = false) { emit({ type: CHILD_RUN_EVENT_TYPE, kind: "terminal", requestId: spawn.requestId, status, finalText: text, truncated: lengthCut, ...(lengthCut ? { finalTurnFinishReason: "length" } : {}), turns: 3, toolCalls: 0, durationMs: 10, childSessionId: "child" }); }
-  return { settings, sent, reports, queue, response, dispatch, accepted, terminal, emit, bridge, forwardReports: (sink: typeof forwardReport) => { forwardReport = sink; } };
+  function accepted(spawn: ChildSpawnRequest, childSessionId = "child") { emit({ type: CHILD_RUN_EVENT_TYPE, kind: "accepted", requestId: spawn.requestId, childSessionId, childTabId: "tab", model: spawn.model ?? "native" }); }
+  function terminal(spawn: ChildSpawnRequest, status: "completed" | "error" | "cancelled" | "max_turns", text: string, lengthCut = false, childSessionId = "child") { emit({ type: CHILD_RUN_EVENT_TYPE, kind: "terminal", requestId: spawn.requestId, status, finalText: text, truncated: lengthCut, ...(lengthCut ? { finalTurnFinishReason: "length" } : {}), turns: 3, toolCalls: 0, durationMs: 10, childSessionId }); }
+  return { settings, port, outcomes, sent, reports, queue, response, dispatch, accepted, terminal, emit, bridge, forwardReports: (sink: typeof forwardReport) => { forwardReport = sink; } };
 }
 
 describe("Codex role dispatch through the child wire", () => {
@@ -197,7 +202,9 @@ async function nativeRig() {
   await engine.verifyOrchestrationAvailability(true);
   const outbound = new Outbound(); child.forwardReports(message => outbound.sendDirect(message));
   const broker = new IpcPermissionBroker(message => outbound.emit(message), 25);
-  const session = new Session({ outbound, engine, engineSettings: engine, broker, fs: new MemFs(), workspace: "/work", model: "gpt-native", sessionId: "parent", rules: new SessionPermissionRules(), pendingChildReports: { resendAll: () => child.queue.resendAll(), ack: id => child.queue.ack(id) } });
+  const session = new Session({ outbound, engine, engineSettings: engine, broker, fs: new MemFs(), workspace: "/work", model: "gpt-native", sessionId: "parent", rules: new SessionPermissionRules(), pendingChildReports: { resendAll: () => child.queue.resendAll(), ack: id => child.queue.ack(id) },
+    // Wired exactly like the Codex boot's seam in host/index.ts.
+    backgroundChildren: { moveAgent: id => child.port.backgroundAgent(id), list: () => child.port.listBackgroundChildren(), cancel: id => child.port.cancelBackgroundChild(id), cancelAll: () => child.port.cancelAllBackgroundChildren(), onChange: listener => child.port.onBackgroundChildrenChanged(listener) } });
   // The registry imports a TSX component; load it at runtime so the host-only
   // TypeScript project does not compile the renderer JSX graph.
   const { createTabRegistry } = await import("../renderer/src/" + "tab-registry.js");
@@ -330,5 +337,56 @@ describe("native Session, Codex and renderer report queue", () => {
       await vi.waitFor(() => expect(r.store.getState().turn.status).toBe("idle"));
       expect(server.turnStartParams()).toHaveLength(2);
     } finally { await r.close(); }
+  });
+  it.each([
+    { name: "Move to background", calls: ["join-a"] },
+    { name: "Move all to background", calls: ["join-a", "join-b"] },
+  ])("$name hands joined children over and delivers their reports as a new turn", async ({ calls }) => {
+    const r = await nativeRig();
+    try {
+      const connectionId = r.store.getState().beginOrchestrationToggle("on")!;
+      r.send({ type: "set_orchestrate", requestId: "on", enabled: true, connectionId });
+      await vi.waitFor(() => expect(r.servers).toHaveLength(1));
+      r.releaseTransition();
+      await vi.waitFor(() => expect(r.store.getState().orchestration.posture).toBe("on"));
+      const server = r.servers[0]!;
+      r.send({ type: "user_message", requestId: "task", text: "delegate" });
+      await vi.waitFor(() => expect(server.turnStartParams()).toHaveLength(1));
+      await vi.waitFor(() => expect(r.engine.activeTurnDetails).not.toBeNull());
+      const pending = calls.map((callId, index) => server.serverRequest({ id: index + 1, method: "item/tool/call", params: { threadId: server.threadId, turnId: server.turnId, callId, tool: "anycode_agent", arguments: { agent_type: "executor", description: "work", prompt: "do work", detach: false } } }));
+      await vi.waitFor(() => expect(r.child.sent).toHaveLength(calls.length));
+      r.child.sent.forEach((spawn, index) => {
+        expect(spawn).toMatchObject({ spawnToolCallId: calls[index] });
+        expect(spawn).not.toHaveProperty("detach", true);
+        r.child.accepted(spawn, `child-${index}`);
+      });
+      // The joined calls are still waiting on their children.
+      await new Promise(resolve => setImmediate(resolve));
+      expect(r.child.outcomes).toHaveLength(0);
+      r.send({ type: "background_agent_request", spawnToolCallIds: calls });
+      await Promise.all(pending);
+      expect(r.child.outcomes).toHaveLength(calls.length);
+      for (const outcome of r.child.outcomes) expect(outcome).toMatchObject({ status: "completed", background: { reason: "requested" } });
+      expect(r.child.response.result).toHaveBeenCalledWith(expect.objectContaining({ success: true, contentItems: [expect.objectContaining({ text: expect.stringContaining("moved to background") })] }));
+      expect(r.child.port.listBackgroundChildren().map(c => c.spawnToolCallId).sort()).toEqual([...calls].sort());
+      r.child.sent.forEach((spawn, index) => r.child.terminal(spawn, "completed", `report ${index}`, false, `child-${index}`));
+      for (const callId of calls) await vi.waitFor(() => expect(r.frames).toContainEqual({ type: "child_report_ack", id: callId }));
+      expect(r.child.port.listBackgroundChildren()).toHaveLength(0);
+      server.completeTurn("completed");
+      await vi.waitFor(() => expect(server.turnStartParams().length).toBeGreaterThanOrEqual(2));
+      const wire = JSON.stringify(server.turnStartParams().slice(1));
+      calls.forEach((_, index) => expect(wire).toContain(`report ${index}`));
+      expect(r.child.sent).toHaveLength(calls.length);
+    } finally { await r.close(); }
+  });
+
+  // The rig above wires its own seam; this pins the real boots' wiring so a
+  // Codex/Claude/switch seam that drops moveAgent fails here, not silently in the app.
+  it("every host backgroundChildren seam moves joined children through its own port", () => {
+    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+    const listed = [...source.matchAll(/list: \(\) => (\w+)!?\.listBackgroundChildren\(\)/g)].map(match => match[1]);
+    const moved = [...source.matchAll(/moveAgent: \(id: string\) => (\w+)!?\.backgroundAgent\(id\)/g)].map(match => match[1]);
+    expect(listed.sort()).toEqual(["childSessionPortHandle", "claudeChildPort", "codexChildPort", "port"]);
+    expect(moved.sort()).toEqual(listed);
   });
 });

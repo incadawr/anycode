@@ -1375,7 +1375,7 @@ async function candidateRouting(sessionId: string, broker: IpcPermissionBroker, 
   const browser = createEngineBrowserBridge({ preview: previewPort, fullAccess: () => browserAccess.get(), broker, cwd: workspace,
     imageInputEnabled: () => runtime?.engine.id === "codex" ? (runtime.engine as CodexEngine).imageInputEnabled() : runtime !== undefined });
   const catalog = await foreign.catalog().catch(error => { port.cancelAllBackgroundChildren(); subscriptions.splice(0).forEach(stop => stop()); throw error; });
-  const backgroundChildren = { list: () => port.listBackgroundChildren(), cancel: (id: string) => port.cancelBackgroundChild(id), cancelAll: () => port.cancelAllBackgroundChildren(), onChange: (listener: () => void) => port.onBackgroundChildrenChanged(listener) };
+  const backgroundChildren = { moveAgent: (id: string) => port.backgroundAgent(id), list: () => port.listBackgroundChildren(), cancel: (id: string) => port.cancelBackgroundChild(id), cancelAll: () => port.cancelAllBackgroundChildren(), onChange: (listener: () => void) => port.onBackgroundChildrenChanged(listener) };
   return {
     port, browser, catalog, foreign, profiles,
     configure(next: SwitchRuntime) { runtime = next;
@@ -2118,6 +2118,7 @@ async function bootCodexSession(
     ...(codexChildPort !== undefined
       ? {
           backgroundChildren: {
+            moveAgent: (id: string) => codexChildPort!.backgroundAgent(id),
             list: () => codexChildPort!.listBackgroundChildren(),
             cancel: (childSessionId: string) => codexChildPort!.cancelBackgroundChild(childSessionId),
             cancelAll: () => codexChildPort!.cancelAllBackgroundChildren(),
@@ -2929,6 +2930,7 @@ async function bootClaudeSession(
     ...(claudeChildPort !== undefined
       ? {
           backgroundChildren: {
+            moveAgent: (id: string) => claudeChildPort!.backgroundAgent(id),
             list: () => claudeChildPort!.listBackgroundChildren(),
             cancel: (childSessionId: string) => claudeChildPort!.cancelBackgroundChild(childSessionId),
             cancelAll: () => claudeChildPort!.cancelAllBackgroundChildren(),

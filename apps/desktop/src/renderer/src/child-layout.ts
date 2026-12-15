@@ -77,6 +77,7 @@
  */
 import { create } from "zustand";
 import type { SubagentSubStatus, ToolCallBlock, ToolCallCardStatus, TranscriptBlock } from "./store.js";
+import { isAgentSpawnToolName } from "./subagent-card.js";
 
 /**
  * How a settled call actually ended. A call that succeeded only by starting
@@ -131,7 +132,7 @@ export function isOutcomeLost(block: Pick<ToolCallBlock, "toolName" | "status" |
 export function isBackgroundAgent(block: Pick<ToolCallBlock, "toolName" | "status" | "input"> &
   Partial<Pick<ToolCallBlock, "subagentDispatched">>): boolean {
   const input = block.input as { detach?: unknown; run_in_background?: unknown } | null;
-  return block.toolName === "Agent" &&
+  return isAgentSpawnToolName(block.toolName) &&
     (block.subagentDispatched === true || input?.detach === true || input?.run_in_background === true);
 }
 

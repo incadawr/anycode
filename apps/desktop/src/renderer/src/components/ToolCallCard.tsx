@@ -42,6 +42,7 @@ import { focusExistingPreview } from "../dock/dock-store.js";
 import { isPreviewableDocPath } from "../../../shared/previewable.js";
 import { useTabsStore } from "../tabs-store.js";
 import { childBadgeKind, childLayoutStore, isBackgroundAgent, isOutcomeLost, isSubagentOutcomeLost, settledStatus, type ChildBadgeKind } from "../child-layout.js";
+import { isAgentSpawnToolName } from "../subagent-card.js";
 import { childRelationStore, hasOpenableChild, sameChildPredicate, type ChildRelation } from "../child-sessions.js";
 import { Button } from "../ui/index.js";
 import { backgroundCardStatus, type ClaudeBackgroundTask } from "../claude-background-tasks.js";
@@ -2367,7 +2368,7 @@ function BackgroundAgentControls({ block, ctx }: { block: ToolCallBlock; ctx: Ta
   const transcript = useStore(ctx.store, (state) => state.transcript);
   const parent = useTabsStore((state) => state.tabs.find((tab) => tab.tabId === ctx.tabId)?.sessionId);
   const relations = childRelationStore((state) => state.relations);
-  const ids = transcript.filter((item): item is ToolCallBlock => item.kind === "tool_call" && item.toolName === "Agent" && item.status === "running")
+  const ids = transcript.filter((item): item is ToolCallBlock => item.kind === "tool_call" && isAgentSpawnToolName(item.toolName) && item.status === "running")
     .filter((item) => parent !== undefined && parent !== null && relations.get(`${parent}\u0000${item.toolCallId}`)?.live === true)
     .map((item) => item.toolCallId).slice(0, 24);
   return <BackgroundAgentButtons ids={ids} current={block.toolCallId} move={(spawnToolCallIds) => tabRegistry.sendToTab(ctx.tabId, { type: "background_agent_request", spawnToolCallIds })} />;
@@ -2539,7 +2540,7 @@ function StandardToolCallCard({ block, enter = false, replChild }: ToolCallCardP
           ))}
         </ul>
       )}
-      {backgroundContext !== null && isAgent && block.status === "running" && <BackgroundAgentControls block={block} ctx={backgroundContext} />}
+      {backgroundContext !== null && isAgentSpawnToolName(block.toolName) && block.status === "running" && <BackgroundAgentControls block={block} ctx={backgroundContext} />}
       {expanded && (
         // aria-live="off" (design §1.9): a user-driven expand must not dump
         // the body into the polite column's announcement queue; the badge in

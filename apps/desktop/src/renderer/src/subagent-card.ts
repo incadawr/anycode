@@ -95,9 +95,18 @@ function decodeTarget(raw: unknown, toolCallId: string): SubagentCardTarget | nu
   return null;
 }
 
+/**
+ * A call that spawns an AnyCode session child: the native/Codex `Agent` card,
+ * or the Claude door's own MCP bridge tool, which keeps its CLI name on the
+ * card (the host must not rename it: `Agent` there means Claude's native tool).
+ */
+export function isAgentSpawnToolName(toolName: string): boolean {
+  return toolName === "Agent" || toolName === "mcp__anycode__agent";
+}
+
 /** A durable background admission must name this call and a real session target. */
 export function isSubagentHandoff(raw: unknown, toolCallId: string, toolName: string): boolean {
-  if (toolName !== "Agent" || !isPlainObject(raw)) return false;
+  if (!isAgentSpawnToolName(toolName) || !isPlainObject(raw)) return false;
   if (raw.reason !== "requested" && raw.reason !== "join_budget") return false;
   return decodeTarget(raw.target, toolCallId)?.kind === "session";
 }

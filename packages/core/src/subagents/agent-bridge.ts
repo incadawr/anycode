@@ -743,7 +743,8 @@ export async function runAgentBridgeCall(
     ...(continueSession === undefined && input.model !== undefined && route?.entries[0]?.engine !== undefined
       ? { engine: route.entries[0].engine }
       : {}),
-    ...((input.detach ?? deps.policy?.defaultDetach) === true ? { detach: true } : {}),
+    // A joining call opts in to a later "Move to background", like the native Agent tool.
+    ...((input.detach ?? deps.policy?.defaultDetach) === true ? { detach: true } : { allowBackgroundHandoff: true }),
     ...(continueSession !== undefined ? { resumeChildSessionId: continueSession } : {}),
   };
 
@@ -796,6 +797,16 @@ export async function runAgentBridgeCall(
     parentSessionId: outcome.parentSessionId,
     spawnToolCallId: outcome.spawnToolCallId,
   };
+  // A joining child handed to background is still running: mark the card as
+  // dispatched (same presentation as the native Agent tool), not finished.
+  if (outcome.background !== undefined && request.detach !== true) {
+    const result = outcomeToResult(outcome, { presentation: { subagentHandoff: { target, reason: outcome.background.reason } } });
+    return {
+      text: formatResultForModel(result),
+      isError: !result.ok,
+      ...(result.presentation !== undefined ? { presentation: result.presentation } : {}),
+    };
+  }
   const snapshot = finalizeSubagentCard(acc, { status: outcome.status, durationMs: outcome.durationMs }, target);
   const presentation: { presentation?: ToolResultPresentation } =
     snapshot !== null ? { presentation: { subagent: snapshot } } : {};
