@@ -7731,15 +7731,16 @@ button.environment-menu-row:hover,
   width: 100%;
 }
 
-/* ── CUT-S3 §3.3/§3.5: the split layout's right-column stack ──
-   Same drawer recipe as `.git-panel`/`.preview-panel` above (relative,
-   flex column, `justify-self: end`, sidebar background, left border) — the
-   grid column itself comes from `computeSessionContentColumns` (App.tsx). */
+/* ── CUT-S3 §3.3/§3.5: the Subagents stack, mounted only in the dock ──
+   Same drawer recipe as `.preview-panel` above (relative, flex column,
+   sidebar background, left border). `flex: 1` fills the dock body's column
+   flex: without it the pane takes its content height, so a short expanded
+   row cannot grow and the collapsed rows float under it (#133). */
 .child-split-pane {
   position: relative;
+  flex: 1;
   display: flex;
   width: 100%;
-  justify-self: end;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
