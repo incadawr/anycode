@@ -38,6 +38,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { childBootFailure, sanitizeBootFailure } from "./child-boot-failure.js";
+import { SqliteClaudeShadowTranscript } from "./engines/claude/shadow-transcript.js";
+import { projectClaudeHistory } from "./engines/claude/history-projection.js";
 import { createRoutedChildComposition } from "./routed-child-composition.js";
 import { RoleHealthCache } from "./role-route.js";
 import {
@@ -2158,6 +2160,35 @@ describe("Claude engine-child history flush write primitive (S4, cut §4.4)", ()
 
       const persisted = await persistence.loadHistory("child-1");
       expect(persisted).toEqual(secondSnapshot);
+    } finally {
+      await persistence.close();
+    }
+  });
+
+  it("GitHub #132: claudeFlushHistory drains the shadow-transcript write queue before it reads the mirror", async () => {
+    const source = await readFile(new URL("./index.ts", import.meta.url), "utf8");
+    const start = source.indexOf("const claudeFlushHistory = async");
+    const body = source.slice(start, source.indexOf("\n  };", start));
+    expect(start).toBeGreaterThan(-1);
+    const drain = body.indexOf("await shadowTranscript.flushChecked();");
+    expect(drain).toBeGreaterThan(-1);
+    expect(drain).toBeLessThan(body.indexOf("shadowTranscript.list(connected.sessionRef)"));
+  });
+
+  it("GitHub #132: a turn's queued mirror rows all reach the child's history snapshot once the queue is drained", async () => {
+    const persistence = new SqlitePersistenceAdapter(join(dbDir, "anycode.sqlite"));
+    try {
+      await persistence.createSession({ id: "child-1", workspace: "/ws", model: "m1", mode: "build" });
+      const shadow = new SqliteClaudeShadowTranscript(persistence);
+      const turn = [historyItem("user:0", "prompt", 1), historyItem("text:1", "thinking aloud", 2), historyItem("text:2", "final answer", 3)];
+      // What runTurn's finally does: fire-and-forget, one queued write per item.
+      shadow.record("ref-1", turn.map((data, positionInTurn) => ({ itemId: data.id, turnOrdinal: 0, positionInTurn, data })));
+
+      // claudeFlushHistory's read + write steps (index.ts), with the drain first.
+      await shadow.flushChecked();
+      await claudeFlushHistoryShape(persistence, "child-1", projectClaudeHistory(await shadow.list("ref-1")));
+
+      expect(await persistence.loadHistory("child-1")).toEqual(turn);
     } finally {
       await persistence.close();
     }

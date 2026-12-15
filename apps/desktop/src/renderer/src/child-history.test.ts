@@ -5,7 +5,7 @@
  * JSX layer (App.tsx, untestable — vitest does not collect `.tsx`).
  */
 import { describe, expect, it } from "vitest";
-import { projectChildHistoryResult, type ChildHistoryResult } from "./child-history.js";
+import { projectChildHistoryResult, reuseUnchangedChildHistory, type ChildHistoryResult } from "./child-history.js";
 import type { WireHistoryItem } from "../../shared/protocol.js";
 
 const REFUSED: ChildHistoryResult = { ok: false, reason: "not_found" };
@@ -116,4 +116,22 @@ it("omits blank assistant history plates and preserves leading whitespace", () =
     {type:"text",text:""},{type:"text",text:" \n"},{type:"text",text:"  Answer"},
   ]}}]});
   expect(state.kind === "blocks" ? state.blocks : []).toEqual([{kind:"assistant_text",id:"a:2",text:"  Answer"}]);
+});
+
+it("GitHub #132: a still-running child keeps its running flag on both the blocks and the empty state", () => {
+  const items: WireHistoryItem[] = [{ id: "u", createdAt: 1, message: { role: "user", content: "prompt" } }];
+  expect(projectChildHistoryResult({ ok: true, items, running: true })).toMatchObject({ kind: "blocks", running: true });
+  expect(projectChildHistoryResult({ ok: true, items: [], running: true })).toEqual({ kind: "empty", running: true });
+  expect(projectChildHistoryResult({ ok: true, items })).not.toHaveProperty("running");
+});
+
+it("GitHub #132 review: an unchanged poll keeps the previous state; settling with the same transcript keeps the blocks reference", () => {
+  const items: WireHistoryItem[] = [{ id: "u", createdAt: 1, message: { role: "user", content: "prompt" } }];
+  const first = projectChildHistoryResult({ ok: true, items, running: true });
+  expect(reuseUnchangedChildHistory(first, projectChildHistoryResult({ ok: true, items, running: true }))).toBe(first);
+  const settled = reuseUnchangedChildHistory(first, projectChildHistoryResult({ ok: true, items }));
+  expect(settled).not.toHaveProperty("running");
+  expect(settled.kind === "blocks" && first.kind === "blocks" && settled.blocks === first.blocks).toBe(true);
+  const grown = projectChildHistoryResult({ ok: true, items: [...items, { id: "a", createdAt: 2, message: { role: "assistant", content: [{ type: "text", text: "more" }] } }] });
+  expect(reuseUnchangedChildHistory(first, grown)).toBe(grown);
 });

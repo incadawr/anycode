@@ -41,6 +41,7 @@ import {
   type TabIpcDeps,
 } from "./tab-ipc.js";
 import type { HistoryItem } from "@anycode/core";
+import { SqlitePersistenceAdapter } from "@anycode/core";
 import type { SessionMeta } from "@anycode/core";
 import type { TabHost, TabHostManager } from "./tabs.js";
 
@@ -2134,6 +2135,103 @@ describe("handleChildHistory — CHILD_HISTORY_CHANNEL (CUT-S2 §2.5/§10.8.1, s
     const res = await handleChildHistory(deps, { parentSessionId: "session-master", spawnToolCallId: "call-1" });
 
     expect(res).toEqual({ ok: true, items: [] });
+  });
+
+  describe("GitHub #132: per-engine transcript source (real SQLite)", () => {
+    const item = (id: string, createdAt: number, message: HistoryItem["message"]): HistoryItem => ({ id, createdAt, message });
+    const PROMPT = item("user:0", 1, { role: "user", content: "the parent's prompt" });
+    const CALL = item("tool_call:t1", 2, { role: "assistant", content: [{ type: "tool_call", toolCallId: "t1", toolName: "Read", input: { path: "a.ts" } }] });
+    const ANSWER = item("text:1", 3, { role: "assistant", content: [{ type: "text", text: "the child's final answer" }] });
+    const ids = (res: ChildHistoryResult) => (res.ok ? res.items.map((wire) => wire.id) : []);
+
+    async function rig(engineId: "claude" | "codex", ref: string) {
+      const persistence = new SqlitePersistenceAdapter(":memory:");
+      await persistence.createSession({ id: "session-master", workspace: "/project", model: "m", mode: "build" });
+      await persistence.createSession({
+        id: "session-child-1", workspace: "/project", model: "m", mode: "build", engineId, externalSessionRef: ref,
+        parentSessionId: "session-master", spawnToolCallId: "call-1",
+      });
+      return persistence;
+    }
+    const request = { parentSessionId: "session-master", spawnToolCallId: "call-1" };
+
+    it("a completed Claude child returns its claude_transcript_items (prompt, tool call, answer), not the lone prompt in history_items", async () => {
+      const persistence = await rig("claude", "claude-ref-1");
+      await persistence.appendHistory("session-child-1", [PROMPT]);
+      // Written out of order on purpose: the projection orders by (turn, position) like tab restore.
+      for (const [positionInTurn, data] of [[2, ANSWER], [0, PROMPT], [1, CALL]] as const) {
+        await persistence.recordClaudeTranscriptItem("claude-ref-1", { itemId: data.id, turnOrdinal: 0, positionInTurn, data });
+      }
+
+      const res = await handleChildHistory({ persistence }, request);
+
+      expect(ids(res)).toEqual(["user:0", "tool_call:t1", "text:1"]);
+      expect(res).toMatchObject({ ok: true, items: [{}, { message: CALL.message }, { message: ANSWER.message }] });
+      expect("running" in res).toBe(false);
+      await persistence.close();
+    });
+
+    it("a Claude child with no mirror rows yet (first turn still running) falls back to history_items and is flagged running", async () => {
+      const persistence = await rig("claude", "claude-ref-1");
+      await persistence.appendHistory("session-child-1", [PROMPT]);
+      const isChildSessionLive = vi.fn((id: string) => id === "session-child-1");
+
+      const res = await handleChildHistory({ persistence, manager: { followUpChildSessionId: () => undefined, isChildSessionLive } }, request);
+
+      expect(res).toMatchObject({ ok: true, running: true });
+      expect(ids(res)).toEqual(["user:0"]);
+      expect(isChildSessionLive).toHaveBeenCalledWith("session-child-1");
+      await persistence.close();
+    });
+
+    it("a settled child (main holds no run for it) is not flagged running", async () => {
+      const persistence = await rig("claude", "claude-ref-1");
+      await persistence.appendHistory("session-child-1", [PROMPT]);
+
+      const res = await handleChildHistory({ persistence, manager: { followUpChildSessionId: () => undefined, isChildSessionLive: () => false } }, request);
+
+      expect(res).toEqual({ ok: true, items: [{ id: "user:0", createdAt: 1, message: PROMPT.message }] });
+      await persistence.close();
+    });
+
+    it("a child opened while still starting (admitted run, no session row yet) reads as running, then shows its transcript on a later poll once the row exists and the run settled", async () => {
+      const persistence = new SqlitePersistenceAdapter(":memory:");
+      await persistence.createSession({ id: "session-master", workspace: "/project", model: "m", mode: "build" });
+      let admitted = true;
+      const hasAdmittedChildRun = vi.fn((parent: string, spawn: string) => admitted && parent === "session-master" && spawn === "call-1");
+      const manager = { followUpChildSessionId: () => undefined, hasAdmittedChildRun, isChildSessionLive: () => admitted };
+
+      expect(await handleChildHistory({ persistence, manager }, request)).toEqual({ ok: true, items: [], running: true });
+      // An unrelated pair is still a plain miss, even while that run is admitted.
+      expect(await handleChildHistory({ persistence, manager }, { parentSessionId: "session-master", spawnToolCallId: "call-2" })).toEqual({ ok: false, reason: "not_found" });
+
+      // First system/init writes the row; the turn's mirror rows land; the run settles.
+      await persistence.createSession({
+        id: "session-child-1", workspace: "/project", model: "m", mode: "build", engineId: "claude", externalSessionRef: "claude-ref-1",
+        parentSessionId: "session-master", spawnToolCallId: "call-1",
+      });
+      for (const [positionInTurn, data] of [[0, PROMPT], [1, ANSWER]] as const) {
+        await persistence.recordClaudeTranscriptItem("claude-ref-1", { itemId: data.id, turnOrdinal: 0, positionInTurn, data });
+      }
+      admitted = false;
+
+      const settled = await handleChildHistory({ persistence, manager }, request);
+      expect(ids(settled)).toEqual(["user:0", "text:1"]);
+      expect("running" in settled).toBe(false);
+      await persistence.close();
+    });
+
+    it("a completed Codex child returns its full terminal snapshot from history_items (codex_thread_items only holds command rows)", async () => {
+      const persistence = await rig("codex", "thread-1");
+      // The child's terminal flush writes readTranscript() — the same projection Codex resume builds.
+      await persistence.appendHistory("session-child-1", [PROMPT, CALL, ANSWER]);
+      await persistence.recordCodexThreadItem("thread-1", { itemId: "cmd-1", turnOrdinal: 0, positionInTurn: 0, seqInTurn: 0, command: "ls", cwd: "/project", exitCode: 0, outputHead: "a.ts" });
+
+      const res = await handleChildHistory({ persistence }, request);
+
+      expect(ids(res)).toEqual(["user:0", "tool_call:t1", "text:1"]);
+      await persistence.close();
+    });
   });
 });
 

@@ -442,7 +442,7 @@ const ARTIFACT_PREVIEWABLE_CHANNEL = "anycode:artifact-previewable";
 const CHILD_HISTORY_CHANNEL = "anycode:child-history";
 
 export type ChildHistoryResult =
-  | { ok: true; items: WireHistoryItem[] }
+  | { ok: true; items: WireHistoryItem[]; running?: true }
   | { ok: false; reason: "invalid_id" | "not_found" };
 
 export interface CodexOnboardingSnapshot {

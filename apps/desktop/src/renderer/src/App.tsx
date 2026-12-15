@@ -93,7 +93,7 @@ import {
   type ChildRelation,
 } from "./child-sessions.js";
 import { projectChildSplitRows } from "./child-split-projection.js";
-import { projectChildHistoryResult, type ChildHistoryResult, type ChildHistoryViewState } from "./child-history.js";
+import { projectChildHistoryResult, reuseUnchangedChildHistory, type ChildHistoryResult, type ChildHistoryViewState } from "./child-history.js";
 import { ChildSplitPane, type ChildSplitRow } from "./components/ChildSplitPane.js";
 import { canSplit, clampDockWidth, computeDockMode, derivePreviewTabs, dockMinWidth, DOCK_HANDLE_PX, type DockMode } from "./dock/dock-layout.js";
 import { selectDockOpenFor, selectDockView, useDockStore } from "./dock/dock-store.js";
@@ -1156,6 +1156,8 @@ interface ChildHistoryPaneProps {
 
 /** Placeholder view-state before the channel round-trip resolves — distinct from `ChildHistoryViewState`'s three settled states (that type has no "loading" member: a channel response is always eventually one of ok+items/ok+empty/refused, never "still waiting" — this is purely a pre-response UI moment). */
 const CHILD_HISTORY_LOADING = { kind: "loading" as const };
+/** Re-read cadence of a read-only child view while main reports the child still running. */
+const CHILD_HISTORY_RUNNING_POLL_MS = 3000;
 
 /**
  * CUT-S2 §10.8.1 (slice S2c C4): layout B's READ-ONLY child view —
@@ -1243,49 +1245,64 @@ interface ChildHistoryContentProps {
  * in its own `.session-content`) share the identical fetch/render logic
  * instead of two tracts. Not exported — an implementation detail of this file.
  */
-function ChildHistoryContent({ parentSessionId, spawnToolCallId }: ChildHistoryContentProps) {
+export function ChildHistoryContent({ parentSessionId, spawnToolCallId }: ChildHistoryContentProps) {
   const [state, setState] = useState<ChildHistoryViewState | typeof CHILD_HISTORY_LOADING>(CHILD_HISTORY_LOADING);
   const rootTabId = useContext(TabContext)?.tabId ?? null;
   const replayBlocks = useStore(replayStore, (s) => childVisible(s, rootTabId, spawnToolCallId));
 
+  // Keyed on the blocks reference, not the whole state: a running child's poll
+  // that only re-confirms the same transcript must not reset an armed replay.
+  const offeredBlocks = state.kind === "blocks" ? state.blocks : undefined;
   useEffect(() => {
-    if (state.kind !== "blocks" || rootTabId === null) return;
-    if (!replayStore.getState().offerChild(rootTabId, spawnToolCallId, state.blocks)) return;
+    if (offeredBlocks === undefined || rootTabId === null) return;
+    if (!replayStore.getState().offerChild(rootTabId, spawnToolCallId, offeredBlocks)) return;
     return () => replayStore.getState().withdrawChild(spawnToolCallId);
-  }, [state, rootTabId, spawnToolCallId]);
+  }, [offeredBlocks, rootTabId, spawnToolCallId]);
 
   useEffect(() => {
     let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     setState(CHILD_HISTORY_LOADING);
     if (parentSessionId === undefined || parentSessionId === null) {
       setState({ kind: "unavailable" });
       return;
     }
-    window.anycode
-      .childHistory(parentSessionId, spawnToolCallId)
-      .then((result: ChildHistoryResult) => {
-        if (!cancelled) {
-          setState(projectChildHistoryResult(result));
-        }
-      })
-      .catch((error: unknown) => {
-        console.warn("[ChildHistoryContent] childHistory failed", error);
-        if (!cancelled) {
-          setState({ kind: "unavailable" });
-        }
-      });
+    const load = (): void => {
+      window.anycode
+        .childHistory(parentSessionId, spawnToolCallId)
+        .then((result: ChildHistoryResult) => {
+          if (cancelled) return;
+          const next = projectChildHistoryResult(result);
+          setState((previous) => reuseUnchangedChildHistory(previous, next));
+          // A still-running child persists its turns only as they end:
+          // re-read until main reports it settled.
+          if (next.kind !== "unavailable" && next.running === true) retry = setTimeout(load, CHILD_HISTORY_RUNNING_POLL_MS);
+        })
+        .catch((error: unknown) => {
+          console.warn("[ChildHistoryContent] childHistory failed", error);
+          if (!cancelled) {
+            setState({ kind: "unavailable" });
+          }
+        });
+    };
+    load();
     return () => {
       cancelled = true;
+      if (retry !== undefined) clearTimeout(retry);
     };
   }, [parentSessionId, spawnToolCallId]);
 
+  const runningNotice = "This child agent is still running. Its transcript appears here as its turns finish.";
   return (
     <>
       {state.kind === "loading" && <div className="main-empty">Loading transcript…</div>}
       {state.kind === "unavailable" && <div className="main-empty">This child session's transcript is unavailable.</div>}
-      {state.kind === "empty" && <div className="main-empty">This child session has no transcript yet.</div>}
+      {state.kind === "empty" && (
+        <div className="main-empty" role="status">{state.running === true ? runningNotice : "This child session has no transcript yet."}</div>
+      )}
       {state.kind === "blocks" && (
         <div className="session-conversation">
+          {state.running === true && <div className="banner banner-info" role="status">{runningNotice}</div>}
           <MessageList
             blocks={replayBlocks ?? state.blocks}
             turn={{ status: "idle", turnId: null, requestId: null }}

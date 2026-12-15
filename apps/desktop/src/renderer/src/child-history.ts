@@ -38,7 +38,7 @@ import { projectHistoryToBlocks, type TranscriptBlock } from "./store.js";
  * arriving over `ipcRenderer.invoke` is a plain array.
  */
 export type ChildHistoryResult =
-  | { ok: true; items: readonly WireHistoryItem[] }
+  | { ok: true; items: readonly WireHistoryItem[]; running?: true }
   | { ok: false; reason: "invalid_id" | "not_found" };
 
 /**
@@ -49,8 +49,8 @@ export type ChildHistoryResult =
  * React/Markdown tract — XSS law, no HTML strings, no second renderer).
  */
 export type ChildHistoryViewState =
-  | { kind: "blocks"; blocks: TranscriptBlock[] }
-  | { kind: "empty" }
+  | { kind: "blocks"; blocks: TranscriptBlock[]; running?: true }
+  | { kind: "empty"; running?: true }
   | { kind: "unavailable" };
 
 /**
@@ -67,8 +67,29 @@ export function projectChildHistoryResult(result: ChildHistoryResult): ChildHist
   if (!result.ok) {
     return { kind: "unavailable" };
   }
+  // `running`: main still holds the child's run, so the persisted transcript
+  // may stop at the prompt — the view must say so rather than look finished.
+  const running = result.running === true ? { running: true as const } : {};
   if (result.items.length === 0) {
-    return { kind: "empty" };
+    return { kind: "empty", ...running };
   }
-  return { kind: "blocks", blocks: projectHistoryToBlocks(result.items) };
+  return { kind: "blocks", blocks: projectHistoryToBlocks(result.items), ...running };
+}
+
+/**
+ * A poll of a still-running child returns the same transcript most of the
+ * time. Keep the previous state (or at least its `blocks` reference) when the
+ * transcript is unchanged, so the read-only view does not re-render and an
+ * armed replay's child target — keyed on that reference — keeps its cursor
+ * and pause state instead of being withdrawn and re-offered from frame zero.
+ */
+export function reuseUnchangedChildHistory(
+  previous: ChildHistoryViewState | { kind: "loading" },
+  next: ChildHistoryViewState,
+): ChildHistoryViewState {
+  if (previous.kind === "empty" && next.kind === "empty") return previous.running === next.running ? previous : next;
+  if (previous.kind !== "blocks" || next.kind !== "blocks") return next;
+  if (JSON.stringify(previous.blocks) !== JSON.stringify(next.blocks)) return next;
+  if (previous.running === next.running) return previous;
+  return { ...next, blocks: previous.blocks };
 }

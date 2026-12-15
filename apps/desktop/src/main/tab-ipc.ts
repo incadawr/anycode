@@ -17,7 +17,8 @@ import { homedir } from "node:os";
 import { existsSync } from "node:fs";
 import { guardedIpcHandle, guardedIpcOn } from "./ipc-guard.js";
 import { z } from "zod";
-import type { HistoryItem, PersistencePort, SessionMeta } from "@anycode/core";
+import type { HistoryItem, PersistencePort, SessionMeta, SqlitePersistenceAdapter } from "@anycode/core";
+import { projectClaudeHistory } from "../host/engines/claude/history-projection.js";
 import {
   SESSION_RENAME_CHANNEL,
   ENGINES_LIST_CHANNEL,
@@ -133,7 +134,7 @@ export interface TabIpcDeps {
     | "deleteSession"
     | "listSessionsOlderThan"
     | "deleteSessions"
-  >;
+  > & Partial<Pick<SqlitePersistenceAdapter, "listClaudeTranscriptItems">>;
   dialog: DialogLike;
   /** Production gate proves the path is still a registered worktree on the persisted branch. */
   validateWorktreeResume?(meta: SessionMeta): Promise<boolean>;
@@ -539,7 +540,7 @@ export async function handleSessionsList(deps: TabIpcDeps, raw?: unknown): Promi
 export const CHILD_HISTORY_CHANNEL = "anycode:child-history";
 
 export type ChildHistoryResult =
-  | { ok: true; items: WireHistoryItem[] }
+  | { ok: true; items: WireHistoryItem[]; running?: true }
   | { ok: false; reason: "invalid_id" | "not_found" };
 
 /** `HistoryItem` (core) -> `WireHistoryItem` (wire), dropping the core-only `tokenEstimate` cache field — same field-projection host/session.ts's own `buildSessionHistory` applies to a resumed session's boot history. */
@@ -579,7 +580,7 @@ function toWireHistoryItems(items: readonly HistoryItem[]): WireHistoryItem[] {
  * the truthful sender of an invoke call, contextBridge's whole point).
  */
 export async function handleChildHistory(
-  deps: Pick<TabIpcDeps, "persistence"> & { manager?: Pick<TabHostManager, "followUpChildSessionId"> },
+  deps: Pick<TabIpcDeps, "persistence"> & { manager?: Pick<TabHostManager, "followUpChildSessionId"> & Partial<Pick<TabHostManager, "isChildSessionLive" | "hasAdmittedChildRun">> },
   raw: unknown,
 ): Promise<ChildHistoryResult> {
   if (typeof raw !== "object" || raw === null) {
@@ -599,10 +600,40 @@ export async function handleChildHistory(
     meta = candidate !== null && candidate.parentSessionId === parentSessionId ? candidate : null;
   }
   if (meta === null) {
+    // A fresh engine child writes its row only at its first `system/init`:
+    // an admitted run for exactly this pair is a starting child, not a miss.
+    if (deps.manager?.hasAdmittedChildRun?.(parentSessionId, spawnToolCallId) === true) {
+      return { ok: true, items: [], running: true };
+    }
     return { ok: false, reason: "not_found" };
   }
-  const history = await deps.persistence.loadHistory(meta.id);
-  return { ok: true, items: toWireHistoryItems(history) };
+  const history = await loadChildTranscript(deps.persistence, meta);
+  const running = deps.manager?.isChildSessionLive?.(meta.id) === true;
+  return { ok: true, items: toWireHistoryItems(history), ...(running ? { running: true as const } : {}) };
+}
+
+/**
+ * The child's transcript, read the way that engine's own tab restore reads
+ * it. A Claude child keeps its turns in `claude_transcript_items` (by
+ * `externalSessionRef`), projected by `projectClaudeHistory` exactly like a
+ * resumed Claude tab; `history_items` only holds its terminal snapshot, which
+ * may be missing or stale. Core and Codex read `history_items`: core writes
+ * there live, and a Codex child's terminal flush writes the SAME
+ * `readTranscript()` projection Codex resume builds from `thread/read` (the
+ * native thread lives in the Codex app-server, not in SQLite —
+ * `codex_thread_items` only carries command-execution rows).
+ */
+async function loadChildTranscript(
+  persistence: TabIpcDeps["persistence"],
+  meta: SessionMeta,
+): Promise<HistoryItem[]> {
+  if (meta.engineId === "claude" && meta.externalSessionRef !== undefined && persistence.listClaudeTranscriptItems !== undefined) {
+    const items = projectClaudeHistory(await persistence.listClaudeTranscriptItems(meta.externalSessionRef));
+    // Rows land only at turn end: before the first one, fall back to whatever
+    // the universal table holds (the prompt), never to an empty view.
+    if (items.length > 0) return items;
+  }
+  return persistence.loadHistory(meta.id);
 }
 
 /** exported for tests (tab-ipc.test.ts): the persistence->picker projection. */

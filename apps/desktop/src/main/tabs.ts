@@ -3912,8 +3912,16 @@ export class TabHostManager {
     }
   }
 
+  /** True while an admitted run exists for exactly this (parent, spawn) pair — its session row may not exist yet. */
+  hasAdmittedChildRun(parentSessionId: string, spawnToolCallId: string): boolean {
+    for (const run of this.childRuns.values()) {
+      if (run.parentSessionId === parentSessionId && run.spawnToolCallId === spawnToolCallId) return true;
+    }
+    return false;
+  }
+
   /** True while some admitted run (any parent) or an open tab holds this child session id. */
-  private isChildSessionLive(childSessionId: string): boolean {
+  isChildSessionLive(childSessionId: string): boolean {
     for (const run of this.childRuns.values()) {
       if (run.childSessionId === childSessionId) return true;
     }

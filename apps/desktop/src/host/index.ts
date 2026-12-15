@@ -2828,6 +2828,10 @@ async function bootClaudeSession(
    * non-empty transcript (Sol §3's diagnosis).
    */
   const claudeFlushHistory = async (): Promise<void> => {
+    // The turn's mirror rows are queued fire-and-forget, one write per item:
+    // drain them first, or this read races the queue and snapshots only the
+    // first row (the prompt) — GitHub #132.
+    await shadowTranscript.flushChecked();
     const rows = await shadowTranscript.list(connected.sessionRef);
     const items = projectClaudeHistory(rows);
     const sink = new WriteBehindHistorySink(persistence!, rowId);

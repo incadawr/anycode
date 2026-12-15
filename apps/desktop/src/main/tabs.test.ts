@@ -3969,6 +3969,22 @@ describe("TabHostManager — ChildProgress/ChildTerminal relay matrix (CUT-S2 §
     expect(childRunEvents(rootHost)).toEqual(eventsBeforeSelfMessage); // byte-identical: nothing new was relayed
   });
 
+  it("GitHub #132: hasAdmittedChildRun matches only the exact (parent, spawn) pair of an admitted run, and clears at terminal", () => {
+    const { fork, hosts } = shutdownableForkRig();
+    const { window } = windowRig();
+    const manager = childManager(fork, window);
+    expect(manager.createTab({ workspace: "/ws", sessionId: "root-admitted", resume: false }).ok).toBe(true);
+    const rootHost = hosts[0]!;
+    rootHost.emit("message", spawnRequest({ requestId: "admitted-req", spawnToolCallId: "call-admitted" }));
+
+    expect(manager.hasAdmittedChildRun("root-admitted", "call-admitted")).toBe(true);
+    expect(manager.hasAdmittedChildRun("root-admitted", "call-other")).toBe(false);
+    expect(manager.hasAdmittedChildRun("root-elsewhere", "call-admitted")).toBe(false);
+
+    hosts[1]!.emit("message", childTerminalMsg({ status: "completed" }));
+    expect(manager.hasAdmittedChildRun("root-admitted", "call-admitted")).toBe(false);
+  });
+
   it("ChildProgress arriving AFTER the run's terminal transition (removed from the ledger) is dropped for all three kinds", () => {
     const { fork, hosts } = shutdownableForkRig();
     const { window } = windowRig();

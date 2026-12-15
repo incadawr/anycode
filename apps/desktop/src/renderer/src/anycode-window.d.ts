@@ -414,7 +414,7 @@ export type ClaudeLoginStartResult =
 // CUT-S2 §2.5/§10.8.1 (slice S2c C4): mirrors the SAME duplicated
 // shape declared in preload/index.ts and main/tab-ipc.ts.
 export type ChildHistoryResult =
-  | { ok: true; items: WireHistoryItem[] }
+  | { ok: true; items: WireHistoryItem[]; running?: true }
   | { ok: false; reason: "invalid_id" | "not_found" };
 
 declare global {
