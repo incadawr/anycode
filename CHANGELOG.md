@@ -7,6 +7,18 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.126] - 2026-12-15
+
+### Changed
+
+- In Codex and Claude tabs, a child agent the parent waits on moves to the background after 2 minutes, the same as in Core tabs. Its report arrives as a new turn.
+
+### Fixed
+
+- **Move to background** and **Move all to background** now work for child agents of Codex and Claude tabs, including after an engine switch.
+- The read-only view of a Claude child agent shows its full transcript instead of only the prompt, including for children saved before this fix. A child that is still running or starting shows a running notice and updates when its turns finish.
+- The Subagents panel fills the dock height, so collapsed children stay at the bottom under a short expanded child.
+
 ## [0.0.125] - 2026-12-14
 
 ### Added
