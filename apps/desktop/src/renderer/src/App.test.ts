@@ -8,6 +8,7 @@
  * exercised directly.
  */
 import { describe, expect, it } from "vitest";
+import { watchExternalEngines } from "./engine-availability.js";
 import type { SettingsSnapshot } from "../../shared/settings.js";
 import type { UiToHostMessage } from "../../shared/protocol.js";
 import {
@@ -499,8 +500,20 @@ describe("CLOSE_TAB_CONFIRM", () => {
   });
 });
 
-
-it("selects OpenCode when it is the only available external engine", () => {
-  expect(firstExternalEngine(["core", "acp"])).toBe("acp");
-  expect(firstExternalEngine(["core", "codex", "acp"])).toBe("codex");
+it.each([
+  { engineIds: ["core", "acp"], welcome: true, fallback: "core" },
+  { engineIds: ["core", "acp", "codex"], welcome: false, fallback: "codex" },
+  { engineIds: ["core", "acp", "claude"], welcome: false, fallback: "claude" },
+  { engineIds: ["core", "claude", "codex"], welcome: false, fallback: "claude" },
+] as const)("keeps OpenCode opt-in on first run with $engineIds", async ({ engineIds, welcome, fallback }) => {
+  const available = await new Promise<boolean>((resolve) => {
+    const stop = watchExternalEngines({
+      listAvailableEngines: async () => ({ engineIds: [...engineIds] }),
+    }, (ready) => {
+      stop();
+      resolve(ready);
+    });
+  });
+  expect(shouldShowWelcome(snapshot({ providerReady: false }), 0, available)).toBe(welcome);
+  expect(firstExternalEngine(engineIds)).toBe(fallback);
 });

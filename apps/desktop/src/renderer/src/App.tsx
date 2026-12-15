@@ -71,7 +71,7 @@ import { NoticeStack, TabNoticeCapture } from "./components/NoticeToast.js";
 import { WorkspaceTrustPrompt } from "./components/WorkspaceTrustDialog.js";
 import { beginToastExit, enqueueToast, removeToast, rewriteToastText, type Toast, type ToastKind } from "./toasts.js";
 import { notificationBody, useTurnCompletionNotification } from "./notifications.js";
-import { watchExternalEngines } from "./engine-availability.js";
+import { isWelcomeEngine, watchExternalEngines } from "./engine-availability.js";
 import { WelcomeScreen } from "./components/WelcomeScreen.js";
 import { StartScreen } from "./components/StartScreen.js";
 import { SettingsDialog } from "./components/SettingsScreen.js";
@@ -188,8 +188,8 @@ export function shouldShowWelcome(
 }
 
 /** Pick an available external runtime when onboarding has no Core provider. */
-export function firstExternalEngine(ids: readonly string[]): "codex" | "claude" | "acp" | "core" {
-  return ids.find((id): id is "codex" | "claude" | "acp" => id === "codex" || id === "claude" || id === "acp") ?? "core";
+export function firstExternalEngine(ids: readonly string[]): "codex" | "claude" | "core" {
+  return ids.find(isWelcomeEngine) ?? "core";
 }
 
 export type MainPaneView = "start" | "active" | "empty";
@@ -1352,7 +1352,7 @@ function AppContent({ settingsOpen, setSettingsOpen }: { settingsOpen: boolean; 
   // pending close-tab confirm (tabId of the tab awaiting the user's
   // verdict) — replaces the blocking window.confirm in handleCloseTab.
   const [closeTabConfirm, setCloseTabConfirm] = useState<string | null>(null);
-  const welcomeEngineRef = useRef<"core" | "codex" | "claude" | "acp">("core");
+  const welcomeEngineRef = useRef<"core" | "codex" | "claude">("core");
   const welcomeVisible = shouldShowWelcome(settingsSnapshot, tabs.length, hasExternalEngine);
   const wasWelcomeVisible = useRef(false);
   useEffect(() => {
@@ -1434,7 +1434,7 @@ function AppContent({ settingsOpen, setSettingsOpen }: { settingsOpen: boolean; 
   }, []);
 
   useEffect(() => watchExternalEngines(window.anycode, (available, engineIds) => {
-    if (available && (welcomeEngineRef.current === "core" || !engineIds.includes(welcomeEngineRef.current))) {
+    if (available && !engineIds.includes(welcomeEngineRef.current)) {
       welcomeEngineRef.current = firstExternalEngine(engineIds);
     }
     hasExternalEngineRef.current = available;

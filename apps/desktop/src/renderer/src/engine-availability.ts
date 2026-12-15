@@ -60,6 +60,11 @@ export function refreshEngineAvailability(bridge: {
   return request;
 }
 
+/** OpenCode remains available for explicit selection only. */
+export function isWelcomeEngine(id: string): id is "codex" | "claude" {
+  return id === "codex" || id === "claude";
+}
+
 /** Subscribe before reading so a login/install completion cannot be missed. */
 export function watchExternalEngines(
   bridge: {
@@ -83,7 +88,7 @@ export function watchExternalEngines(
       }
     };
     void bridge.listAvailableEngines().then(
-      ({ engineIds, claudeOrchestrateEnabled }) => settle(engineIds, engineIds.some((engine) => engine !== "core"), claudeOrchestrateEnabled === true),
+      ({ engineIds, claudeOrchestrateEnabled }) => settle(engineIds, engineIds.some(isWelcomeEngine), claudeOrchestrateEnabled === true),
       () => settle([], false),
     );
   };
