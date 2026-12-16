@@ -7,6 +7,17 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.127] - 2026-12-16
+
+### Changed
+
+- Sidebar rows show the worktree as a branch glyph with its id; the full id, branch and path are in the tooltip. Next to a worktree, the `agent` tag is shown as a glyph. While a task has background work, its row shows one combined counter and hides these tags until the work ends; the tooltip still lists agents and commands separately.
+
+### Fixed
+
+- Closing a tab no longer freezes the app for a second or more with a large history. The session list no longer scans all history; the first start after the update rebuilds this data once.
+- Sidebar task titles stay readable next to the agent and worktree tags instead of shrinking to a single character.
+
 ## [0.0.126] - 2026-12-15
 
 ### Changed
