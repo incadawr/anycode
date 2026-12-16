@@ -1001,7 +1001,7 @@ describe("SqlitePersistenceAdapter", () => {
       (migrated.prepare("SELECT version FROM schema_migrations ORDER BY version").all() as { version: number }[]).map(
         ({ version }) => version,
       ),
-    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]);
+    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
     expect(
       migrated.prepare(
         `SELECT project_root, continuation_pending, worktree_exit_notice_pending, worktree_cleanup_branch
@@ -1072,7 +1072,7 @@ describe("SqlitePersistenceAdapter", () => {
       (migrated.prepare("SELECT version FROM schema_migrations ORDER BY version").all() as { version: number }[]).map(
         ({ version }) => version,
       ),
-    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]);
+    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
     expect(
       (migrated.prepare("PRAGMA table_info(sessions)").all() as { name: string }[]).map(({ name }) => name),
     ).toEqual(expect.arrayContaining(["connection_id"]));
@@ -1125,7 +1125,7 @@ describe("SqlitePersistenceAdapter", () => {
       (migrated.prepare("SELECT version FROM schema_migrations ORDER BY version").all() as { version: number }[]).map(
         ({ version }) => version,
       ),
-    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]);
+    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
     expect(
       (migrated.prepare("PRAGMA table_info(sessions)").all() as { name: string }[]).map(({ name }) => name),
     ).toEqual(expect.arrayContaining(["codex_profile_id"]));
@@ -1203,7 +1203,7 @@ describe("SqlitePersistenceAdapter", () => {
       (migrated.prepare("SELECT version FROM schema_migrations ORDER BY version").all() as { version: number }[]).map(
         ({ version }) => version,
       ),
-    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]);
+    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
     migrated.close();
   });
 
@@ -1258,7 +1258,7 @@ describe("SqlitePersistenceAdapter", () => {
       (migrated.prepare("SELECT version FROM schema_migrations ORDER BY version").all() as { version: number }[]).map(
         ({ version }) => version,
       ),
-    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]);
+    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
     expect(
       (migrated.prepare("PRAGMA table_info(sessions)").all() as { name: string }[]).map(({ name }) => name),
     ).toEqual(expect.arrayContaining(["parent_session_id", "spawn_tool_call_id"]));
@@ -1605,7 +1605,7 @@ describe("SqlitePersistenceAdapter", () => {
       (migrated.prepare("SELECT version FROM schema_migrations ORDER BY version").all() as { version: number }[]).map(
         ({ version }) => version,
       ),
-    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]);
+    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]);
     migrated.close();
   });
 
@@ -3960,6 +3960,166 @@ describe("SqlitePersistenceAdapter — session delete", () => {
       // …and the sidebar read of the same row agrees (one rule, both directions):
       expect((await adapter.listRootSessions()).find((s) => s.id === "meta")!.updatedAt).toBe(now - 30 * dayMs);
       await adapter.close();
+    });
+  });
+
+  describe("— stored last history activity (GitHub #134)", () => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const rawDb = (adapter: SqlitePersistenceAdapter): DatabaseSync => (adapter as unknown as { db: DatabaseSync }).db!;
+    // The pre-#134 rule, evaluated directly: the oracle the stored value must equal.
+    const legacyActivity = (db: DatabaseSync): Record<string, number> => Object.fromEntries(
+      (db.prepare(`SELECT s.id, COALESCE((SELECT MAX(json_extract(h.data, '$.createdAt')) FROM history_items h WHERE h.session_id = s.id), s.updated_at) AS a
+        FROM sessions s`).all() as Array<{ id: string; a: number }>).map((row) => [row.id, row.a]));
+    const storedActivity = (db: DatabaseSync): Record<string, number> => Object.fromEntries(
+      (db.prepare(`SELECT s.id, COALESCE((SELECT last_item_at FROM session_history_activity a WHERE a.session_id = s.id), s.updated_at) AS a
+        FROM sessions s`).all() as Array<{ id: string; a: number }>).map((row) => [row.id, row.a]));
+    const turnError = (id: string, createdAt: number) => ({
+      kind: "turn_error" as const, id, createdAt, turnId: `t-${id}`, engine: "core", model: "m", error: { name: "E", message: "x" },
+    });
+
+    // Every history writer path, each leaving last activity ≠ updated_at, and
+    // the two shapes where "createdAt of the highest seq row" is NOT the max:
+    // a compaction whose summary is newer than the kept tail, and a turn error
+    // newer than history rewritten after it.
+    async function seed(adapter: SqlitePersistenceAdapter, now: number): Promise<void> {
+      const backdate = (id: string): void => { rawDb(adapter).prepare("UPDATE sessions SET updated_at = ? WHERE id = ?").run(now - 60 * dayMs, id); };
+      const at = (days: number): number => now - days * dayMs;
+      for (const [id, workspace] of [["appended", "/a"], ["compacted", "/a"], ["errored", "/a"], ["rewound", "/b"], ["meta", "/b"], ["quiet", "/b"]] as const) {
+        await adapter.createSession({ id, workspace, model: "m", mode: "build" });
+        backdate(id);
+      }
+      await adapter.appendHistory("appended", [makeItem({ id: "a1", createdAt: at(5) }), makeItem({ id: "a2", createdAt: at(4) })]);
+      await adapter.appendHistory("compacted", [makeItem({ id: "c1", createdAt: at(9) }), makeItem({ id: "c2", createdAt: at(8) })]);
+      await adapter.replaceHistory("compacted", [makeItem({ id: "sum", kind: "compact_summary", createdAt: at(3) } as Partial<HistoryItem>), makeItem({ id: "c2", createdAt: at(8) })]);
+      await adapter.appendHistory("errored", [makeItem({ id: "e1", createdAt: at(10) })]);
+      await adapter.appendTurnError("errored", turnError("err", at(2)));
+      await adapter.replaceHistory("errored", [makeItem({ id: "e1", createdAt: at(10) })]);
+      await adapter.appendHistory("rewound", [makeItem({ id: "r1", createdAt: at(7) }), makeItem({ id: "r2", createdAt: at(1) })]);
+      await adapter.restoreHistoryAndTurnErrors("rewound", [makeItem({ id: "r1", createdAt: at(7) })]);
+      await adapter.appendHistory("meta", [makeItem({ id: "m1", createdAt: at(6) })]);
+      await adapter.touchSession("meta", { title: "renamed now" });
+      rawDb(adapter).prepare("UPDATE sessions SET updated_at = ? WHERE id = 'quiet'").run(at(4.5));
+    }
+
+    it("the stored value equals the full history scan after every writer path", async () => {
+      const adapter = new SqlitePersistenceAdapter(":memory:");
+      const now = Date.now();
+      await seed(adapter, now);
+      expect(storedActivity(rawDb(adapter))).toEqual(legacyActivity(rawDb(adapter)));
+      // A raw INSERT (fixture, or an older build sharing the file) is covered by
+      // the trigger; a row with no createdAt or non-JSON data neither fails nor counts.
+      const insert = rawDb(adapter).prepare("INSERT INTO history_items (session_id, item_id, data) VALUES (?, ?, ?)");
+      insert.run("quiet", "raw", JSON.stringify(makeItem({ id: "raw", createdAt: now - dayMs / 2 })));
+      insert.run("meta", "no-time", JSON.stringify({ id: "no-time", message: { role: "user", content: "x" } }));
+      insert.run("rewound", "garbage", "not json");
+      expect(storedActivity(rawDb(adapter)).quiet).toBe(now - dayMs / 2);
+      rawDb(adapter).prepare("DELETE FROM history_items WHERE item_id = 'garbage'").run(); // the oracle cannot parse it
+      expect(storedActivity(rawDb(adapter))).toEqual(legacyActivity(rawDb(adapter)));
+      await adapter.close();
+    });
+
+    it("listRootSessions order and updatedAt are unchanged, with and without perWorkspaceLimit", async () => {
+      const adapter = new SqlitePersistenceAdapter(":memory:");
+      const now = Date.now();
+      await seed(adapter, now);
+      const expected = ["errored", "compacted", "appended", "quiet", "meta", "rewound"];
+      const list = await adapter.listRootSessions();
+      expect(list.map((s) => s.id)).toEqual(expected);
+      const legacy = legacyActivity(rawDb(adapter));
+      for (const session of list) expect(session.updatedAt).toBe(legacy[session.id]);
+      expect((await adapter.listRootSessions({ perWorkspaceLimit: 2 })).map((s) => s.id)).toEqual(["errored", "compacted", "quiet", "meta"]);
+      expect((await adapter.listRootSessions({ perWorkspaceLimit: 2, limit: 3 })).map((s) => s.id)).toEqual(["errored", "compacted", "quiet"]);
+      expect((await adapter.listSessionsOlderThan("/b", now - 5 * dayMs)).map((s) => s.id)).toEqual(["meta", "rewound"]);
+      await adapter.close();
+    });
+
+    it("listRootSessions never reads history_items", async () => {
+      const adapter = new SqlitePersistenceAdapter(":memory:");
+      await seed(adapter, Date.now());
+      const prepared: string[] = [];
+      const original = DatabaseSync.prototype.prepare;
+      const spy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string) {
+        prepared.push(sql);
+        return original.call(this, sql);
+      });
+      try {
+        await adapter.listRootSessions();
+        await adapter.listRootSessions({ perWorkspaceLimit: 2 });
+        await adapter.listSessionsOlderThan("/a", Date.now());
+      } finally {
+        spy.mockRestore();
+      }
+      expect(prepared.length).toBe(3);
+      for (const sql of prepared) {
+        expect(sql).not.toMatch(/history_items|json_extract/);
+        // One indexed lookup of the activity row per query, never a correlated re-search.
+        const plan = (rawDb(adapter).prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as Array<{ detail: string }>).map((row) => row.detail);
+        expect(plan.filter((detail) => /session_history_activity/.test(detail))).toHaveLength(1);
+        expect(plan.join("\n")).not.toMatch(/CORRELATED.*session_history_activity|session_history_activity[^\n]*CORRELATED/);
+      }
+      await adapter.close();
+    });
+
+    it("an old build's runtime switch (all history deleted, no refresh) falls back to updated_at like the scan did", async () => {
+      const adapter = new SqlitePersistenceAdapter(":memory:");
+      const now = Date.now();
+      await adapter.createSession({ id: "switched", workspace: "/w", model: "m", mode: "build" });
+      await adapter.appendHistory("switched", [makeItem({ id: "old", createdAt: now - 90 * dayMs })]);
+      // What a v39 commitRuntimeSwitch / empty replaceHistory does, without refreshHistoryActivity:
+      rawDb(adapter).prepare("DELETE FROM history_items WHERE session_id = ? AND COALESCE(json_extract(data,'$.kind'),'') != 'turn_error'").run("switched");
+      rawDb(adapter).prepare("UPDATE sessions SET updated_at = ? WHERE id = ?").run(now - dayMs, "switched");
+      expect(storedActivity(rawDb(adapter))).toEqual(legacyActivity(rawDb(adapter)));
+      expect((await adapter.listRootSessions()).find((s) => s.id === "switched")!.updatedAt).toBe(now - dayMs);
+      expect(await adapter.listSessionsOlderThan("/w", now - 7 * dayMs)).toEqual([]);
+      await adapter.close();
+    });
+
+    it("migration 40 skips malformed and timeless rows and rebuilds a stale table from scratch", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "anycode-activity-"));
+      const path = join(dir, "test.sqlite");
+      const setup = new SqlitePersistenceAdapter(path);
+      for (const id of ["mixed", "timeless", "empty"]) await setup.createSession({ id, workspace: "/w", model: "m", mode: "build" });
+      await setup.createSession({ id: "child", workspace: "/w", model: "m", mode: "build", parentSessionId: "mixed", spawnToolCallId: "spawn" });
+      await setup.close();
+      const raw = new DatabaseSync(path);
+      const insert = raw.prepare("INSERT INTO history_items (session_id, item_id, data) VALUES (?, ?, ?)");
+      insert.run("mixed", "v1", JSON.stringify(makeItem({ id: "v1", createdAt: 1000 })));
+      insert.run("mixed", "v2", JSON.stringify(makeItem({ id: "v2", createdAt: 3000 })));
+      insert.run("mixed", "bad", "not json");
+      insert.run("mixed", "nt", JSON.stringify({ id: "nt", message: { role: "user", content: "x" } }));
+      insert.run("timeless", "bad", "{broken");
+      insert.run("timeless", "nt", JSON.stringify({ id: "nt", message: { role: "user", content: "x" } }));
+      insert.run("child", "bad", "not json");
+      raw.prepare("UPDATE sessions SET updated_at = 500").run();
+      // Back to v39 with a STALE derived row left behind: the rerun must drop it.
+      raw.exec("DROP TRIGGER raise_session_history_activity; DROP TRIGGER clear_session_history_activity; DROP TRIGGER delete_session_history_activity; DELETE FROM schema_migrations WHERE version = 40");
+      raw.prepare("INSERT OR REPLACE INTO session_history_activity (session_id, last_item_at) VALUES ('timeless', 9999), ('empty', 9999)").run();
+      raw.close();
+      const adapter = new SqlitePersistenceAdapter(path);
+      const list = await adapter.listRootSessions();
+      expect(Object.fromEntries(list.map((s) => [s.id, s.updatedAt]))).toEqual({ mixed: 3000, timeless: 500, empty: 500 });
+      expect(rawDb(adapter).prepare("SELECT session_id, last_item_at FROM session_history_activity ORDER BY session_id").all())
+        .toEqual([{ session_id: "mixed", last_item_at: 3000 }]);
+      await adapter.close();
+      await rm(dir, { recursive: true, force: true });
+    });
+
+    it("migration 40 backfills the stored value from existing history, and deleting a session drops its row", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "anycode-activity-"));
+      const path = join(dir, "test.sqlite");
+      const setup = new SqlitePersistenceAdapter(path);
+      await seed(setup, Date.now());
+      await setup.close();
+      const raw = new DatabaseSync(path);
+      raw.exec("DROP TRIGGER delete_session_history_activity; DROP TRIGGER raise_session_history_activity; DROP TRIGGER clear_session_history_activity; DROP TABLE session_history_activity; DELETE FROM schema_migrations WHERE version = 40");
+      raw.close();
+      const adapter = new SqlitePersistenceAdapter(path);
+      await adapter.listRootSessions();
+      expect(storedActivity(rawDb(adapter))).toEqual(legacyActivity(rawDb(adapter)));
+      await adapter.deleteSession("appended");
+      expect(rawDb(adapter).prepare("SELECT COUNT(*) AS n FROM session_history_activity WHERE session_id = 'appended'").get()).toMatchObject({ n: 0 });
+      await adapter.close();
+      await rm(dir, { recursive: true, force: true });
     });
   });
 

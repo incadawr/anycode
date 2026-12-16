@@ -569,6 +569,37 @@ const MIGRATIONS: readonly Migration[] = [
       END`,
     "UPDATE sessions SET core_reasoning_effort_json=core_reasoning_effort_json WHERE core_reasoning_effort_json IS NOT NULL",
   ] },
+  // GitHub #134: the newest history `createdAt` per session, stored so the
+  // activity rule (SESSION_LAST_ACTIVITY_SQL) is one primary-key lookup instead
+  // of a JSON parse of every history row on every sidebar refresh. A side table,
+  // not a `sessions` column, so the session schema (and the CLI's fail-closed
+  // column admission) is unchanged. No row = no history item with a createdAt.
+  // Triggers keep it current for every writer, including raw SQL and older
+  // builds sharing the file: an insert raises it; deleting a session's LAST
+  // history row drops it (an old build's runtime switch or empty replace then
+  // falls back to updated_at exactly like the scan did). Partial rewrites in
+  // this adapter recompute one session exactly (refreshHistoryActivity).
+  // Malformed `data` is skipped, never fatal: one bad row must not block open.
+  // The table is cleared before the backfill so the pass is a full rebuild.
+  { version: 40, statements: [
+    `CREATE TABLE IF NOT EXISTS session_history_activity (session_id TEXT PRIMARY KEY, last_item_at INTEGER NOT NULL)`,
+    `DELETE FROM session_history_activity`,
+    `INSERT INTO session_history_activity (session_id, last_item_at)
+      SELECT session_id, MAX(CASE WHEN json_valid(data) THEN json_extract(data, '$.createdAt') END) AS newest FROM history_items
+      GROUP BY session_id HAVING newest IS NOT NULL`,
+    `CREATE TRIGGER IF NOT EXISTS delete_session_history_activity AFTER DELETE ON sessions BEGIN
+      DELETE FROM session_history_activity WHERE session_id = OLD.id;
+    END`,
+    `CREATE TRIGGER IF NOT EXISTS raise_session_history_activity AFTER INSERT ON history_items
+      WHEN json_valid(NEW.data) AND json_extract(NEW.data, '$.createdAt') IS NOT NULL BEGIN
+      INSERT INTO session_history_activity (session_id, last_item_at) VALUES (NEW.session_id, json_extract(NEW.data, '$.createdAt'))
+        ON CONFLICT(session_id) DO UPDATE SET last_item_at = MAX(last_item_at, excluded.last_item_at);
+    END`,
+    `CREATE TRIGGER IF NOT EXISTS clear_session_history_activity AFTER DELETE ON history_items
+      WHEN NOT EXISTS (SELECT 1 FROM history_items WHERE session_id = OLD.session_id) BEGIN
+      DELETE FROM session_history_activity WHERE session_id = OLD.session_id;
+    END`,
+  ] },
 ];
 
 /**
@@ -608,9 +639,29 @@ function touchSessionActivity(db: DatabaseSync, sessionId: string, items: readon
  * the shipped monotonic `updated_at` (touchSessionActivity + migration 17);
  * this expression only narrows the read when a metadata touchSession stamped
  * the row AFTER the last history record. `s` must alias the sessions table.
+ *
+ * The value is MAX(history createdAt) for the session, read from the stored
+ * session_history_activity row (migration 40) — never a scan of history_items,
+ * which blocked the main process for seconds on large databases (GitHub #134).
  */
-const SESSION_LAST_ACTIVITY_SQL =
+const SESSION_LAST_ACTIVITY_SQL = "COALESCE(a.last_item_at, s.updated_at)";
+/** The join SESSION_LAST_ACTIVITY_SQL reads: at most one row per session (primary key), looked up once. */
+const SESSION_ACTIVITY_JOIN = "LEFT JOIN session_history_activity a ON a.session_id = s.id";
+
+/** The same rule for read-only preflight of a database not yet at migration 40 (no join). */
+const LEGACY_SESSION_LAST_ACTIVITY_SQL =
   "COALESCE((SELECT MAX(json_extract(h.data, '$.createdAt')) FROM history_items h WHERE h.session_id = s.id), s.updated_at)";
+
+/**
+ * After history rows were deleted or rewritten: recompute one session's value
+ * exactly (inserts alone are covered by the raise_session_history_activity trigger).
+ */
+function refreshHistoryActivity(db: DatabaseSync, sessionId: string): void {
+  db.prepare("DELETE FROM session_history_activity WHERE session_id = ?").run(sessionId);
+  db.prepare(`INSERT INTO session_history_activity (session_id, last_item_at)
+    SELECT session_id, MAX(CASE WHEN json_valid(data) THEN json_extract(data, '$.createdAt') END) AS newest FROM history_items WHERE session_id = ?
+    GROUP BY session_id HAVING newest IS NOT NULL`).run(sessionId);
+}
 
 class RollbackFailure extends AggregateError {}
 
@@ -1146,7 +1197,10 @@ function cliPreflightRows(db: DatabaseSync, opts: { id?: string; workspace?: str
       (version >= 3 && (!names.has("engine_id") || !names.has("external_session_ref"))) ||
       (version >= 16 && !names.has("parent_session_id"))) throw new Error("Session database schema is incomplete; cannot open safely.");
   const parent = names.has("parent_session_id") ? "s.parent_session_id IS NULL" : "1=1";
-  let sql = `SELECT s.*, ${SESSION_LAST_ACTIVITY_SQL} AS last_activity FROM sessions s WHERE ${parent}`;
+  const stored = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_history_activity'").get() !== undefined;
+  let sql = stored
+    ? `SELECT s.*, ${SESSION_LAST_ACTIVITY_SQL} AS last_activity FROM sessions s ${SESSION_ACTIVITY_JOIN} WHERE ${parent}`
+    : `SELECT s.*, ${LEGACY_SESSION_LAST_ACTIVITY_SQL} AS last_activity FROM sessions s WHERE ${parent}`;
   const params: (string | number)[] = [];
   if (opts.id !== undefined) { sql += " AND s.id = ?"; params.push(opts.id); }
   if (opts.workspace !== undefined) { sql += " AND s.workspace = ?"; params.push(opts.workspace); }
@@ -1497,6 +1551,7 @@ export class SqlitePersistenceAdapter implements PersistencePort, CheckpointStor
       if (replace) db.prepare("DELETE FROM history_items WHERE session_id=? AND COALESCE(json_extract(data,'$.kind'),'')!='turn_error'").run(sessionId);
       const insert = db.prepare("INSERT INTO history_items(session_id,item_id,data) VALUES(?,?,?)");
       for (const item of items) insert.run(sessionId,item.id,JSON.stringify(item));
+      if (replace) refreshHistoryActivity(db,sessionId);
       this.mergeRuntimeHistoryInDb(db,sessionId,segmentId,items);
     },"immediate");
   }
@@ -1518,6 +1573,7 @@ export class SqlitePersistenceAdapter implements PersistencePort, CheckpointStor
       db.prepare("INSERT INTO runtime_handoffs VALUES(?,?,?,?)").run(sessionId,next.id,record.handoff.id,JSON.stringify(record.handoff));
       // Context belongs only to the new segment. The canonical display rows above remain intact.
       db.prepare("DELETE FROM history_items WHERE session_id=? AND COALESCE(json_extract(data,'$.kind'),'')!='turn_error'").run(sessionId);
+      refreshHistoryActivity(db,sessionId);
       const coreSelection = coreReasoningEffortSchema.safeParse({ effort: next.selected.effort ?? "off",
         model: next.selected.model, connectionId: next.connectionId ?? source.connection_id ?? undefined });
       const changed = db.prepare(`UPDATE sessions SET engine_id=?,model=?,mode=?,external_session_ref=?,connection_id=COALESCE(?,connection_id),codex_profile_id=?,codex_fast=NULL,
@@ -1682,15 +1738,16 @@ export class SqlitePersistenceAdapter implements PersistencePort, CheckpointStor
     const params: (string | number)[] = [];
     let sql: string;
     if (opts?.perWorkspaceLimit !== undefined) {
+      // last_activity is computed once in the innermost query; the window ranks that column.
       sql = `SELECT * FROM (
-        SELECT s.*, (SELECT user_title FROM session_user_titles WHERE session_id = s.id) AS user_title, ${SESSION_LAST_ACTIVITY_SQL} AS last_activity,
-          ROW_NUMBER() OVER (PARTITION BY COALESCE(s.project_root, s.workspace) ORDER BY ${SESSION_LAST_ACTIVITY_SQL} DESC) AS rn
-        FROM sessions s WHERE s.parent_session_id IS NULL`;
+        SELECT r.*, ROW_NUMBER() OVER (PARTITION BY COALESCE(r.project_root, r.workspace) ORDER BY r.last_activity DESC) AS rn
+        FROM (SELECT s.*, (SELECT user_title FROM session_user_titles WHERE session_id = s.id) AS user_title, ${SESSION_LAST_ACTIVITY_SQL} AS last_activity
+          FROM sessions s ${SESSION_ACTIVITY_JOIN} WHERE s.parent_session_id IS NULL`;
       if (opts.workspace !== undefined) {
         sql += " AND s.workspace = ?";
         params.push(opts.workspace);
       }
-      sql += ") WHERE rn <= ?";
+      sql += ") r) WHERE rn <= ?";
       params.push(opts.perWorkspaceLimit);
       sql += " ORDER BY last_activity DESC";
       if (opts.limit !== undefined) {
@@ -1698,7 +1755,7 @@ export class SqlitePersistenceAdapter implements PersistencePort, CheckpointStor
         params.push(opts.limit);
       }
     } else {
-      sql = `SELECT s.*, (SELECT user_title FROM session_user_titles WHERE session_id = s.id) AS user_title, ${SESSION_LAST_ACTIVITY_SQL} AS last_activity FROM sessions s WHERE s.parent_session_id IS NULL`;
+      sql = `SELECT s.*, (SELECT user_title FROM session_user_titles WHERE session_id = s.id) AS user_title, ${SESSION_LAST_ACTIVITY_SQL} AS last_activity FROM sessions s ${SESSION_ACTIVITY_JOIN} WHERE s.parent_session_id IS NULL`;
       if (opts?.workspace !== undefined) {
         sql += " AND s.workspace = ?";
         params.push(opts.workspace);
@@ -1746,7 +1803,7 @@ export class SqlitePersistenceAdapter implements PersistencePort, CheckpointStor
   async loadCliCoreRootSnapshot(id: string): Promise<{ session: SessionMeta; history: HistoryItem[] } | null> {
     return this.transaction((db) => {
       assertCliSchemaCompatible(db);
-      const row = db.prepare(`SELECT s.*, ${SESSION_LAST_ACTIVITY_SQL} AS last_activity FROM sessions s WHERE s.id = ? AND s.parent_session_id IS NULL`).get(id) as (SessionRow & {last_activity:number}) | undefined;
+      const row = db.prepare(`SELECT s.*, ${SESSION_LAST_ACTIVITY_SQL} AS last_activity FROM sessions s ${SESSION_ACTIVITY_JOIN} WHERE s.id = ? AND s.parent_session_id IS NULL`).get(id) as (SessionRow & {last_activity:number}) | undefined;
       if (!row) return null;
       const session = rowToSessionMeta({...row,updated_at:row.last_activity});
       if ((session.engineId !== undefined && session.engineId !== "core") || session.externalSessionRef !== undefined) {
@@ -2209,6 +2266,7 @@ export class SqlitePersistenceAdapter implements PersistencePort, CheckpointStor
       for (const item of items) {
         stmt.run(sessionId, item.id, JSON.stringify(item));
       }
+      refreshHistoryActivity(db, sessionId);
       touchSessionActivity(db, sessionId, items);
     });
   }
@@ -2280,6 +2338,7 @@ export class SqlitePersistenceAdapter implements PersistencePort, CheckpointStor
       }
       const remove = db.prepare("DELETE FROM history_items WHERE session_id = ? AND item_id = ? AND json_extract(data, '$.kind') = 'turn_error'");
       for (const record of removed) remove.run(sessionId, record.id);
+      refreshHistoryActivity(db, sessionId);
       touchSessionActivity(db, sessionId, history);
       return removed.map((record) => record.id);
     });
@@ -2868,12 +2927,13 @@ export class SqlitePersistenceAdapter implements PersistencePort, CheckpointStor
     // with listRootSessions.
     const rows = db
       .prepare(
-        `SELECT s.*
-           FROM sessions s
-          WHERE COALESCE(s.project_root, s.workspace) = ?
-            AND s.parent_session_id IS NULL
-            AND ${SESSION_LAST_ACTIVITY_SQL} < ?
-          ORDER BY ${SESSION_LAST_ACTIVITY_SQL} DESC`,
+        `SELECT * FROM (
+           SELECT s.*, ${SESSION_LAST_ACTIVITY_SQL} AS last_activity
+             FROM sessions s ${SESSION_ACTIVITY_JOIN}
+            WHERE COALESCE(s.project_root, s.workspace) = ?
+              AND s.parent_session_id IS NULL)
+          WHERE last_activity < ?
+          ORDER BY last_activity DESC`,
       )
       .all(workspace, cutoffMs) as unknown as SessionRow[];
     return rows.map(rowToSessionMeta);
