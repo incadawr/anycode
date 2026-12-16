@@ -25,7 +25,7 @@ import { pendingResumeRowSets, resumeWithMarker, usePendingResumes } from "../pe
 import { ConfirmDialog } from "./ConfirmDialog.js";
 import { highlight } from "./highlight.js";
 import { MenuSurface, MenuRow, CountPill, IconButton, SearchInput, Toast } from "../ui/index.js";
-import { ArrowUp, Check, Chevron, Collapse, CommandPrompt, Cube, Dot, Ellipsis, Folder, Gear, Plus, Robot, Spinner, Trash, X } from "./icons.js";
+import { ArrowUp, Check, Chevron, Collapse, CommandPrompt, Cube, Dot, Ellipsis, Folder, Gear, GitBranch, Plus, Robot, Spinner, Trash, X } from "./icons.js";
 import { AGENT_PROJECT_ESCALATION_LABEL, AGENT_PROJECT_SWITCH_LABEL } from "./project-agent-switch.js";
 import { AccountBudgetCard } from "./AccountBudgetCard.js";
 
@@ -126,15 +126,36 @@ export function rowNameDetails(row: { openedByAgent?: boolean; engineId?: string
  * only when non-zero, sharing one slowly rotating ring. The glyphs are decorative, the row's aria-label carries the meaning.
  */
 function BackgroundWorkBadge({ agents, tasks }: { agents: number; tasks: number }) {
+  // #135: a 264px row has room for one group only. The glyph says whether agents are among the work, the number is the total;
+  // the tooltip and the row's aria-label keep agents and commands apart.
   return (
     <CountPill
       busy
+      className="sidebar-row-background"
       title={backgroundWorkSummary(agents, tasks) ?? undefined}
       items={[
-        { id: "agents", icon: <Robot width={13} height={13} />, count: agents },
-        { id: "commands", icon: <CommandPrompt width={14} height={14} />, count: tasks },
+        agents > 0
+          ? { id: "agents", icon: <Robot width={13} height={13} />, count: agents + tasks }
+          : { id: "commands", icon: <CommandPrompt width={14} height={14} />, count: tasks },
       ]}
     />
+  );
+}
+
+/**
+ * #135: the worktree chip is the first thing a row gives up when space is short —
+ * the id truncates down to the bare branch glyph; the tooltip keeps the full identity.
+ */
+function WorktreeChip({ worktree }: { worktree: { id: string; branch: string; path: string } }) {
+  return (
+    <span
+      className="sidebar-row-worktree"
+      title={`Worktree ${worktree.id}\n${worktree.branch}\n${worktree.path}`}
+      aria-label={`Worktree ${worktree.id}, branch ${worktree.branch}`}
+    >
+      <GitBranch className="sidebar-row-chip-icon" />
+      <span className="sidebar-row-worktree-id">{worktree.id}</span>
+    </span>
   );
 }
 
@@ -1396,17 +1417,14 @@ export function Sidebar({
                           onKeyDown={event => { if (event.key === "F2") { event.preventDefault(); onRenameRequest(row); } }}
                         >
                           <span className="sidebar-row-title">{highlight(row.title, ranges)}</span>
-                          {row.openedByAgent === true && <span className="sidebar-row-agent" title="Opened by an agent">agent</span>}
-                          {row.engineId !== undefined && <Cube className="sidebar-row-engine" aria-label={`Engine: ${row.engineId === "acp" ? "OpenCode (ACP)" : row.engineId}`} />}
-                          {row.worktree && (
-                            <span
-                              className="sidebar-row-worktree"
-                              title={`${row.worktree.branch}\n${row.worktree.path}`}
-                              aria-label={`Worktree ${row.worktree.id}, branch ${row.worktree.branch}`}
-                            >
-                              WT · {row.worktree.id}
+                          {row.openedByAgent === true && (
+                            // #135: next to a worktree chip the 264px row has no room for the word and a readable title.
+                            <span className={`sidebar-row-agent${row.worktree ? " sidebar-row-agent-compact" : ""}`} title="Opened by an agent">
+                              {row.worktree ? <Robot className="sidebar-row-chip-icon" /> : "agent"}
                             </span>
                           )}
+                          {row.engineId !== undefined && <Cube className="sidebar-row-engine" aria-label={`Engine: ${row.engineId === "acp" ? "OpenCode (ACP)" : row.engineId}`} />}
+                          {row.worktree && <WorktreeChip worktree={row.worktree} />}
                           {backgroundAgents + backgroundTasks > 0 && <BackgroundWorkBadge agents={backgroundAgents} tasks={backgroundTasks} />}
                           <RowStatusIndicator kind={statusKind} />
                         </button>
@@ -1439,15 +1457,7 @@ export function Sidebar({
                       >
                         <span className="sidebar-row-title">{highlight(row.title, ranges)}</span>
                         {row.engineId !== undefined && <Cube className="sidebar-row-engine" aria-label={`Engine: ${row.engineId === "acp" ? "OpenCode (ACP)" : row.engineId}`} />}
-                        {row.worktree && (
-                          <span
-                            className="sidebar-row-worktree"
-                            title={`${row.worktree.branch}\n${row.worktree.path}`}
-                            aria-label={`Worktree ${row.worktree.id}, branch ${row.worktree.branch}`}
-                          >
-                            WT · {row.worktree.id}
-                          </span>
-                        )}
+                        {row.worktree && <WorktreeChip worktree={row.worktree} />}
                         {/* Armed resume placeholder: the session's tab has not
                             been published yet — the row stays visible but
                             inert, with the shared spinner in the age slot. */}

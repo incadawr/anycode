@@ -904,6 +904,7 @@ body {
 }
 
 .sidebar-row {
+  container: sidebar-row / inline-size;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -955,9 +956,11 @@ body {
   color: var(--text-3);
 }
 
+/* #135: the title sizes from its text and never drops below a readable floor;
+   the chips carry a far larger flex-shrink, so they give way first. */
 .sidebar-row-title {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 auto;
+  min-width: 8ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -992,9 +995,23 @@ body {
   height: 12px;
 }
 
+/* Next to a worktree chip `agent` collapses to a bare glyph, like the engine
+   cube beside it (the word stays in the tooltip). */
+.sidebar-row-agent-compact {
+  display: flex;
+  padding: 0;
+  border: none;
+}
+
+/* The worktree chip shrinks first: its id truncates down to the bare branch
+   glyph (the floor is the glyph + padding + border); the tooltip keeps the id,
+   branch and path. */
 .sidebar-row-worktree {
-  flex-shrink: 1;
-  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 1000;
+  min-width: calc(12px + 2 * var(--sp-1) + 2px);
   max-width: 7.5rem;
   overflow: hidden;
   padding: 1px var(--sp-1);
@@ -1003,8 +1020,46 @@ body {
   color: var(--text-3);
   font-size: var(--fs-2xs);
   line-height: 1.2;
-  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.sidebar-row-worktree-id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-row-chip-icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+
+/* A row with background work spends its spare width on the counter: the counter
+   sits tighter, and the agent tag, engine and worktree step aside while the work
+   runs (the row's aria-label keeps all of them). */
+.sidebar-row-background {
+  gap: var(--sp-1);
+  padding-inline: var(--sp-1);
+}
+
+.sidebar-row:has(> .sidebar-row-background) > :is(.sidebar-row-agent, .sidebar-row-engine, .sidebar-row-worktree) {
+  display: none;
+}
+
+/* Narrower than the default sidebar even the glyph floors do not fit beside a
+   readable title: the worktree chip goes (open rows keep it in their aria-label),
+   the title floor drops to 7ch (still 6 characters and the ellipsis), and the
+   background counter loses its ring (its count and tooltip stay). */
+@container sidebar-row (width < 9.25rem) {
+  .sidebar-row-worktree,
+  .sidebar-row-background .ak-countpill__ring {
+    display: none;
+  }
+
+  .sidebar-row-title {
+    min-width: 7ch;
+  }
 }
 
 .sidebar-row-dot {

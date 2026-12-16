@@ -177,16 +177,15 @@ it("shows only the robot group for an agents-only row", async () => {
   } finally { await cleanup(); }
 });
 
-it("shows both groups inside one pill with one ring", async () => {
+it("folds agents and commands into one robot group with the total and one ring (#135: a row has room for one group)", async () => {
   const { container, cleanup } = await mountWithStatus(2, 1);
   try {
     const row = container.querySelector<HTMLButtonElement>(".sidebar-row-open")!;
     expect(row.querySelectorAll(".ak-countpill")).toHaveLength(1);
     expect(row.querySelectorAll(".ak-countpill__ring")).toHaveLength(1);
-    expect(row.querySelectorAll(".ak-countpill__item")).toHaveLength(2);
+    expect(row.querySelectorAll(".ak-countpill__item")).toHaveLength(1);
     expect(row.querySelector(".ak-countpill__item[data-item=agents]")).not.toBeNull();
-    expect(row.querySelector(".ak-countpill__item[data-item=commands]")).not.toBeNull();
-    expect(row.querySelector(".ak-countpill")!.textContent).toBe("21");
+    expect(row.querySelector(".ak-countpill")!.textContent).toBe("3");
     expect(row.getAttribute("aria-label")).toBe("Untitled task, running, 2 background agents, 1 background command");
   } finally { await cleanup(); }
 });
