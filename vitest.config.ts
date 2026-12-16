@@ -10,6 +10,7 @@ export default defineConfig({
       "packages/*/src/**/*.test.ts",
       "packages/*/test/**/*.test.ts",
       "apps/*/src/**/*.test.ts",
+      "apps/acp-agent/test/**/*.test.ts",
       "scripts/**/*.test.ts",
     ],
   },

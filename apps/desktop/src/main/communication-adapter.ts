@@ -15,6 +15,8 @@ import { DEV_ADAPTER_DIR_NAME, PRODUCTION_ADAPTER_DIR_NAME } from "./dev-profile
 
 const MAX_ANCESTOR_WALK = 8;
 const ADAPTER_FILE = "stdio.mjs";
+/** The IDE (ACP) agent bundle, shipped next to the stdio adapter. */
+const ACP_AGENT_FILE = "anycode-acp.mjs";
 
 export interface AdapterSourceProbe {
   /** `process.resourcesPath` in a packaged app. */
@@ -26,13 +28,22 @@ export interface AdapterSourceProbe {
 
 /** Resolves the bundled adapter source, or null when this build does not carry it. */
 export function resolveBundledStdioAdapter(probe: AdapterSourceProbe): string | null {
+  return resolveBundled(probe, ADAPTER_FILE, ["examples", "agent-communication", ADAPTER_FILE]);
+}
+
+/** Resolves the built IDE agent (`apps/acp-agent/dist` in dev), or null when this build does not carry it. */
+export function resolveBundledAcpAgent(probe: AdapterSourceProbe): string | null {
+  return resolveBundled(probe, ACP_AGENT_FILE, ["apps", "acp-agent", "dist", ACP_AGENT_FILE]);
+}
+
+function resolveBundled(probe: AdapterSourceProbe, file: string, devSegments: string[]): string | null {
   if (probe.resourcesPath !== undefined && probe.resourcesPath !== "") {
-    const packaged = join(probe.resourcesPath, "agent-communication", ADAPTER_FILE);
+    const packaged = join(probe.resourcesPath, "agent-communication", file);
     if (probe.exists(packaged)) return packaged;
   }
   let current = resolve(probe.moduleDir);
   for (let depth = 0; depth < MAX_ANCESTOR_WALK; depth += 1) {
-    const candidate = join(current, "examples", "agent-communication", ADAPTER_FILE);
+    const candidate = join(current, ...devSegments);
     if (probe.exists(candidate) && probe.exists(join(current, "packages", "core", "package.json"))) return candidate;
     const parent = dirname(current);
     if (parent === current) break;
@@ -51,9 +62,9 @@ export interface AdapterFs {
  * content differs (idempotent: an identical copy is not rewritten). Returns the
  * stable target path, or null when the source is absent or the copy fails.
  */
-export function ensureStdioAdapterCopy(fs: AdapterFs, source: string | null, targetDir: string): string | null {
+export function ensureStdioAdapterCopy(fs: AdapterFs, source: string | null, targetDir: string, file: string = ADAPTER_FILE): string | null {
   if (source === null) return null;
-  const target = join(targetDir, ADAPTER_FILE);
+  const target = join(targetDir, file);
   try {
     const sourceText = fs.readText(source);
     if (sourceText === null) return null;
@@ -105,4 +116,14 @@ export function stdioAdapterForHost(userData: string, sharesInstalledUserData = 
     exists: existsSync,
   });
   return ensureStdioAdapterCopy(nodeAdapterFs, source, stdioAdapterTargetDir(userData, sharesInstalledUserData));
+}
+
+/** Copies the IDE agent next to the stdio adapter in userData; null when this build does not carry it. */
+export function acpAgentForHost(userData: string, sharesInstalledUserData = false): string | null {
+  const source = resolveBundledAcpAgent({
+    resourcesPath: (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath,
+    moduleDir: dirname(fileURLToPath(import.meta.url)),
+    exists: existsSync,
+  });
+  return ensureStdioAdapterCopy(nodeAdapterFs, source, stdioAdapterTargetDir(userData, sharesInstalledUserData), ACP_AGENT_FILE);
 }

@@ -10,14 +10,14 @@
     "node": ">=22"
   },
   "scripts": {
-    "dev": "electron-vite dev",
-    "build": "electron-vite build",
+    "dev": "node ../acp-agent/scripts/build.mjs && electron-vite dev",
+    "build": "node ../acp-agent/scripts/build.mjs && electron-vite build",
     "smoke:subagent-feed-layout": "node ./scripts/subagent-activity-feed-layout-smoke.mjs",
     "smoke:orchestrate-mode": "node ./scripts/orchestrate-mode-smoke.mjs",
     "smoke:workflow-map": "node ./scripts/workflow-map-smoke.mjs",
     "smoke:preview-loopback": "node ./scripts/preview-loopback-smoke.mjs",
-    "package": "electron-vite build && electron-builder --config electron-builder.yml",
-    "package:dir": "electron-vite build && electron-builder --dir --config electron-builder.yml",
+    "package": "pnpm run build && electron-builder --config electron-builder.yml",
+    "package:dir": "pnpm run build && electron-builder --dir --config electron-builder.yml",
     "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.preload.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "test": "vitest run",
     "postinstall": "node ./scripts/fix-node-pty-perms.mjs"

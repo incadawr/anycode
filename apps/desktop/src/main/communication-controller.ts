@@ -12,6 +12,7 @@
 import { communicationDiscoveryFile, startCommunicationServer, type CloseSessionOutcome, type CommunicationManager, type CommunicationServerOptions, type CreateSessionOutcome, type CreateSessionRequest, type LiveCommunicationConfig } from "./communication-server.js";
 import { createCommunicationBroker, type CommunicationBroker } from "./communication-broker.js";
 import type { CommunicationStatus } from "../shared/communication-config.js";
+import type { SessionOptionsCatalog } from "@anycode/core/sessions-api-contract";
 
 export type { CommunicationStatus };
 
@@ -46,6 +47,10 @@ export interface CommunicationControllerDeps {
   /** Per-project agent switch for a workspace folder; gates list/status/send/create in settings mode. Absent = no project gate. */
   isProjectEnabled?(workspace: string): boolean;
   isProjectEscalationAllowed?(workspace: string): boolean;
+  /** Selector catalog for `list_session_options`. Settings mode only; the env-file mode never gets it. */
+  listSessionOptions?(workspace: string): Promise<SessionOptionsCatalog>;
+  /** Folder-trust gate applied to `list_session_options`, like `create_session`. */
+  isFolderTrusted?(workspace: string): Promise<boolean>;
   agentOpenedSessions?: Set<string>;
   creatorOwnsAdmission?: boolean;
   closeSessionByAgent?(sessionId: string): Promise<CloseSessionOutcome>;
@@ -141,6 +146,8 @@ export function createCommunicationController(deps: CommunicationControllerDeps)
         ...(deps.closeSessionByAgent ? { closeSessionByAgent: (sessionId: string) => deps.closeSessionByAgent!(sessionId) } : {}),
         ...(deps.createSessionByAgent ? { createSessionByAgent: (request: CreateSessionRequest) => deps.createSessionByAgent!(request) } : {}),
         ...(deps.isProjectEscalationAllowed ? { isProjectEscalationAllowed: (workspace: string) => deps.isProjectEscalationAllowed!(workspace) } : {}),
+        ...(deps.isFolderTrusted ? { isFolderTrusted: (workspace: string) => deps.isFolderTrusted!(workspace) } : {}),
+        ...(deps.listSessionOptions ? { listSessionOptions: (workspace: string) => deps.listSessionOptions!(workspace) } : {}),
         ...(deps.isProjectEnabled ? { isProjectEnabled: (workspace: string) => deps.isProjectEnabled!(workspace) } : {}),
         ...(deps.listAgentProjects ? { listAgentProjects: () => deps.listAgentProjects!() } : {}),
         ...(deps.isExternalApprovalEnabled ? { isExternalApprovalEnabled: (sessionId: string) => deps.isExternalApprovalEnabled?.(sessionId) === true } : {}),

@@ -13,6 +13,7 @@ export const COMMUNICATION_SET_PORT_CHANNEL = "anycode:communication-set-port";
 export const COMMUNICATION_REGENERATE_TOKEN_CHANNEL = "anycode:communication-regenerate-token";
 export const COMMUNICATION_COPY_CONFIG_CHANNEL = "anycode:communication-copy-config";
 export const COMMUNICATION_SET_DEFAULT_ACCESS_CHANNEL = "anycode:communication-set-default-access";
+export const COMMUNICATION_SET_AGENT_TASK_APPROVALS_CHANNEL = "anycode:communication-set-agent-task-approvals";
 export const COMMUNICATION_SET_SESSION_ACCESS_CHANNEL = "anycode:communication-set-session-access";
 export const COMMUNICATION_SET_SESSION_HANDLE_CHANNEL = "anycode:communication-set-session-handle";
 /** the per-session External approvals switch. Writable ONLY from this channel (the renderer's trusted UI). */
@@ -55,6 +56,8 @@ export interface CommunicationView {
   missingWorkspaces: string[];
   port: number | null;
   defaultSessionAccess: "off" | "on";
+  /** External approvals default for tasks opened by agents (Settings → Sessions API). */
+  externalApprovalsForAgentTasks: boolean;
   status: CommunicationStatus;
   /** `approvals` is the per-session External approvals switch; always false while `enabled` is false. */
   /**

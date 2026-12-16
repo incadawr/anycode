@@ -54,6 +54,7 @@ export interface CommunicationBridge {
   regenerateToken(): Promise<CommunicationRegenerateResult>;
   copyConfig(client: CommunicationCopyClient): Promise<CommunicationCopyConfigResult>;
   setDefaultAccess(access: "off" | "on"): Promise<CommunicationMutationResult>;
+  setAgentTaskApprovals(enabled: boolean): Promise<CommunicationMutationResult>;
   agentProjectsSetEscalation?(workspace: string, enabled: boolean): Promise<CommunicationMutationResult>;
   agentProjectsOff(key: string): Promise<CommunicationMutationResult>;
 }
@@ -86,6 +87,7 @@ export interface SessionsApiPaneViewProps {
   onAgentProjectOff(key: string): void;
   onAgentProjectEscalation?(key: string, enabled: boolean): void;
   onDefaultAccess(access: "off" | "on"): void;
+  onAgentTaskApprovals(enabled: boolean): void;
   onCopyClient(client: CommunicationCopyClient): void;
   onCopy(client: CommunicationCopyClient, label: string): void;
   onRegenerateAsk(): void;
@@ -233,6 +235,16 @@ export function SessionsApiPaneView(props: SessionsApiPaneViewProps) {
         </div>
 
         <div className="sessions-api-row">
+          <div className="sessions-api-row-main">
+            <span id="sessions-api-agent-approvals-caption" className="settings-field-label">External approvals on by default for tasks opened by agents</span>
+            <div className="sessions-api-row-control">
+              <Switch checked={view.externalApprovalsForAgentTasks} aria-labelledby="sessions-api-agent-approvals-caption" disabled={!editable} onCheckedChange={() => props.onAgentTaskApprovals(!view.externalApprovalsForAgentTasks)} />
+            </div>
+          </div>
+          <p className="settings-field-hint">When on, any Sessions API client can answer the permission prompts of tasks opened through it (for example an IDE); the prompt stays visible here and the first answer wins. Off: approve in AnyCode. Applies to tasks created afterwards.</p>
+        </div>
+
+        <div className="sessions-api-row">
           {!confirmingRegenerate ? (
             <>
               <div className="sessions-api-row-main">
@@ -334,6 +346,7 @@ export function SessionsApiPane({ bridge = window.anycode.communication }: Sessi
       onAgentProjectEscalation={(key, enabled) => { void bridge.agentProjectsSetEscalation?.(key, enabled).then(take); }}
       onAgentProjectOff={(key) => void bridge.agentProjectsOff(key).then(take)}
       onDefaultAccess={(access) => void bridge.setDefaultAccess(access).then(take)}
+      onAgentTaskApprovals={(enabled) => void bridge.setAgentTaskApprovals(enabled).then(take)}
       onCopyClient={setCopyClient}
       onCopy={(client, label) => {
         void bridge.copyConfig(client).then((result) => {

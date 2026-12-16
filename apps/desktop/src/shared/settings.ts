@@ -909,6 +909,8 @@ export interface AnycodeSettings {
     workspaces: string[];
     port?: number;
     defaultSessionAccess: "off" | "on";
+    /** External approvals start ON for tasks an agent opens through `create_session` (absent = off). */
+    externalApprovalsForAgentTasks?: boolean;
   };
   /**
    * (additive-optional, version NOT bumped). `fullAccessDefault`: the

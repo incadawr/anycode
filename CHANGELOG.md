@@ -7,6 +7,11 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- AnyCode can be used as an ACP agent from IDEs (`anycode-acp`, copied next to the stdio adapter in the AnyCode data folder). It drives tasks through the Sessions API, which now has `read_session_events` and `list_session_options`.
+- Settings → Sessions API → Advanced has a switch to turn External approvals on by default for tasks opened by agents.
+
 ## [0.0.127] - 2026-12-16
 
 ### Changed

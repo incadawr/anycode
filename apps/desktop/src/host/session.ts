@@ -119,6 +119,7 @@ import { CHILD_STEER_QUEUE_MAX, type ChildCeilingSummary, type ChildRunStatus } 
 import type { GitUiBridge } from "./git-bridge.js";
 import type { ExternalAnswer, IpcPermissionBroker } from "./permission-broker.js";
 import { describeApproval, scrubApprovalText } from "./approval-summary.js";
+import { SessionEventFeed } from "./session-event-feed.js";
 import { z } from "zod";
 import { extractSnapshotPath, isSnapshotTool, readSnapshot } from "./snapshot-hook.js";
 import { PreviewArtifactCollector } from "./preview-artifacts.js";
@@ -402,6 +403,8 @@ export class Outbound {
   private readonly settledRequests = new Set<string>();
   private port: WirePort | null = null;
   private observer: ((message: HostToUiMessage) => void) | undefined;
+  /** Public event stream of the Sessions API; fed from every emission. */
+  readonly eventFeed = new SessionEventFeed();
 
   observeEmissions(observer: ((message: HostToUiMessage) => void) | undefined): void { this.observer = observer; }
 
@@ -423,6 +426,7 @@ export class Outbound {
   emit(message: HostToUiMessage): void {
     if (message.type === "turn_started") this.settleRequest(message.requestId);
     this.observer?.(message);
+    this.eventFeed.record(message);
     this.recordForReplay(message);
     this.write(message);
   }
@@ -1355,6 +1359,14 @@ export interface PendingChildReportsOptions {
 function isAnswerableApproval(toolName: string): boolean {
   return toolName !== "ExitPlanMode" && toolName !== "AskUserQuestion";
 }
+
+const readSessionEventsSchema = z.object({
+  sessionId: z.string().optional(),
+  cursor: z.string().max(200).optional(),
+  tail: z.boolean().optional(),
+  waitMs: z.number().int().min(0).max(25000).optional(),
+  limit: z.number().int().min(1).max(500).optional(),
+}).strict();
 
 const answerApprovalSchema = z.object({
   approvalId: z.string().min(1).max(100),
@@ -2792,6 +2804,11 @@ export class Session {
     const turnId = this.turnId ?? undefined;
     this.onCancel();
     return turnId === undefined ? { cancelled: true } : { cancelled: true, turnId };
+  }
+
+  /** Sessions API `read_session_events`: long-poll over this session's public event stream. */
+  communicationReadEvents(raw: unknown, signal?: AbortSignal): Promise<import("@anycode/core/sessions-api-contract").SessionEventsPage> {
+    return this.outbound.eventFeed.read(readSessionEventsSchema.parse(raw), signal);
   }
 
   /**

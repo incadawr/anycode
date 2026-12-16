@@ -36,6 +36,16 @@ const configSchema = z.object({
 /** Live (settings-driven) communication config, validated by the same schema. */
 export type LiveCommunicationConfig = z.input<typeof configSchema>;
 const sessionSchema = z.object({ sessionId: z.string().min(1) }).strict();
+const readEventsSchema = z.object({
+  sessionId: z.string().min(1),
+  cursor: z.string().max(200).optional(),
+  tail: z.boolean().optional(),
+  waitMs: z.number().int().min(0).max(25000).default(15000),
+  limit: z.number().int().min(1).max(500).optional(),
+}).strict();
+const listSessionOptionsSchema = z.object({ workspace: z.string().min(1) }).strict();
+/** Concurrent long-polling `read_session_events` calls across all clients. */
+const MAX_EVENT_READERS = 8;
 const sessionOptionsSchema = z.object({ sessionId: z.string().min(1), effort: z.unknown().optional(), mode: z.unknown().optional() }).strict();
 const messageSchema = z.object({
   sessionId: z.string().min(1), payload: z.string().min(1).max(32000),
@@ -153,6 +163,8 @@ const tools = [
   { name: "wait_for_result", description: "Long-poll until the turn that consumed the message reaches a terminal state. Returns the same shape as get_session_result plus status. On timeout returns {status:'pending'}; call again.", inputSchema: { type: "object", properties: { sessionId: { type: "string" }, messageId: { type: "string" }, correlationId: { type: "string", maxLength: 200 }, timeoutMs: { type: "integer", minimum: 1, maximum: 120000, default: 25000 } }, required: ["sessionId"], additionalProperties: false } },
   { name: "list_pending_approvals", description: "List tool requests waiting for an answer, for sessions whose External approvals switch is on. Shows tool and a short scrubbed description, never file contents or raw input. Omit sessionId to list every approving session. Asks that need a human reading or typing (ExitPlanMode, AskUserQuestion) are listed with answerable:false.", inputSchema: { type: "object", properties: { sessionId: { type: "string" } }, additionalProperties: false } },
   { name: "answer_approval", description: "Allow or deny one pending tool request of a session whose External approvals switch is on. First answer wins (UI or this tool); a later answer reports already_answered. No 'always allow' from outside AnyCode.", inputSchema: { type: "object", properties: { sessionId: { type: "string" }, approvalId: { type: "string", minLength: 1, maxLength: 100 }, decision: { enum: ["allow", "deny"] } }, required: ["sessionId", "approvalId", "decision"], additionalProperties: false } },
+  { name: "read_session_events", description: "Long-poll the public event stream of a session opened through create_session: text and reasoning deltas, tool calls and results, plan, pending approvals, mode changes and turn_end (with the requestId of the message that started the turn). Pass the nextCursor of the previous page; tail:true returns an empty page positioned at the end of the buffer. reset:true means events were missed. Errors start with a code: not_found / not_exposed / project_not_enabled, not_agent_opened (user tabs are never readable). At most 8 concurrent waits; a newer wait on the same session replaces the older one.", inputSchema: { type: "object", properties: { sessionId: { type: "string" }, cursor: { type: "string" }, tail: { type: "boolean" }, waitMs: { type: "integer", minimum: 0, maximum: 25000 }, limit: { type: "integer", minimum: 1, maximum: 500 } }, required: ["sessionId"], additionalProperties: false } },
+  { name: "list_session_options", description: "Read-only catalog for create_session in an enabled project: engines, connections or accounts, models with their efforts, and permission modes. No secrets. Errors start with a code: project_not_enabled, not_trusted, folder_not_found, not_allowed (catalog unavailable, e.g. env-file mode).", inputSchema: { type: "object", properties: { workspace: { type: "string" } }, required: ["workspace"], additionalProperties: false } },
   { name: "cancel_turn", description: "Stop the running turn of an allowed session, like the Stop button: queued agent messages are rejected and parked approvals are denied. Idle is not an error (cancelled:false, reason:idle). Needs only the Sessions API switch.", inputSchema: { type: "object", properties: { sessionId: { type: "string" } }, required: ["sessionId"], additionalProperties: false } },
   { name: "list_agent_projects", description: "Read-only discovery for create_session: lists the folders whose canonical path has 'Allow agents to open tasks here' switched on (sidebar project menu, off by default). Answers an empty list when the store is not wired (env-file mode).", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
   { name: "create_session", description: "Open a new tab in a project where the user switched on 'Allow agents to open tasks here' (sidebar project menu, off by default; trusted folders only; at most 5 per minute and a configurable limit on active agent-opened tabs (default 8); only successful creations count towards the per-minute limit). The new session is shared immediately. model picks what the new session runs: for engine \"core\" (the default) it selects the configured provider connection — by connection id, its label, providerId/model, or a model id that connection offers — and an unknown or ambiguous value is refused with invalid_model, whose text lists the candidates; omit model to use the active connection. For \"codex\"/\"claude\" model is applied and confirmed on that engine before the session is shared: either id its catalog carries is accepted (the short alias or the full model id), and a value the account does not offer is refused with invalid_model, whose text lists the ids it does offer — never a silent switch to the engine default. Optional account (engine \"codex\" only) picks the Codex account the session runs on: a profile id or its label from Settings → Codex; an unknown or ambiguous value is refused with invalid_account, whose text lists the candidates; omit it to start on the account marked as default. Optional effort sets the session's reasoning effort for the whole session (a string; the allowed values are model-dependent, so there is no fixed list here) — it is validated exactly against the selected model's advertised levels and an unsupported or malformed value is refused with invalid_effort, whose text names the engine, model, requested value and the complete allowed list; a model that advertises no levels refuses every explicit effort. Omitting effort keeps the engine's own default and the connection's settings. Optional mode selects an engine permission mode; unsupported values return invalid_mode with allowed ids, and widening permissions requires a UI selection or the project setting Allow agents to raise permission mode. Optional fast (Codex only) enables or disables Fast mode for this session; Fast is quicker but consumes the usage limit faster. Optional firstMessage is delivered like send_message next_turn and returns messageId (explicit error, naming the session and tab ids, if the host was not ready within 10 s or the delivery failed; the tab exists then). Errors start with a code: not_allowed, project_not_enabled (the project's \"Allow agents to open tasks here\" is off), not_trusted, folder_not_found, rate_limited, too_many, not_ready, invalid_model, invalid_effort, invalid_mode, invalid_account, invalid_argument.", inputSchema: { type: "object", properties: { workspace: { type: "string", minLength: 1, maxLength: 4096 }, engine: { enum: ["core", "codex", "claude"] }, model: { type: "string", minLength: 1, maxLength: 128 }, effort: { type: "string", minLength: 1, maxLength: 64 }, mode: { type: "string", minLength: 1, maxLength: 64 }, fast: { type: "boolean" }, account: { type: "string", minLength: 1, maxLength: 128 }, handle: { type: "string", maxLength: 200 }, firstMessage: { type: "string", minLength: 1, maxLength: 32000 } }, required: ["workspace"], additionalProperties: false } },
@@ -196,6 +208,10 @@ export interface CommunicationServerOptions {
   listAgentProjects?: () => string[];
   /** Main-owned bookkeeping shared by admission, the alive cap and close_session. */
   agentOpenedSessions?: Set<string>;
+  /** Catalog for `list_session_options`. FAIL CLOSED: absent (env-file mode) means not_allowed. */
+  /** Folder-trust gate for `list_session_options`, the same one `create_session` applies. Absent = no trust gate. */
+  isFolderTrusted?: (workspace: string) => Promise<boolean>;
+  listSessionOptions?: (workspace: string) => Promise<import("@anycode/core/sessions-api-contract").SessionOptionsCatalog>;
   /** Creator owns admission by default; false opts standalone embedders into the adapter. */
   creatorOwnsAdmission?: boolean;
   closeSessionByAgent?: (sessionId: string) => Promise<CloseSessionOutcome>;
@@ -502,6 +518,8 @@ export async function startCommunicationServer(options: CommunicationServerOptio
   const sendMessage = (input: z.infer<typeof messageSchema>, signal?: AbortSignal) => broker.send({ kind: "external" }, input, requireSession, signal);
   // Every in-flight wait, so close() can abort them all (no leaked timers or hosts polled after close).
   const waiters = new Set<AbortController>();
+  /** Long-polling event reads, one per session: a newer read replaces the older. */
+  const eventReaders = new Map<string, AbortController>();
   let closing = false;
   const pollMs = options.pollMs ?? 500;
   const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -609,6 +627,52 @@ export async function startCommunicationServer(options: CommunicationServerOptio
           signal.removeEventListener("abort", onRequestGone);
           waiters.delete(controller);
         }
+      }
+      case "read_session_events": {
+        const input = readEventsSchema.parse(raw);
+        const tab = await requireSession(input.sessionId);
+        if (!agentOpenedSessions.has(input.sessionId)) throw new Error("read_session_events not_agent_opened: only sessions opened through create_session expose their event stream");
+        const polling = input.tail !== true && input.waitMs > 0;
+        const controller = new AbortController();
+        const onRequestGone = () => controller.abort();
+        if (polling) {
+          if (!eventReaders.has(input.sessionId) && eventReaders.size >= MAX_EVENT_READERS) throw new Error("Too many waiters");
+          eventReaders.get(input.sessionId)?.abort();
+          eventReaders.set(input.sessionId, controller);
+          signal.addEventListener("abort", onRequestGone, { once: true });
+        }
+        const aborted = new Promise<never>((_, reject) => controller.signal.addEventListener("abort", () => reject(new Error(closed ? "Session closed" : "read_session_events superseded: a newer read of this session replaced this wait")), { once: true }));
+        aborted.catch(() => undefined);
+        try {
+          const page = await Promise.race([
+            options.manager.communicationRequest(input.sessionId, "read_session_events", { cursor: input.cursor, tail: input.tail, waitMs: input.waitMs, limit: input.limit }, tab.workspace, { timeoutMs: input.waitMs + 5000 }) as Promise<{ events?: Array<{ type?: unknown }> } & Record<string, unknown>>,
+            aborted,
+          ]);
+          const externalApproval = approvalOn(input.sessionId);
+          const events = (page.events ?? []).map((event) => event.type === "approval_pending" ? { ...event, externalApproval } : event);
+          return { ...page, sessionId: input.sessionId, events };
+        } catch (error) {
+          if (error instanceof Error && error.message.startsWith("read_session_events")) throw error;
+          if (error instanceof Error && error.message === "Session closed") throw error;
+          // The host call outlived its deadline: say so instead of claiming the session closed.
+          if (error instanceof Error && /time(d)? ?out/i.test(error.message)) throw new Error(`read_session_events timeout: ${error.message}`);
+          throw new Error("Session closed");
+        } finally {
+          signal.removeEventListener("abort", onRequestGone);
+          if (eventReaders.get(input.sessionId) === controller) eventReaders.delete(input.sessionId);
+        }
+      }
+      case "list_session_options": {
+        const input = listSessionOptionsSchema.parse(raw);
+        const refuse = (code: string, text: string) => new Error(`list_session_options ${code}: ${text}`);
+        if (!options.listSessionOptions) throw refuse("not_allowed", "the options catalog is unavailable");
+        if (!isAbsolute(input.workspace)) throw refuse("folder_not_found", "workspace must be an absolute path");
+        let resolved: string;
+        try { resolved = await resolvePath(input.workspace); } catch { throw refuse("folder_not_found", "the folder does not exist"); }
+        const enabled = options.isProjectEnabled ? options.isProjectEnabled(resolved) : true;
+        if (!enabled || (restricted && !(await isAllowed(resolved)))) throw refuse("project_not_enabled", `the project ${resolved} is not enabled for agents ('Allow agents to open tasks here' is off)`);
+        if (options.isFolderTrusted && !(await options.isFolderTrusted(resolved))) throw refuse("not_trusted", "the folder is not trusted in AnyCode");
+        return options.listSessionOptions(resolved);
       }
       case "cancel_turn": {
         const input = sessionSchema.parse(raw); const tab = await requireSession(input.sessionId);
@@ -895,6 +959,7 @@ export async function startCommunicationServer(options: CommunicationServerOptio
     probeAbort.abort(); // a parked probe resolves now instead of holding close() for up to a second
     await healInFlight; // a tick that already passed its last check finishes before we read and remove
     for (const waiter of waiters) waiter.abort();
+    for (const reader of eventReaders.values()) reader.abort();
     stopObserving();
     http.closeAllConnections();
     await new Promise<void>((resolve) => http.close(() => resolve()));

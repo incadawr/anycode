@@ -163,6 +163,16 @@ function main() {
     }
   }
 
+  // The IDE (ACP) agent is shipped as an extraResource beside the stdio adapter
+  // (the Sessions API copies both to userData).
+  const resourcesDir = dirname(unpacked);
+  for (const name of ["stdio.mjs", "anycode-acp.mjs"]) {
+    const p = join(resourcesDir, "agent-communication", name);
+    let st = null;
+    try { st = lstatSync(p); } catch { /* reported below */ }
+    if (st === null || !st.isFile() || st.size === 0) problems.push(`agent-communication/${name} is missing from the package resources (${p})`);
+  }
+
   // app-update.yml lives beside app.asar (Resources/ on mac, resources/ on
   // win/linux), i.e. as a SIBLING of app.asar.unpacked — never a descendant of
   // it — so this is a fixed path off `unpacked`'s parent, not a search.

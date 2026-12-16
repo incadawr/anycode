@@ -64,7 +64,7 @@ describe("production communication MCP over real SDK HTTP", () => {
     const client = new Client({ name: "portable-supervisor", version: "1" });
     await client.connect(new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL("../../../../examples/agent-communication/stdio.mjs", import.meta.url)), f.discoveryFile] }));
     cleanups.push(() => client.close());
-    expect((await client.listTools()).tools).toHaveLength(13);
+    expect((await client.listTools()).tools).toHaveLength(15);
     expect(value(await client.callTool({ name: "get_session_status", arguments: { sessionId: "allowed" } })).engine).toBe("codex");
   });
   it("reports the main-owned activity through both endpoints", async () => {
@@ -304,7 +304,7 @@ describe("production communication MCP over real SDK HTTP", () => {
   });
   it("initializes, lists/calls tools and enforces auth, origin and workspace scope", async () => {
     const f = await fixture();
-    expect((await f.client.listTools()).tools.map((t) => t.name)).toEqual(["list_sessions", "get_session_status", "set_session_options", "get_session_result", "send_message", "get_message_status", "wait_for_result", "list_pending_approvals", "answer_approval", "cancel_turn", "list_agent_projects", "create_session", "close_session"]);
+    expect((await f.client.listTools()).tools.map((t) => t.name)).toEqual(["list_sessions", "get_session_status", "set_session_options", "get_session_result", "send_message", "get_message_status", "wait_for_result", "list_pending_approvals", "answer_approval", "read_session_events", "list_session_options", "cancel_turn", "list_agent_projects", "create_session", "close_session"]);
     expect(value(await f.client.callTool({ name: "list_sessions", arguments: {} })).sessions.map((s: { sessionId: string }) => s.sessionId)).toEqual(["allowed"]);
     expect(value(await f.client.callTool({ name: "get_session_status", arguments: { sessionId: "allowed" } })).state).toBe("idle");
     expect((await f.client.callTool({ name: "send_message", arguments: { sessionId: "forbidden", payload: "no", mode: "next_turn" } })).isError).toBe(true);
@@ -865,9 +865,9 @@ describe("session handles and wait_for_result", () => {
     expect(sessions.every((s) => !("handle" in s))).toBe(true);
   });
 
-  it("tools list has 12 tools in order (close_session last)", async () => {
+  it("tools list has 15 tools in order (close_session last)", async () => {
     const f = await waitFixture();
-    expect((await f.client.listTools()).tools.map((t) => t.name)).toEqual(["list_sessions", "get_session_status", "set_session_options", "get_session_result", "send_message", "get_message_status", "wait_for_result", "list_pending_approvals", "answer_approval", "cancel_turn", "list_agent_projects", "create_session", "close_session"]);
+    expect((await f.client.listTools()).tools.map((t) => t.name)).toEqual(["list_sessions", "get_session_status", "set_session_options", "get_session_result", "send_message", "get_message_status", "wait_for_result", "list_pending_approvals", "answer_approval", "read_session_events", "list_session_options", "cancel_turn", "list_agent_projects", "create_session", "close_session"]);
   });
 
   it("wait_for_result resolves done for messageId", async () => {
@@ -2467,5 +2467,127 @@ describe("Sessions API access: project switch x session switch", () => {
     const created = await f.client.callTool({ name: "create_session", arguments: { workspace: f.dir } });
     expect(callText(created)).not.toMatch(/project_not_enabled/);
     expect(f.createSessionByAgent).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Sessions API read_session_events and list_session_options", () => {
+  async function eventsFixture(options: { projectOn?: () => boolean; approvalOn?: () => boolean; catalog?: boolean; trusted?: () => boolean; read?: (payload: any, signal?: AbortSignal) => Promise<unknown> } = {}) {
+    const dir = await mkdtemp(join(tmpdir(), "anycode-events-")); cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const discoveryFile = join(dir, "endpoint.json");
+    const canonical = await realpath(dir);
+    const tabs = [
+      { sessionId: "agent", workspace: canonical, state: "running", pid: 1 },
+      { sessionId: "agent2", workspace: canonical, state: "running", pid: 2 },
+      { sessionId: "user", workspace: canonical, state: "running", pid: 3 },
+    ];
+    const request = vi.fn(async (_session: string, op: string, payload?: unknown) => {
+      if (op === "read_session_events") {
+        if (options.read) return options.read(payload);
+        return { sessionId: "", events: [{ seq: 1, at: 1, type: "approval_pending", approvalId: "a1", tool: "Bash", description: "ls", answerable: true, externalApproval: false }, { seq: 2, at: 1, type: "mode_changed", mode: "ask" }], nextCursor: "e:2", reset: false };
+      }
+      return undefined;
+    });
+    const catalog = { workspace: canonical, defaultEngine: "core" as const, engines: [] };
+    const listSessionOptions = vi.fn(async (_workspace: string) => catalog);
+    const service = await startCommunicationServer({
+      manager: { listTabs: () => tabs, communicationRequest: request }, config: { workspaces: [dir], discoveryFile }, userData: dir,
+      agentOpenedSessions: new Set(["agent", "agent2"]),
+      isProjectEnabled: () => options.projectOn?.() ?? true,
+      isExternalApprovalEnabled: () => options.approvalOn?.() ?? false,
+      ...(options.trusted ? { isFolderTrusted: async () => options.trusted!() } : {}),
+      ...(options.catalog === false ? {} : { listSessionOptions }),
+    });
+    cleanups.push(() => service.close());
+    const discovery = JSON.parse(await readFile(discoveryFile, "utf8")) as { url: string; token: string };
+    const client = new Client({ name: "events-test", version: "1" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(discovery.url), { requestInit: { headers: { Authorization: `Bearer ${discovery.token}` } } }));
+    cleanups.push(() => client.close());
+    return { client, request, listSessionOptions, dir: canonical, service };
+  }
+  const text = (result: unknown) => (result as { content: Array<{ text: string }> }).content[0]!.text;
+
+  it("passes the page through, pins the host call and fills externalApproval from the live switch", async () => {
+    let approvals = false;
+    const f = await eventsFixture({ approvalOn: () => approvals });
+    const call = async () => value(await f.client.callTool({ name: "read_session_events", arguments: { sessionId: "agent", cursor: "e:0", waitMs: 100, limit: 10 } }));
+    let page = await call();
+    expect(page.events[0]).toMatchObject({ type: "approval_pending", externalApproval: false });
+    approvals = true;
+    page = await call();
+    expect(page.events[0].externalApproval).toBe(true);
+    expect(page).toMatchObject({ sessionId: "agent", nextCursor: "e:2", reset: false });
+    expect(f.request).toHaveBeenLastCalledWith("agent", "read_session_events", { cursor: "e:0", tail: undefined, waitMs: 100, limit: 10 }, f.dir, { timeoutMs: 5100 });
+  });
+
+  it("refuses user tabs with not_agent_opened and never calls the host", async () => {
+    const f = await eventsFixture();
+    const result = await f.client.callTool({ name: "read_session_events", arguments: { sessionId: "user" } });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toMatch(/^read_session_events not_agent_opened:/);
+    expect(f.request.mock.calls.filter((c) => c[1] === "read_session_events")).toHaveLength(0);
+  });
+
+  it("keeps the existing access gates: unknown session and disabled project", async () => {
+    let on = true;
+    const f = await eventsFixture({ projectOn: () => on });
+    expect(text(await f.client.callTool({ name: "read_session_events", arguments: { sessionId: "nope" } }))).toMatch(/^not_found/);
+    on = false;
+    expect(text(await f.client.callTool({ name: "read_session_events", arguments: { sessionId: "agent" } }))).toMatch(/^project_not_enabled/);
+    expect(f.request.mock.calls.filter((c) => c[1] === "read_session_events")).toHaveLength(0);
+  });
+
+  it("rejects out-of-range arguments", async () => {
+    const f = await eventsFixture();
+    for (const args of [{ sessionId: "agent", waitMs: 25001 }, { sessionId: "agent", limit: 501 }, { sessionId: "agent", extra: 1 }]) {
+      expect((await f.client.callTool({ name: "read_session_events", arguments: args })).isError).toBe(true);
+    }
+  });
+
+  it("a newer wait on the same session replaces the older one, and close() releases parked waits", async () => {
+    const f = await eventsFixture({ read: () => new Promise(() => undefined) });
+    const first = f.client.callTool({ name: "read_session_events", arguments: { sessionId: "agent", waitMs: 20000 } });
+    await vi.waitFor(() => expect(f.request.mock.calls.filter((c) => c[1] === "read_session_events")).toHaveLength(1));
+    const second = f.client.callTool({ name: "read_session_events", arguments: { sessionId: "agent", waitMs: 20000 } });
+    expect(text(await first)).toMatch(/^read_session_events superseded/);
+    await vi.waitFor(() => expect(f.request.mock.calls.filter((c) => c[1] === "read_session_events")).toHaveLength(2));
+    await f.service.close();
+    await expect(second).rejects.toBeDefined();
+  });
+
+  it("list_session_options returns the catalog for an enabled project and refuses otherwise", async () => {
+    let on = true;
+    const f = await eventsFixture({ projectOn: () => on });
+    expect(value(await f.client.callTool({ name: "list_session_options", arguments: { workspace: f.dir } }))).toMatchObject({ workspace: f.dir, defaultEngine: "core" });
+    expect(f.listSessionOptions).toHaveBeenCalledWith(f.dir);
+    on = false;
+    const refused = await f.client.callTool({ name: "list_session_options", arguments: { workspace: f.dir } });
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toMatch(/^list_session_options project_not_enabled:/);
+    expect(text(await f.client.callTool({ name: "list_session_options", arguments: { workspace: "relative" } }))).toMatch(/^list_session_options folder_not_found:/);
+  });
+
+  it("list_session_options applies the folder-trust gate", async () => {
+    let trusted = false;
+    const f = await eventsFixture({ trusted: () => trusted });
+    const refused = await f.client.callTool({ name: "list_session_options", arguments: { workspace: f.dir } });
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toMatch(/^list_session_options not_trusted:/);
+    expect(f.listSessionOptions).not.toHaveBeenCalled();
+    trusted = true;
+    expect(value(await f.client.callTool({ name: "list_session_options", arguments: { workspace: f.dir } }))).toMatchObject({ defaultEngine: "core" });
+  });
+
+  it("a host-call timeout is reported as a timeout, not as a closed session", async () => {
+    const f = await eventsFixture({ read: async () => { throw new Error("Host response timed out; delivery unknown"); } });
+    const result = await f.client.callTool({ name: "read_session_events", arguments: { sessionId: "agent", waitMs: 100 } });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toMatch(/^read_session_events timeout:/);
+  });
+
+  it("list_session_options without the option answers not_allowed", async () => {
+    const f = await eventsFixture({ catalog: false });
+    const result = await f.client.callTool({ name: "list_session_options", arguments: { workspace: f.dir } });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toMatch(/^list_session_options not_allowed:/);
   });
 });

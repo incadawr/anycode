@@ -5421,6 +5421,7 @@ process.parentPort.on("message", (event) => {
           case "cancel_turn": result = session.communicationCancelTurn(); break;
           case "list_pending_approvals": result = session.communicationPendingApprovals(); break;
           case "answer_approval": result = session.communicationAnswerApproval(communication.payload); break;
+          case "read_session_events": result = await session.communicationReadEvents(communication.payload); break;
           default: throw new Error("Unsupported communication operation");
         }
         process.parentPort.postMessage({ type: "communication_response", requestId: communication.requestId, result });

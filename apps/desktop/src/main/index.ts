@@ -32,9 +32,10 @@ import { resolveCoreConnectionForModel } from "../shared/core-model-connection.j
 import { initializeIsolatedSmoke, isolatedNativeBinaryFs, isolatedSmokeStorage } from "./isolated-smoke.js";
 import { closeSessionForAgent } from "./communication-close-session.js";
 import { TAB_CLOSED_ENVELOPE_TYPE } from "../shared/envelopes.js";
+import { buildSessionOptionsCatalog } from "./communication-options-catalog.js";
 import { applyInputFromBlock, type CommunicationController, type CommunicationControllerDeps } from "./communication-controller.js";
 import { normalizeHandle, type SessionAccessStore } from "./communication-sessions.js";
-import { registerCommunicationIpc } from "./communication-ipc.js";
+import { registerCommunicationIpc, seedAgentTaskApprovals } from "./communication-ipc.js";
 import { type AgentProjectsStore } from "./communication-agent-projects.js";
 import { type BrowserAccessStore } from "./browser-access.js";
 import { attachNetworkHintForwarders, type NetHintSource } from "./network-hints.js";
@@ -46,7 +47,7 @@ import {
   type BrowserAccessNotifier,
 } from "./browser-access-ipc.js";
 import { BROWSER_ACCESS_CHANGED_CHANNEL, BROWSER_ACCESS_HOST_MESSAGE_TYPE } from "../shared/browser-access.js";
-import { stdioAdapterForHost } from "./communication-adapter.js";
+import { acpAgentForHost, stdioAdapterForHost } from "./communication-adapter.js";
 import { createSelfCheckProfile, selfCheckEnvironment, runSelfCheck, selfCheckStorage, selfCheckBinaryFs, checkReloadProtection, checkBuiltinPolicyWorker } from "./self-check.js";
 import { buildApplicationMenuTemplate, confirmReloadIfBusy, isReloadAccelerator } from "./application-menu.js";
 import { assertChildModel, connectionChildModels, connectionRoutingSettings } from "../shared/child-model.js";
@@ -2408,6 +2409,17 @@ void app.whenReady().then(async () => {
     creatorOwnsAdmission: true,
     createSessionByAgent: (request) => createSessionForAgent(request),
     listAgentProjects: () => communicationAgentProjects?.allowedKeys() ?? [],
+    listSessionOptions: async (workspace) => buildSessionOptionsCatalog({
+      currentSettings,
+      listCodexAccounts,
+      codexReport: (profileId) => codexOnboarding?.lastReportFor(profileId),
+      claudeReady: () => claudeOnboarding?.readyFor() ?? false,
+      claudeModels: () => settings?.claude?.modelCatalog?.models ?? [],
+    }, workspace),
+    isFolderTrusted: async (workspace) => {
+      const trust = await readTrustStore(nodeTrustStoreFs, defaultTrustStorePath(selfCheckProfile ?? resolveSkillsProfileHome(process.env, app.isPackaged) ?? homedir()));
+      return trust.folders[canonicalWorkspaceKey(workspace, realpathSync)]?.decision === "trusted";
+    },
     isProjectEnabled: (workspace) => communicationAgentProjects?.isAllowed(workspace) ?? false,
     isProjectEscalationAllowed: (workspace) => communicationAgentProjects?.isEscalationAllowed(workspace) ?? false,
     agentOpenedSessions,
@@ -2441,6 +2453,9 @@ void app.whenReady().then(async () => {
     listCodexAccounts: async () => listCodexAccounts(),
     randomUUID,
     agentOpenedSessions,
+    enableExternalApprovalsForNewTask: (sessionId) => {
+      if (communicationApprovals) seedAgentTaskApprovals({ settingsPath, approvals: communicationApprovals }, sessionId);
+    },
     canViewAgentTab: async (opener, target) => {
       const caller = currentPeer(opener), recipient = currentPeer(target);
       if (!caller || !recipient || !peerAccess || !await peerAccess.canAccess(caller, recipient, "list")) return false;
@@ -3733,6 +3748,7 @@ void app.whenReady().then(async () => {
   // an update points at this copy, so it must stop being an outdated adapter even
   // when nobody opens the Sessions API settings again.
   stdioAdapterForHost(app.getPath("userData"), sharedUserDataProfile);
+  acpAgentForHost(app.getPath("userData"), sharedUserDataProfile);
   if (communicationController !== null && communicationSessions !== null && communicationApprovals !== null && communicationAgentProjects !== null) {
     const commController = communicationController;
     registerCommunicationIpc({

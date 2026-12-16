@@ -239,6 +239,16 @@ export function createSessionAccessStore(deps: SessionAccessStoreDeps): SessionA
   };
 }
 
+/** Reads `communication.externalApprovalsForAgentTasks` synchronously (create_session reads it per task). Fail closed: off. */
+export function agentTaskApprovalsFromSettingsFile(path: string): boolean {
+  try {
+    const raw = JSON.parse(readFileSync(path, "utf8")) as { communication?: unknown };
+    return communicationSettingsSchema.parse(raw.communication)?.externalApprovalsForAgentTasks === true;
+  } catch {
+    return false;
+  }
+}
+
 /** Reads `communication.defaultSessionAccess` synchronously (a new tab reads it at registration). Fail closed: off. */
 export function defaultSessionAccessFromSettingsFile(path: string): boolean {
   try {

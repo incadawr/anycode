@@ -14,7 +14,7 @@ const view = (missing: string[]): CommunicationView => ({
   workspaces: ["/gone"],
   missingWorkspaces: missing,
   port: null,
-  defaultSessionAccess: "off",
+  defaultSessionAccess: "off", externalApprovalsForAgentTasks: false,
   status: { state: "listening", url: "http://127.0.0.1:4310/mcp", port: 4310, workspaces: 1, sessions: 0 },
   tabs: [],
   agentProjects: [],

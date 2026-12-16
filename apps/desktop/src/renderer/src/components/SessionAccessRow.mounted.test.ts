@@ -11,7 +11,7 @@ import { SessionAccessRow, type SessionAccessBridge } from "./SessionAccessRow.j
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const viewWith = (projectEnabled: boolean): CommunicationView => ({
-  enabled: true, workspaces: [], missingWorkspaces: [], port: null, defaultSessionAccess: "off",
+  enabled: true, workspaces: [], missingWorkspaces: [], port: null, defaultSessionAccess: "off", externalApprovalsForAgentTasks: false,
   status: { state: "listening", port: 1, sharedCount: 1 } as unknown as CommunicationView["status"],
   agentProjects: [],
   tabs: [{ tabId: "tb", enabled: true, approvals: false, projectEnabled, projectRoot: "/canonical/project" }],

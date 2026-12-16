@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ensureStdioAdapterCopy, nodeAdapterFs, resolveBundledStdioAdapter, type AdapterFs } from "./communication-adapter.js";
+import { ensureStdioAdapterCopy, nodeAdapterFs, resolveBundledStdioAdapter, resolveBundledAcpAgent, type AdapterFs } from "./communication-adapter.js";
 
 function memoryFs(initial: Record<string, string> = {}) {
   const files = new Map<string, string>(Object.entries(initial));
@@ -33,6 +33,15 @@ describe("resolveBundledStdioAdapter", () => {
       exists: (p) => p === join(repo, "examples", "agent-communication", "stdio.mjs") || p === join(repo, "packages", "core", "package.json"),
     });
     expect(found).toBe(join(repo, "examples", "agent-communication", "stdio.mjs"));
+  });
+});
+
+describe("resolveBundledAcpAgent", () => {
+  it("prefers the packaged Resources copy, then the built dist in the repository", () => {
+    expect(resolveBundledAcpAgent({ resourcesPath: "/App/Resources", moduleDir: "/x", exists: (p) => p === "/App/Resources/agent-communication/anycode-acp.mjs" })).toBe("/App/Resources/agent-communication/anycode-acp.mjs");
+    const dist = join("/repo", "apps", "acp-agent", "dist", "anycode-acp.mjs");
+    expect(resolveBundledAcpAgent({ moduleDir: "/repo/apps/desktop/out/main", exists: (p) => p === dist || p === join("/repo", "packages", "core", "package.json") })).toBe(dist);
+    expect(resolveBundledAcpAgent({ moduleDir: "/repo/apps/desktop/out/main", exists: () => false })).toBeNull();
   });
 });
 

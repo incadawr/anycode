@@ -159,7 +159,24 @@ A supervisor can perform this sequence:
    Call `get_session_result` with `sessionId` to retrieve the latest
    public assistant answer and terminal/turn identity. The receiving GUI also
    shows the message card and response. This API exports neither private
-   reasoning nor the session transcript.
+   reasoning nor the session transcript, except through `read_session_events`
+   for tasks the client opened itself with `create_session` (see below).
+
+### Event stream (`read_session_events`)
+
+`Outbound.emit` (`host/session.ts`) hands every host -> UI message to a per-session
+`SessionEventFeed` (`host/session-event-feed.ts`): a 5,000-event ring with a
+monotonic `seq` and a per-host `epoch`; the cursor is `"<epoch>:<seq>"`. The feed
+projects the contract types of `@anycode/core/sessions-api-contract`
+(`SessionStreamEvent`) and skips subagent, tool-input and preview events. A
+`TodoWrite` call yields an extra `plan` event; `turn_end` comes from `loop_end`
+(`workspace_transition` maps to `completed`) and takes its `requestId` from the
+matching `turn_started`. The host operation `read_session_events` long-polls the
+feed; main (`communication-server.ts`) gates it with `requireSession` plus
+`agentOpenedSessions` (`not_agent_opened`), fills `externalApproval` from the
+live switch at read time, allows 8 concurrent waits and replaces an older wait on
+the same session. `list_session_options` only gates the project and calls the
+`listSessionOptions` server option (absent -> `not_allowed`).
 
 `get_session_result` returns `availability: pending` while the session is busy,
 `available` after an observed live terminal event, `unavailable` when no public

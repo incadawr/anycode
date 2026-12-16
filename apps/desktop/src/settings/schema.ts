@@ -168,6 +168,7 @@ export const communicationSettingsSchema = z
       .catch([]),
     port: z.number().int().min(0).max(65535).optional().catch(undefined),
     defaultSessionAccess: z.enum(["off", "on"]).catch("off"),
+    externalApprovalsForAgentTasks: z.boolean().optional().catch(undefined),
   })
   .strict()
   .optional()

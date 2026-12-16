@@ -61,7 +61,7 @@ not a single wholesale replacement of user config. See
 | `logs/anycode.log`, `logs/anycode.log.1` | Diagnostic log and rotation, 1 MiB each, with redaction |
 | `crash-dumps/` | Local native crash dumps; no automatic upload |
 | `communication.json` | Sessions API discovery and token; do not share its contents |
-| `agent-communication/stdio.mjs` | Sessions API stdio adapter |
+| `agent-communication/stdio.mjs`, `agent-communication/anycode-acp.mjs` | Sessions API stdio adapter and the IDE (ACP) agent |
 | `communication-sessions.json`, `communication-handles.json`, `communication-agent-titles.json` | API sharing and handles |
 | `browser-access.json` | Per-session browser-access state |
 | `child-worktrees/` | Managed child-worktree lifecycle records |

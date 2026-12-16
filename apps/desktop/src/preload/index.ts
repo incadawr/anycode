@@ -48,6 +48,7 @@ import {
   COMMUNICATION_GET_CHANNEL,
   COMMUNICATION_REGENERATE_TOKEN_CHANNEL,
   COMMUNICATION_SET_DEFAULT_ACCESS_CHANNEL,
+  COMMUNICATION_SET_AGENT_TASK_APPROVALS_CHANNEL,
   COMMUNICATION_SET_ENABLED_CHANNEL,
   COMMUNICATION_SET_PORT_CHANNEL,
   COMMUNICATION_SET_SESSION_ACCESS_CHANNEL,
@@ -1243,6 +1244,8 @@ contextBridge.exposeInMainWorld("anycode", {
       ipcRenderer.invoke(COMMUNICATION_COPY_CONFIG_CHANNEL, { client }) as Promise<CommunicationCopyConfigResult>,
     setDefaultAccess: (access: "off" | "on"): Promise<CommunicationMutationResult> =>
       ipcRenderer.invoke(COMMUNICATION_SET_DEFAULT_ACCESS_CHANNEL, { access }) as Promise<CommunicationMutationResult>,
+    setAgentTaskApprovals: (enabled: boolean): Promise<CommunicationMutationResult> =>
+      ipcRenderer.invoke(COMMUNICATION_SET_AGENT_TASK_APPROVALS_CHANNEL, { enabled }) as Promise<CommunicationMutationResult>,
     setSessionAccess: (tabId: string, enabled: boolean): Promise<CommunicationMutationResult> =>
       ipcRenderer.invoke(COMMUNICATION_SET_SESSION_ACCESS_CHANNEL, { tabId, enabled }) as Promise<CommunicationMutationResult>,
     setSessionHandle: (tabId: string, handle: string | null): Promise<CommunicationHandleResult> =>

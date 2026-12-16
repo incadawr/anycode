@@ -164,6 +164,8 @@ unknown or stale, rather than a live authentication check or a promise of admiss
 | `list_agent_projects` | Lists the projects (folder paths) where you switched on **Allow agents to open tasks here**. Read-only discovery for `create_session`; answers an empty list in the legacy env-file mode. |
 | `close_session` | Closes a shared tab opened by `create_session`; stop a running turn with `cancel_turn` first. |
 | `create_session` | Opens a new tab in a project where you switched on **Allow agents to open tasks here**, optionally with a validated reasoning effort and — for a Codex session — a chosen Codex account. See "Let agents open tasks" below. |
+| `read_session_events` | Long-polls the live event stream of a task opened through `create_session`. See "Read the event stream" below. |
+| `list_session_options` | Read-only catalog for `create_session` in an enabled project: engines, connections or accounts, models with their efforts, and permission modes. No secrets. |
 | `list_pending_approvals` | Lists tool requests waiting for an answer. Only sessions with **External approvals** on. See below. |
 | `answer_approval` | Allows or denies one pending request of a session with **External approvals** on. See below. |
 
@@ -200,6 +202,13 @@ A session that is not shared is answered as unavailable, exactly like a session
 that does not exist.
 
 ## Approve requests from outside
+
+Tasks opened through `create_session` start with External approvals **off**. To
+have them start with it **on**, turn on **Settings → Sessions API → Advanced →
+External approvals on by default for tasks opened by agents**; it applies to
+tasks created afterwards. Any Sessions API client can then answer the
+permission prompts of tasks opened through it, such as an IDE using
+[`anycode-acp`](ide-acp.md).
 
 Tool requests (a command, an edit, a fetch) normally wait for you in AnyCode.
 To let your external client answer them too, turn on **External approvals** for
@@ -486,6 +495,33 @@ Errors start with `close_session <code>:`: `not_found` (unknown, closing or not 
 call `cancel_turn` and wait for idle), `last_tab` (open another tab before
 closing the last remaining tab), or `not_allowed` (env-file mode). Env-file mode never enables this tool.
 
+### Read the event stream
+
+`read_session_events {"sessionId":"…","cursor":"…","waitMs":15000,"limit":200}`
+returns the live events of a task that **was opened through the Sessions API
+`create_session`** (including tasks AnyCode's own agents open): text and reasoning deltas, tool calls and results (text and
+JSON input capped at 8 KB, with a `truncated` flag), the plan, pending and settled
+approvals, permission mode changes and `turn_end`. `turn_end.requestId` is the
+`messageId` of the message that started the turn, so a client knows which turn is
+its own. A page also carries `nextCursor` (pass it back unchanged) and `reset`
+(`true` when the buffer of 5,000 events moved past your cursor, so some events
+were missed). Without a cursor the read starts at the oldest buffered event;
+`tail: true` returns an empty page positioned at the end. The call waits up to
+`waitMs` (0–25,000) for the first new event. At most 8 reads wait at once, and a
+newer wait on the same session replaces the older one.
+
+Tabs you opened yourself stay closed to this tool: it answers
+`read_session_events not_agent_opened:`. Other errors are the usual `not_found`,
+`not_exposed` and `project_not_enabled`. After an AnyCode restart, tasks opened
+earlier may no longer be readable. `approval_pending` events carry
+`externalApproval`, the current state of the session's **External approvals**
+switch; the stream never changes that switch.
+
+`list_session_options {"workspace":"…"}` needs the same project switch as
+`create_session` (the project switch and a trusted folder) and answers
+`project_not_enabled`, `not_trusted`, `folder_not_found` or `not_allowed`
+(env-file mode) with a code at the start of the error.
+
 ## Connect an external client
 
 Click **Copy MCP config** and choose **Claude Code** or **Codex**. The button is
@@ -570,6 +606,8 @@ Services that bridge an outside channel use the same tools. See the
   **Allow agents to open tasks here**, only in trusted folders, and within the
   limits above.
 - A token holder can also stop the turns of shared sessions (`cancel_turn`).
+- A token holder can read the live output, reasoning and tool results of the
+  tasks it opened itself through `create_session`, and of no other session.
 - Only where **External approvals** is on, a token holder can also allow or deny
   that session's tool requests. The switch is set only from AnyCode's own
   settings. No tool, message or plugin can change it.

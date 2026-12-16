@@ -246,3 +246,18 @@ it("exposes a lazy broker without starting the HTTP adapter", async () => {
   expect(server.start).not.toHaveBeenCalled();
   await expect(controller.broker()).rejects.toThrow("closed");
 });
+
+describe("communication controller — listSessionOptions passthrough", () => {
+  it("hands the catalog reader to the settings-mode server and omits it when absent", async () => {
+    const catalog = { workspace: "/w", defaultEngine: "core", engines: [] };
+    const listSessionOptions = vi.fn(async () => catalog as never);
+    const withIt = deps({ listSessionOptions });
+    await createCommunicationController(withIt.d).apply({ enabled: true, workspaces: [] });
+    const opts = withIt.server.starts[0] as { listSessionOptions?: (w: string) => Promise<unknown> };
+    expect(await opts.listSessionOptions!("/w")).toBe(catalog);
+    expect(listSessionOptions).toHaveBeenCalledWith("/w");
+    const without = deps();
+    await createCommunicationController(without.d).apply({ enabled: true, workspaces: [] });
+    expect(without.server.starts[0]).not.toHaveProperty("listSessionOptions");
+  });
+});

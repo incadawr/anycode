@@ -22,6 +22,7 @@ const base = (over: Partial<CommunicationView> = {}): CommunicationView => ({
   workspaces: [],
   port: null,
   defaultSessionAccess: "off",
+  externalApprovalsForAgentTasks: false,
   status: { state: "off", workspaces: 0, sessions: 0 },
   tabs: [],
   agentProjects: [],
@@ -40,7 +41,7 @@ function props(over: Partial<SessionsApiPaneViewProps> & { view?: CommunicationV
     copied: null,
     confirmingRegenerate: false,
     onToggle: noop, onPortText: noop, onApplyPort: noop,
-    onAgentProjectOff: noop, onDefaultAccess: noop, onCopyClient: noop, onCopy: noop, onRegenerateAsk: noop, onRegenerateConfirm: noop, onRegenerateCancel: noop,
+    onAgentProjectOff: noop, onDefaultAccess: noop, onAgentTaskApprovals: noop, onCopyClient: noop, onCopy: noop, onRegenerateAsk: noop, onRegenerateConfirm: noop, onRegenerateCancel: noop,
     ...over,
   };
 }
@@ -281,5 +282,11 @@ describe("SessionsApiPane step layout", () => {
     expect(pre).toMatch(/min-width:\s*0/);
     expect(pre).toMatch(/white-space:\s*pre;/);
     expect(cssRule(css, ".sessions-api-copied")).toMatch(/min-width:\s*0/);
+  });
+
+  it("the agent-task approvals switch reflects the saved value", () => {
+    const match = (on: boolean) => new RegExp(`<button(?=[^>]*aria-checked="${on}")(?=[^>]*aria-labelledby="sessions-api-agent-approvals-caption")[^>]*>`);
+    expect(render(props({ view: base({ externalApprovalsForAgentTasks: true }) }))).toMatch(match(true));
+    expect(render(props())).toMatch(match(false));
   });
 });

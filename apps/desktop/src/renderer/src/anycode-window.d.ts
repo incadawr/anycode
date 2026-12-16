@@ -670,6 +670,7 @@ declare global {
         regenerateToken(): Promise<CommunicationRegenerateResult>;
         copyConfig(client: CommunicationCopyClient): Promise<CommunicationCopyConfigResult>;
         setDefaultAccess(access: "off" | "on"): Promise<CommunicationMutationResult>;
+        setAgentTaskApprovals(enabled: boolean): Promise<CommunicationMutationResult>;
         setSessionAccess(tabId: string, enabled: boolean): Promise<CommunicationMutationResult>;
         setSessionHandle(tabId: string, handle: string | null): Promise<CommunicationHandleResult>;
         setSessionApprovals(tabId: string, enabled: boolean): Promise<CommunicationMutationResult>;

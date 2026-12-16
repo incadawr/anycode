@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createSessionAccessStore, defaultSessionAccessFromSettingsFile, normalizeHandle } from "./communication-sessions.js";
+import { createSessionAccessStore, defaultSessionAccessFromSettingsFile, agentTaskApprovalsFromSettingsFile, normalizeHandle } from "./communication-sessions.js";
 
 let dir: string;
 let file: string;
@@ -109,6 +109,15 @@ describe("per-session Sessions API switch (owner amendment)", () => {
     await writeFile(settingsFile, JSON.stringify({}));
     expect(defaultSessionAccessFromSettingsFile(settingsFile)).toBe(false);
     expect(defaultSessionAccessFromSettingsFile(join(dir, "missing.json"))).toBe(false);
+  });
+
+  it("reads externalApprovalsForAgentTasks from settings.json, failing closed to off", async () => {
+    const settingsFile = join(dir, "settings.json");
+    await writeFile(settingsFile, JSON.stringify({ communication: { enabled: false, workspaces: [], defaultSessionAccess: "off", externalApprovalsForAgentTasks: true } }));
+    expect(agentTaskApprovalsFromSettingsFile(settingsFile)).toBe(true);
+    await writeFile(settingsFile, JSON.stringify({ communication: { enabled: false, workspaces: [], defaultSessionAccess: "on" } }));
+    expect(agentTaskApprovalsFromSettingsFile(settingsFile)).toBe(false);
+    expect(agentTaskApprovalsFromSettingsFile(join(dir, "missing.json"))).toBe(false);
   });
 
   it("a failed write never throws out of register (tab creation must not fail on the switch file)", async () => {

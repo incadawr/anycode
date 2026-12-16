@@ -61,6 +61,7 @@ const view = (over: Partial<CommunicationView> = {}): CommunicationView => ({
   missingWorkspaces: [],
   port: null,
   defaultSessionAccess: "off",
+  externalApprovalsForAgentTasks: false,
   status: { state: "off", workspaces: 0, sessions: 0 },
   tabs: [],
   agentProjects: [],

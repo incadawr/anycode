@@ -28,6 +28,7 @@ import {
   COMMUNICATION_GET_CHANNEL,
   COMMUNICATION_REGENERATE_TOKEN_CHANNEL,
   COMMUNICATION_SET_DEFAULT_ACCESS_CHANNEL,
+  COMMUNICATION_SET_AGENT_TASK_APPROVALS_CHANNEL,
   COMMUNICATION_SET_ENABLED_CHANNEL,
   COMMUNICATION_SET_PORT_CHANNEL,
   COMMUNICATION_SET_SESSION_ACCESS_CHANNEL,
@@ -47,7 +48,7 @@ import type {
   CommunicationStatus,
   CommunicationView,
 } from "../shared/communication-config.js";
-import { normalizeHandle, type SessionAccessStore } from "./communication-sessions.js";
+import { agentTaskApprovalsFromSettingsFile, normalizeHandle, type SessionAccessStore } from "./communication-sessions.js";
 import type { AgentProjectsStore } from "./communication-agent-projects.js";
 import { displayPathFor } from "./scope-workspaces.js";
 
@@ -90,6 +91,7 @@ const enabledSchema = z.object({ enabled: z.boolean() }).strict();
 const portSchema = z.object({ port: z.number().int().min(0).max(65535).nullable() }).strict();
 const copySchema = z.object({ client: z.enum(["claude-code", "codex", "generic"]) }).strict();
 const defaultAccessSchema = z.object({ access: z.enum(["off", "on"]) }).strict();
+const agentTaskApprovalsSchema = z.object({ enabled: z.boolean() }).strict();
 const sessionAccessSchema = z.object({ tabId: z.string().min(1).max(200), enabled: z.boolean() }).strict();
 const sessionHandleSchema = z.object({ tabId: z.string().min(1).max(200), handle: z.string().max(200).nullable() }).strict();
 const agentProjectWorkspaceSchema = z.object({ workspace: z.string().min(1).max(4096) }).strict();
@@ -133,6 +135,7 @@ async function viewOf(deps: CommunicationIpcDeps, block: Block): Promise<Communi
     missingWorkspaces: await missingWorkspacesOf(deps, block),
     port: block.port ?? null,
     defaultSessionAccess: block.defaultSessionAccess,
+    externalApprovalsForAgentTasks: block.externalApprovalsForAgentTasks === true,
     status: deps.controller.status(),
     agentProjects: agentProjectRows(deps),
     tabs: deps.tabs().map((tab) => {
@@ -200,6 +203,23 @@ export async function handleSetDefaultAccess(deps: CommunicationIpcDeps, raw: un
   if (!parsed.success) return { ok: false, reason: "invalid" };
   // The default only seeds NEW sessions; it does not restart the server.
   return mutateBlock(deps, async (block) => ({ ok: true, apply: false, block: { ...block, defaultSessionAccess: parsed.data.access } }));
+}
+
+export async function handleSetAgentTaskApprovals(deps: CommunicationIpcDeps, raw: unknown): Promise<CommunicationMutationResult> {
+  const parsed = agentTaskApprovalsSchema.safeParse(raw);
+  if (!parsed.success) return { ok: false, reason: "invalid" };
+  // Seeds only tasks created later; existing sessions keep their own switch.
+  return mutateBlock(deps, async (block) => ({ ok: true, apply: false, block: { ...block, externalApprovalsForAgentTasks: parsed.data.enabled } }));
+}
+
+/**
+ * Seeds External approvals ON for a task an agent just opened, when the
+ * Settings → Sessions API default is on (read fresh from the file: this module
+ * writes it without a settings reload). Lives here because this module is the
+ * only writer of the approvals store.
+ */
+export function seedAgentTaskApprovals(deps: Pick<CommunicationIpcDeps, "settingsPath" | "approvals">, sessionId: string): void {
+  if (agentTaskApprovalsFromSettingsFile(deps.settingsPath)) deps.approvals.set(sessionId, true);
 }
 
 /** Sidebar check state. Main canonicalises; the renderer never learns a key. */
@@ -374,6 +394,7 @@ export function registerCommunicationIpc(deps: CommunicationIpcDeps): void {
   guardedIpcHandle(COMMUNICATION_REGENERATE_TOKEN_CHANNEL, (_event, raw: unknown) => handleRegenerateToken(deps, raw));
   guardedIpcHandle(COMMUNICATION_COPY_CONFIG_CHANNEL, (_event, raw: unknown) => handleCopyConfig(deps, raw));
   guardedIpcHandle(COMMUNICATION_SET_DEFAULT_ACCESS_CHANNEL, (_event, raw: unknown) => handleSetDefaultAccess(deps, raw));
+  guardedIpcHandle(COMMUNICATION_SET_AGENT_TASK_APPROVALS_CHANNEL, (_event, raw: unknown) => handleSetAgentTaskApprovals(deps, raw));
   guardedIpcHandle(COMMUNICATION_SET_SESSION_ACCESS_CHANNEL, (_event, raw: unknown) => handleSetSessionAccess(deps, raw));
   guardedIpcHandle(COMMUNICATION_SET_SESSION_HANDLE_CHANNEL, (_event, raw: unknown) => handleSetSessionHandle(deps, raw));
   guardedIpcHandle(COMMUNICATION_AGENT_PROJECTS_ESCALATION_CHANNEL, (_event, raw: unknown) => handleAgentProjectsEscalation(deps, raw));

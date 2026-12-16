@@ -20,7 +20,7 @@ import {
   handleCommunicationGet,
   handleCopyConfig,
   handleRegenerateToken,
-  handleSetDefaultAccess,
+  handleSetDefaultAccess, handleSetAgentTaskApprovals, seedAgentTaskApprovals,
   handleSetEnabled,
   handleSetPort,
   handleSetSessionAccess,
@@ -163,6 +163,25 @@ describe("Sessions API IPC — writes go through the dedicated channel", () => {
     expect((await handleSetDefaultAccess(deps, { access: "on" })).ok).toBe(true);
     expect((await loadSettings(settingsPath)).settings.communication?.defaultSessionAccess).toBe("on");
     expect(await handleSetDefaultAccess(deps, { access: "maybe" })).toEqual({ ok: false, reason: "invalid" });
+  });
+
+  it("set-agent-task-approvals persists, shows in the view, defaults off and rejects non-booleans", async () => {
+    const { deps } = rig();
+    expect(await handleCommunicationGet(deps, {})).toMatchObject({ view: { externalApprovalsForAgentTasks: false } });
+    const on = await handleSetAgentTaskApprovals(deps, { enabled: true });
+    expect(on).toMatchObject({ ok: true, view: { externalApprovalsForAgentTasks: true } });
+    expect((await loadSettings(settingsPath)).settings.communication?.externalApprovalsForAgentTasks).toBe(true);
+    expect(await handleSetAgentTaskApprovals(deps, { enabled: "yes" })).toEqual({ ok: false, reason: "invalid" });
+  });
+
+  it("seedAgentTaskApprovals turns approvals on for a registered session only while the default is on", async () => {
+    const { deps } = rig();
+    deps.approvals.register({ sessionId: "agent-1" });
+    seedAgentTaskApprovals(deps, "agent-1");
+    expect(deps.approvals.isExposed("agent-1")).toBe(false);
+    await handleSetAgentTaskApprovals(deps, { enabled: true });
+    seedAgentTaskApprovals(deps, "agent-1");
+    expect(deps.approvals.isExposed("agent-1")).toBe(true);
   });
 
   it("read_only settings refuse every write with read_only and write nothing", async () => {

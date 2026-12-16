@@ -79,6 +79,12 @@ export interface CreateSessionByAgentDeps {
   listCodexAccounts?(): Promise<CodexAccountOption[]>;
   randomUUID(): string;
   agentOpenedSessions: Set<string>;
+  /**
+   * Starts External approvals ON for an externally created task when the
+   * Settings → Sessions API default is on. Absent = never (the switch stays
+   * at its normal default).
+   */
+  enableExternalApprovalsForNewTask?(sessionId: string): void;
   canViewAgentTab?(openerSessionId: string, targetSessionId: string): Promise<boolean>;
   agentSessionOpeners?: Map<string, string>;
   agentSessionTitles: Map<string, string>;
@@ -337,7 +343,7 @@ async function createAdmittedSession(request: CreateSessionRequest, deps: Create
   const registerAttribution = (): void => {
     deps.agentOpenedSessions.add(sessionId);
     // Native creation preserves the access default registered by createTab.
-    if (policy.kind === "external") sessions.set(sessionId, true);
+    if (policy.kind === "external") { sessions.set(sessionId, true); deps.enableExternalApprovalsForNewTask?.(sessionId); }
     else deps.agentSessionOpeners?.set(sessionId, policy.openerSessionId);
     if (request.handle === undefined) return;
     const normalized = normalizeHandle(request.handle);

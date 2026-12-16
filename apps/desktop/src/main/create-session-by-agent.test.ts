@@ -311,6 +311,14 @@ describe("create_session — the production creation path primes a non-active co
     expect((await readTrustStore(fs, defaultTrustStorePath("/home/agents"))).folders["/ws"]).toBeUndefined();
     expect((await createSessionForAgent({ workspace: "/ws" }, deps)).ok).toBe(true);
   });
+  it("an external create_session hands the new task to the External approvals default hook; absent hook is a no-op", async () => {
+    const enable = vi.fn();
+    const r = rig();
+    expect((await createSessionForAgent({ workspace: "/ws" }, r.deps({ enableExternalApprovalsForNewTask: enable }))).ok).toBe(true);
+    expect(enable).toHaveBeenCalledTimes(1);
+    expect(r.agentOpenedSessions.has(enable.mock.calls[0]![0])).toBe(true);
+    expect((await createSessionForAgent({ workspace: "/ws" }, rig().deps())).ok).toBe(true);
+  });
   it("a core `model` naming the NON-active GLM connection forks with THAT connection's env", async () => {
     const r = rig();
     const outcome = await createSessionForAgent({ workspace: "/ws", engine: "core", model: "glm-5.3" }, r.deps());
