@@ -1,3 +1,4 @@
+import { stripArtifactLocation } from "../shared/artifact-path.js";
 /**
  * Chat-artifact IPC: inline preview of images an agent created on
  * disk, plus "Open with default app" / "Reveal in folder" actions for the
@@ -74,7 +75,7 @@ import * as fsp from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import { isAbsolute, join, relative as pathRelative, resolve as pathResolve, sep } from "node:path";
 import { z } from "zod";
-import type { PreviewOpenSuccess, PreviewResult } from "../shared/preview.js";
+import type { ArtifactPreviewResult, PreviewOpenSuccess, PreviewResult } from "../shared/preview.js";
 import { extensionOfPath, MARKDOWN_EXTENSIONS, PREVIEWABLE_DOC_EXTENSIONS } from "../shared/previewable.js";
 
 // ── channels (preload duplicates these literals — shared/** convention is frozen per-track) ──
@@ -533,38 +534,28 @@ export async function resolveArtifactPath(
   if (workspace === undefined) {
     return { failure: "no_workspace" };
   }
-  // The renderer recognizes `~/…` as a local artifact form. Expand only a
-  // bare tilde or a tilde followed by a path separator; `~other/...` is an
-  // ordinary relative filename, never shell-style user expansion.
-  const candidate = rawPath === "~" || rawPath.startsWith("~/") || rawPath.startsWith("~\\")
-    ? pathResolve(deps.home(), rawPath.slice(2))
-    : isAbsolute(rawPath)
-      ? rawPath
-      : pathResolve(workspace, rawPath);
-  let realPath: string;
-  try {
-    realPath = await deps.fs.realpath(candidate);
-  } catch {
-    // base 2: a workspace-root miss on a RELATIVE candidate may be
-    // a path written relative to some subdirectory. Only a UNIQUE tail match
-    // inside the workspace is tried, and the hit re-enters the SAME
-    // realpath+containment flow below — containment roots never widen. An
-    // ambiguous match (two files with the same tail) stays `not_found`.
-    if (!isAbsolute(rawPath) && !rawPath.startsWith("~")) {
-      const tailHit = await deps.tailIndex.findUnique(deps.fs, workspace, rawPath);
-      if (tailHit !== null) {
-        try {
-          realPath = await deps.fs.realpath(tailHit);
-        } catch {
-          return { failure: "not_found" };
+  // Resolve the exact name first, including a possible unique relative tail.
+  // Only a missing exact name permits interpreting a suffix as a location.
+  const resolveName = async (name: string): Promise<string | null> => {
+    const candidate = name === "~" || name.startsWith("~/") || name.startsWith("~\\")
+      ? pathResolve(deps.home(), name.slice(2))
+      : isAbsolute(name) ? name : pathResolve(workspace, name);
+    try {
+      return await deps.fs.realpath(candidate);
+    } catch {
+      if (!isAbsolute(name) && !name.startsWith("~")) {
+        const hit = await deps.tailIndex.findUnique(deps.fs, workspace, name);
+        if (hit !== null) {
+          try { return await deps.fs.realpath(hit); } catch { return null; }
         }
-      } else {
-        return { failure: "not_found" };
       }
-    } else {
-      return { failure: "not_found" };
+      return null;
     }
-  }
+  };
+  let realPath = await resolveName(rawPath);
+  const stripped = stripArtifactLocation(rawPath);
+  if (realPath === null && stripped !== rawPath) realPath = await resolveName(stripped);
+  if (realPath === null) return { failure: "not_found" };
   for (const root of allowedArtifactRoots(workspace, deps.home(), deps.tmpdir())) {
     let realRoot: string;
     try {
@@ -791,17 +782,20 @@ export async function handleArtifactPreview(
   deps: ArtifactsIpcDeps,
   raw: unknown,
   ownPreviewOnly?: { realSourcePath: string; previewId: string },
-): Promise<PreviewResult<PreviewOpenSuccess>> {
+): Promise<ArtifactPreviewResult> {
   const parsed = pathSchema.safeParse(raw);
   if (!parsed.success) {
     return { ok: false, error: "invalid artifact-preview request", errorKind: "invalid_input" };
   }
-  const resolved = await resolveContainedPath(deps, parsed.data.tabId, parsed.data.path);
+  const resolved = await resolveArtifactPath(deps, parsed.data.tabId, parsed.data.path);
   if ("failure" in resolved) {
     return { ok: false, error: `cannot preview ${parsed.data.path}: ${resolved.failure}`, errorKind: "invalid_input" };
   }
   if (!PREVIEWABLE_DOC_EXTENSIONS.has(extensionOf(resolved.realPath))) {
-    return { ok: false, error: `cannot preview ${parsed.data.path}: unsupported extension`, errorKind: "invalid_input" };
+    return { ok: false, error: `cannot preview ${parsed.data.path}: unsupported extension`, errorKind: "unsupported_extension" };
+  }
+  if (!resolved.contained) {
+    return { ok: false, error: `cannot preview ${parsed.data.path}: outside_allowed_roots`, errorKind: "invalid_input" };
   }
   // Same case/separator rules as the containment check itself (both sides
   // are realpaths, so this is exact equality on POSIX; darwin/win32

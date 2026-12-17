@@ -46,7 +46,7 @@ import {
   type PreviewContainerKind,
   type PreviewSetContainerResult,
 } from "../shared/preview-panel.js";
-import type { PreviewOpenSuccess, PreviewResult } from "../shared/preview.js";
+import type { ArtifactPreviewResult } from "../shared/preview.js";
 import type { DesktopPlatform } from "../shared/window.js";
 // Result shapes reused from the full preload's own duplicates of
 // main/artifacts-ipc.ts's wire types (type-only import — erased before the
@@ -97,8 +97,8 @@ export function exposeMdPreviewBridge(): void {
         ipcRenderer.invoke(ARTIFACT_REVEAL_CHANNEL, { tabId, path }) as Promise<ArtifactActionResult>,
       allow: (tabId: string, path: string): Promise<ArtifactAllowResult> =>
         ipcRenderer.invoke(ARTIFACT_ALLOW_CHANNEL, { tabId, path }) as Promise<ArtifactAllowResult>,
-      preview: (tabId: string, path: string): Promise<PreviewResult<PreviewOpenSuccess>> =>
-        ipcRenderer.invoke(ARTIFACT_PREVIEW_CHANNEL, { tabId, path }) as Promise<PreviewResult<PreviewOpenSuccess>>,
+      preview: (tabId: string, path: string): Promise<ArtifactPreviewResult> =>
+        ipcRenderer.invoke(ARTIFACT_PREVIEW_CHANNEL, { tabId, path }) as Promise<ArtifactPreviewResult>,
       previewable: (tabId: string, paths: string[]): Promise<ArtifactPreviewableResult> =>
         ipcRenderer.invoke(ARTIFACT_PREVIEWABLE_CHANNEL, { tabId, paths }) as Promise<ArtifactPreviewableResult>,
     },

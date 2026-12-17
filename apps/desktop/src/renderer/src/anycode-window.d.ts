@@ -52,7 +52,7 @@ type ArtifactAllowResult = { ok: true; realPath: string } | { ok: false; reason:
 // verified — never a resolved realpath.
 type ArtifactPreviewableResult = { paths: string[] };
 
-import type { PreviewOpenSuccess, PreviewResult } from "../../shared/preview";
+import type { ArtifactPreviewResult } from "../../shared/preview";
 // CUT.md §2.1/§3 96-P2: mirrors the SAME preview-panel wire types declared in
 // shared/preview-panel.ts (a frozen shared/** contract, imported directly —
 // unlike the Codex/Claude/etc. shapes above, which are DUPLICATED because
@@ -824,7 +824,7 @@ declare global {
         allow(tabId: string, path: string): Promise<ArtifactAllowResult>;
         // Night-track wave-1: user click on a local .html/.htm/.md artifact
         // link opens/reopens it in the PreviewHost window.
-        preview(tabId: string, path: string): Promise<PreviewResult<PreviewOpenSuccess>>;
+        preview(tabId: string, path: string): Promise<ArtifactPreviewResult>;
         // slice 2: batched yes/no existence-and-containment probe
         // for path candidates a plain-text scan found (markdown/path-
         // spans.ts) — never opens/reads/reveals anything, unlike `preview`

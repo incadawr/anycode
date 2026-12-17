@@ -54,6 +54,22 @@ describe("resolveDocRelative", () => {
     expect(resolveDocRelative("/workspace/docs", "img.png?v=2#thumb")).toBe("/workspace/docs/img.png");
   });
 
+  it("preserves a line fragment while stripping a query only when a path exists", () => {
+    expect(resolveDocRelative("/workspace/docs", "report.html?v=2#L25")).toBe("/workspace/docs/report.html#L25");
+    expect(resolveDocRelative("/workspace/docs", "#L25")).toBeNull();
+  });
+
+  it("rejects numeric URI payloads while accepting line-suffixed files and drives", () => {
+    for (const uri of ["tel:1234567890", "mailto:123", "sms:123", "http:123", "https:123", "file:123"]) {
+      expect(resolveDocRelative("/workspace", uri)).toBeNull();
+      expect(isLocalMdHref(uri)).toBe(false);
+    }
+    expect(resolveDocRelative("/workspace", "Dockerfile:25")).toBe("/workspace/Dockerfile:25");
+    expect(resolveDocRelative("/workspace", "Makefile:15:4")).toBe("/workspace/Makefile:15:4");
+    expect(resolveDocRelative("/workspace", "notes.md:25")).toBe("/workspace/notes.md:25");
+    expect(resolveDocRelative("/workspace", "C:/docs/notes.md:25")).toBe("C:/docs/notes.md:25");
+  });
+
   it("returns null for a URI-scheme href", () => {
     expect(resolveDocRelative("/workspace/docs", "https://example.com/img.png")).toBeNull();
     expect(resolveDocRelative("/workspace/docs", "mailto:a@b.com")).toBeNull();

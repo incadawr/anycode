@@ -3776,13 +3776,14 @@ button.environment-menu-row:hover,
   background: var(--bg);
 }
 .md-artifact-loading,
-.md-artifact-error {
+.md-artifact .md-artifact-error {
   display: block;
   padding: var(--sp-2) var(--sp-3);
   font-size: var(--fs-xs);
   color: var(--text-2);
 }
 .md-artifact-error {
+  font-size: var(--fs-xs);
   color: var(--danger, var(--text-2));
 }
 .md-artifact-load { width: 100%; min-height: 72px; }

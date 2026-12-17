@@ -135,6 +135,11 @@ export type PreviewResult<T> =
         | "not_allowed";
     };
 
+/** Artifact links may reveal a resolved path that cannot be previewed. */
+export type ArtifactPreviewResult = PreviewResult<PreviewOpenSuccess> | {
+  ok: false; error: string; errorKind: "unsupported_extension";
+};
+
 // ── parentPort message types (host <-> main) ──
 
 /** host -> main: perform a preview op, correlated by `requestId`. */

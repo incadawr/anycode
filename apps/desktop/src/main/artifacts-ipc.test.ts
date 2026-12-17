@@ -210,6 +210,18 @@ describe("allowedArtifactRoots", () => {
 });
 
 describe("resolveContainedPath", () => {
+  it("prefers exact filenames, then falls back to paths without source locations", async () => {
+    const { deps, workspace } = await makeRig();
+    const base = join(workspace, "notes.md");
+    await seed(base);
+    for (const suffix of [":25", ":25:3", "#L25", "#L25-L30"]) {
+      expect(await resolveContainedPath(deps, TAB_ID, base + suffix)).toEqual({ realPath: await realpath(base) });
+    }
+    await seed(base + ":25");
+    expect(await resolveContainedPath(deps, TAB_ID, base + ":25")).toEqual({ realPath: await realpath(base + ":25") });
+    expect(await resolveContainedPath(deps, TAB_ID, join(workspace, "missing.md:2"))).toEqual({ failure: "not_found" });
+  });
+
   it("resolves a file inside the workspace (absolute and workspace-relative forms)", async () => {
     const { deps, workspace } = await makeRig();
     await seed(join(workspace, "out/icon.png"), "png");
@@ -721,6 +733,23 @@ describe("handleArtifactPreview", () => {
     expect(openPreview).not.toHaveBeenCalled();
   });
 
+  it("uses the resolved extension when a suffixed filename exists", async () => {
+    const { deps, workspace, openPreview, reveal } = await makeRig();
+    const base = join(workspace, "notes.md");
+    const literal = base + ":25";
+    await seed(base);
+    await seed(literal);
+    const raw = { tabId: TAB_ID, path: literal };
+    const result = await handleArtifactPreview(deps, raw);
+    expect(result).toMatchObject({ ok: false, errorKind: "unsupported_extension" });
+    expect(openPreview).not.toHaveBeenCalled();
+    expect(await handleArtifactReveal(deps, raw)).toEqual({ ok: true });
+    expect(reveal).toHaveBeenCalledWith(await realpath(literal));
+    await rm(literal);
+    expect(await handleArtifactPreview(deps, raw)).toMatchObject({ ok: true });
+    expect(openPreview).toHaveBeenCalledWith(TAB_ID, await realpath(base));
+  });
+
   it("refuses an unsupported extension even when in-root — never calls openPreview", async () => {
     const { deps, workspace, openPreview } = await makeRig();
     await seed(join(workspace, "icon.png"), "png");
@@ -728,7 +757,7 @@ describe("handleArtifactPreview", () => {
     for (const name of ["icon.png", "run.command"]) {
       const result = await handleArtifactPreview(deps, { tabId: TAB_ID, path: join(workspace, name) });
       expect(result.ok).toBe(false);
-      expect(result).toMatchObject({ errorKind: "invalid_input" });
+      expect(result).toMatchObject({ errorKind: "unsupported_extension" });
     }
     expect(openPreview).not.toHaveBeenCalled();
   });

@@ -299,6 +299,17 @@ describe("navigateMdDoc — doc-relative join", () => {
     expect(resolveArtifact).toHaveBeenCalledWith(TAB, target);
   });
 
+  it("preserves a line fragment for exact resolution after removing a query", async () => {
+    const dir = await tmpDir();
+    const target = join(dir, "other.md");
+    await writeFile(target, "hi");
+    const ref: MdDocRecordRef = { sourcePath: join(dir, "doc.md"), realSourcePath: join(dir, "doc.md"), docDir: dir, docVersion: 0 };
+    const resolveArtifact = vi.fn(async () => ({ realPath: target }));
+    await navigateMdDoc(makeDeps({ ref, resolveArtifact }), TAB, PREVIEW, "other.md?v=2#L25");
+    expect(resolveArtifact).toHaveBeenCalledWith(TAB, target + "#L25");
+    expect(await navigateMdDoc(makeDeps({ ref }), TAB, PREVIEW, "#L25")).toEqual({ ok: false, reason: "not_md" });
+  });
+
   it("refuses not_md when the href is nothing but a fragment/query (no path portion)", async () => {
     const ref: MdDocRecordRef = { sourcePath: "/workspace/doc.md", realSourcePath: "/workspace/doc.md", docDir: "/workspace", docVersion: 0 };
     const deps = makeDeps({ ref });

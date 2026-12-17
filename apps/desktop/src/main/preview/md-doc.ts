@@ -1,3 +1,4 @@
+import { documentHrefPath } from "../../shared/artifact-path.js";
 /**
  * Native DOM markdown-preview: doc read + navigate (CUT.md
  * CONTRACTS, M1 READ / M2 NAVIGATE). Pure handlers over a deps bag —
@@ -128,12 +129,6 @@ export async function readMdDoc(deps: MdDocDeps, tabId: string, previewId: strin
   };
 }
 
-/** Cuts at the first `?` or `#` (URL convention: query precedes fragment) — neither is ever part of a filesystem path. Same policy as doc-links.ts's own `isLocalMdHref`/`resolveDocRelative` (documented once there; applied independently here since main cannot import renderer code — RECON §4, separate build targets). */
-function stripFragmentAndQuery(href: string): string {
-  const cut = href.search(/[?#]/);
-  return cut === -1 ? href : href.slice(0, cut);
-}
-
 /**
  * MD_PREVIEW_NAVIGATE (M2): follows a doc-relative or absolute `.md` href
  * from the CURRENT document, replacing the preview's content in place — no
@@ -158,7 +153,7 @@ export async function navigateMdDoc(
     return { ok: false, reason: "no_preview" };
   }
 
-  const pathPart = stripFragmentAndQuery(href);
+  const pathPart = documentHrefPath(href);
   if (pathPart.length === 0) {
     // A bare `#fragment`/`?query` with no filename portion is never a valid
     // navigate target — there is no file to join or resolve.

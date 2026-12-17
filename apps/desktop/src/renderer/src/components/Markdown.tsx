@@ -50,6 +50,7 @@ import {
 import { Button, IconButton } from "../ui/index.js";
 import { Check, Copy } from "./icons.js";
 import { TabContext } from "../tab-context.js";
+import { hasArtifactUriScheme, stripArtifactLocation } from "../../../shared/artifact-path.js";
 import { PREVIEWABLE_DOC_EXTENSIONS } from "../../../shared/previewable.js";
 
 /** Single copy slot per Markdown instance (design §4): which link href, if any, is currently showing its transient "Copied" hint. */
@@ -255,7 +256,8 @@ const OPENABLE_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".we
 
 
 function extensionOfHref(href: string): string {
-  const base = href.slice(href.lastIndexOf("/") + 1);
+  const path = stripArtifactLocation(href);
+  const base = path.slice(path.lastIndexOf("/") + 1);
   const dot = base.lastIndexOf(".");
   return dot <= 0 ? "" : base.slice(dot).toLowerCase();
 }
@@ -271,7 +273,7 @@ function isLocalFileHref(href: string): boolean {
   if (!href || href.startsWith("#") || /^[\\/]{2}/.test(href)) {
     return false;
   }
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(href) && !/^[a-zA-Z]:[/\\]/.test(href)) {
+  if (hasArtifactUriScheme(href)) {
     return false; // has a URI scheme and is not a win32 drive path
   }
   return true;
@@ -770,12 +772,22 @@ function MdLink({ href, children, adorned = true }: { href: string; children: Re
       if (isPreviewableArtifactHref(path)) {
         const result = await api.preview(tabId, path);
         if (result.ok) focusExistingPreview(tabId, result.value.previewId);
-        setPreviewError(result.ok ? null : result.error);
+        if (!result.ok && result.errorKind === "unsupported_extension") {
+          const reveal = await api.reveal(tabId, path);
+          setPreviewError(reveal.ok ? null : artifactActionFailureMessage(reveal.reason));
+        } else {
+          setPreviewError(result.ok ? null : result.error);
+        }
       } else {
         const result = OPENABLE_IMAGE_EXTENSIONS.has(extensionOfHref(path))
           ? await api.open(tabId, path)
           : await api.reveal(tabId, path);
-        setPreviewError(result.ok ? null : artifactActionFailureMessage(result.reason));
+        if (!result.ok && result.reason === "not_openable") {
+          const reveal = await api.reveal(tabId, path);
+          setPreviewError(reveal.ok ? null : artifactActionFailureMessage(reveal.reason));
+        } else {
+          setPreviewError(result.ok ? null : artifactActionFailureMessage(result.reason));
+        }
       }
     } catch {
       setPreviewError(artifactActionFailureMessage("io_error"));
@@ -797,7 +809,7 @@ function MdLink({ href, children, adorned = true }: { href: string; children: Re
       )}
       {adorned && copied && <span className="md-copied-hint">Copied</span>}
       {previewError !== null && <span className="md-artifact-error">{previewError}</span>}
-      {adorned ? (isInlinePreviewHref(target) ? <ArtifactPreview path={target} /> : local ? <ArtifactReveal path={target} /> : null) : null}
+      {adorned ? (isInlinePreviewHref(target) ? <ArtifactPreview path={target} /> : local ? <ArtifactReveal path={mdDoc ? resolveDocRelative(mdDoc.docDir, target) ?? target : target} /> : null) : null}
     </>
   );
 }

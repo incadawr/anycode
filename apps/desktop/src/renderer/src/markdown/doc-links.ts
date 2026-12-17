@@ -11,7 +11,8 @@
  *    check or path join - neither is ever part of a filesystem path. Cut at
  *    the FIRST `?` or `#`, whichever appears first in the string (URL
  *    convention: query precedes fragment), so `doc.md?x=1#top` and
- *    `doc.md#top` both yield the path `doc.md`. A href that is NOTHING but a
+ *    `doc.md#top` both yield the path `doc.md`. Line fragments are preserved
+ *    for main-side exact-name-first resolution. A href that is NOTHING but a
  *    fragment/query (`#top`, `?x=1`) has no path portion at all and is
  *    rejected by both functions - there is no file to join or navigate to.
  *  - A URI-scheme href (`http:`, `mailto:`, `data:`, etc.) or a
@@ -22,13 +23,14 @@
  *    `isLocalFileHref` regex).
  */
 
+import { documentHrefPath, hasArtifactUriScheme, stripArtifactLocation } from "../../../shared/artifact-path.js";
 import { isMarkdownPath } from "../../../shared/previewable.js";
 
 const WIN_DRIVE_RE = /^[a-zA-Z]:[\\/]/;
 
 /** A URI scheme prefix (`scheme:`), excluding a win32 drive letter (`C:\` / `C:/`), which is an absolute LOCAL path, not a scheme. */
 function hasUriScheme(href: string): boolean {
-  return /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(href) && !WIN_DRIVE_RE.test(href);
+  return hasArtifactUriScheme(href);
 }
 
 /** `//host/path` - a network-path (protocol-relative) reference, never a local filesystem path. */
@@ -111,7 +113,7 @@ function joinRelative(docDir: string, relPath: string): string {
  *   these; this is a defensive, independently-correct fallback, not the
  *   primary gate).
  * - An absolute local path passes through UNCHANGED (fragment/query still
- *   stripped) - already anchored, nothing to join.
+ *   stripped except line fragments) - already anchored, nothing to join.
  * - Everything else (bare `img.png`, `./img.png`, `../assets/img.png`) is
  *   joined onto `docDir`.
  */
@@ -119,7 +121,7 @@ export function resolveDocRelative(docDir: string, href: string): string | null 
   if (href.length === 0 || isProtocolRelative(href) || hasUriScheme(href)) {
     return null;
   }
-  const pathPart = stripFragmentAndQuery(href);
+  const pathPart = documentHrefPath(href);
   if (pathPart.length === 0) {
     return null;
   }
@@ -139,7 +141,7 @@ export function isLocalMdHref(href: string): boolean {
     return false;
   }
   const pathPart = stripFragmentAndQuery(href);
-  return pathPart.length > 0 && isMarkdownPath(pathPart);
+  return pathPart.length > 0 && isMarkdownPath(stripArtifactLocation(pathPart));
 }
 
 /** Decode a local file URL once, before routing it through the normal artifact IPC.

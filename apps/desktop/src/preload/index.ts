@@ -317,7 +317,7 @@ import type { DesktopPlatform, WindowState } from "../shared/window.js";
 // zero-import `shared/**` contract (see shared/preview.ts's own header) —
 // safe to import directly here rather than duplicating, same as every other
 // `shared/**` type this file imports above.
-import type { PreviewOpenSuccess, PreviewResult } from "../shared/preview.js";
+import type { ArtifactPreviewResult } from "../shared/preview.js";
 // CUT.md §2.1/§3 96-P2: the preview-panel control plane (renderer split +
 // panel header UI). `setBounds` is the ONE deliberate `ipcRenderer.send` in
 // this file (not invoke) — D9's rAF-coalesced high-frequency bounds updates
@@ -1422,8 +1422,8 @@ contextBridge.exposeInMainWorld("anycode", {
     // Night-track wave-1 (owner ask): user click on a local .html/.htm/.md
     // artifact link opens/reopens it in the PreviewHost window — the only
     // way back in once the user has closed it, short of an agent turn.
-    preview: (tabId: string, path: string): Promise<PreviewResult<PreviewOpenSuccess>> =>
-      ipcRenderer.invoke(ARTIFACT_PREVIEW_CHANNEL, { tabId, path }) as Promise<PreviewResult<PreviewOpenSuccess>>,
+    preview: (tabId: string, path: string): Promise<ArtifactPreviewResult> =>
+      ipcRenderer.invoke(ARTIFACT_PREVIEW_CHANNEL, { tabId, path }) as Promise<ArtifactPreviewResult>,
     // slice 2: batched yes/no probe for path candidates a plain-text
     // scan found (markdown/path-spans.ts) — never opens/reads/reveals
     // anything, so it's safe to call on every render, unlike `preview` above.

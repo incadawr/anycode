@@ -1,3 +1,4 @@
+import { resolveDocRelative } from "../markdown/doc-links.js";
 /**
  * Native DOM markdown preview view (CUT.md CONTRACTS — M1 shipped
  * READ/panel chrome, M2 adds md->md link navigation + doc-relative images,
@@ -132,12 +133,23 @@ export function MarkdownPreviewView({ tabId, previewId, container, sourcePath, d
     (href: string): void => {
       window.anycode.mdPreview
         .navigate(tabId, previewId, href)
-        .then((result) => dispatch(eventForNavigateResult(result)))
+        .then((result) => {
+          if (!result.ok && result.reason === "not_md") {
+            const path = state.doc ? resolveDocRelative(state.doc.docDir, href) : null;
+            if (path !== null) {
+              void window.anycode.artifacts.reveal(tabId, path).then((reveal) => {
+                if (!reveal.ok) dispatch(eventForNavigateResult(result));
+              }).catch(() => dispatch(eventForNavigateResult(result)));
+              return;
+            }
+          }
+          dispatch(eventForNavigateResult(result));
+        })
         .catch((error: unknown) => {
           dispatch({ type: "FETCH_FAIL", error: `Failed to open the link: ${String(error)}` });
         });
     },
-    [tabId, previewId],
+    [tabId, previewId, state.doc?.docDir],
   );
 
   // Memoized so `Markdown`'s own `React.memo` (keyed on `text`) is not
