@@ -14,7 +14,7 @@
  * file reads the discovery file, so the bearer token cannot reach a payload.
  */
 import { guardedIpcHandle } from "./ipc-guard.js";
-import { basename, isAbsolute } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { loadSettings, saveSettings, withSettingsFileLock } from "../settings/files.js";
 import type { AnycodeSettings } from "../shared/settings.js";
@@ -73,6 +73,12 @@ export interface CommunicationIpcDeps {
   env(): string | undefined;
   /** Stable userData copy of the stdio adapter, or null when this build does not carry it. */
   stdioScriptPath(): string | null;
+  /** Stable userData copy of the IDE (ACP) agent, or null when this build does not carry it. */
+  acpAgentScriptPath(): string | null;
+  /** The command the IDE config starts the agent with (absolute Node when one is found). */
+  nodeCommand(): string;
+  /** The discovery file the IDE agent finds on its own; any other file is passed with `--discovery`. */
+  acpDefaultDiscoveryFile(): string;
   realpath(path: string): Promise<string>;
   /** per-project agent-open switch. Only this module writes it (and main's create_session hook reads it). */
   agentProjects: AgentProjectsStore;
@@ -89,7 +95,7 @@ const EMPTY_BLOCK: Block = { enabled: false, workspaces: [], defaultSessionAcces
 const emptyPayload = z.object({}).strict();
 const enabledSchema = z.object({ enabled: z.boolean() }).strict();
 const portSchema = z.object({ port: z.number().int().min(0).max(65535).nullable() }).strict();
-const copySchema = z.object({ client: z.enum(["claude-code", "codex", "generic"]) }).strict();
+const copySchema = z.object({ client: z.enum(["claude-code", "codex", "generic", "ide-acp"]) }).strict();
 const defaultAccessSchema = z.object({ access: z.enum(["off", "on"]) }).strict();
 const agentTaskApprovalsSchema = z.object({ enabled: z.boolean() }).strict();
 const sessionAccessSchema = z.object({ tabId: z.string().min(1).max(200), enabled: z.boolean() }).strict();
@@ -363,7 +369,7 @@ export function tomlString(value: string): string {
  * The copied MCP config points at the stdio adapter and the discovery FILE, never
  * at a token: the adapter reads the file itself. `json` is built with JSON.stringify.
  */
-export function buildCopyConfig(client: CommunicationCopyClient, script: string, discovery: string): { json: string; note: string } {
+export function buildCopyConfig(client: Exclude<CommunicationCopyClient, "ide-acp">, script: string, discovery: string): { json: string; note: string } {
   const json = JSON.stringify({ mcpServers: { "anycode-sessions": { command: "node", args: [script, discovery] } } }, null, 2);
   if (client === "claude-code") {
     return { json, note: `Add it with: claude mcp add anycode-sessions -- node ${shellQuote(script)} ${shellQuote(discovery)}` };
@@ -374,6 +380,33 @@ export function buildCopyConfig(client: CommunicationCopyClient, script: string,
   return { json, note: "" };
 }
 
+/**
+ * The discovery file the IDE agent (`apps/acp-agent/src/discovery.ts`) reads
+ * when it gets no `--discovery` argument. A copied IDE config stays minimal
+ * when this file is the one in use; any other (a dev build, an isolated
+ * profile) is passed explicitly, so the config always works as copied.
+ */
+export function acpShimDefaultDiscoveryFile(env: NodeJS.ProcessEnv, home: string, platform: NodeJS.Platform): string {
+  if (env.ANYCODE_SESSIONS_DISCOVERY) return env.ANYCODE_SESSIONS_DISCOVERY;
+  if (platform === "darwin") return join(home, "Library", "Application Support", "AnyCode", "communication.json");
+  if (platform === "win32") return join(env.APPDATA ?? join(home, "AppData", "Roaming"), "AnyCode", "communication.json");
+  return join(env.XDG_CONFIG_HOME ?? join(home, ".config"), "AnyCode", "communication.json");
+}
+
+/**
+ * The `acp.json` an ACP IDE (JetBrains, Zed) reads to start the IDE agent:
+ * an absolute Node command and the userData copy of `anycode-acp.mjs`. No
+ * token, no discovery path unless the agent would not find the file itself.
+ */
+export function buildAcpConfig(script: string, nodeCommand: string, discovery?: string): { json: string; note: string } {
+  const args = discovery === undefined ? [script] : [script, "--discovery", discovery];
+  const json = JSON.stringify({ agent_servers: { AnyCode: { command: nodeCommand, args } } }, null, 2);
+  const note = nodeCommand === "node"
+    ? 'Add it as a custom agent in your IDE (JetBrains: acp.json, Zed: agent_servers), then start a new chat. If the IDE cannot start it, set "command" to the absolute path of Node 22+.'
+    : "Add it as a custom agent in your IDE (JetBrains: acp.json, Zed: agent_servers), then start a new chat.";
+  return { json, note };
+}
+
 export async function handleCopyConfig(deps: CommunicationIpcDeps, raw: unknown): Promise<CommunicationCopyConfigResult> {
   const parsed = copySchema.safeParse(raw);
   if (!parsed.success) return { ok: false, reason: "invalid" };
@@ -381,6 +414,11 @@ export async function handleCopyConfig(deps: CommunicationIpcDeps, raw: unknown)
   if (deps.controller.status().state !== "listening") return { ok: false, reason: "not_running" };
   const discovery = deps.controller.discoveryFile();
   if (discovery === undefined) return { ok: false, reason: "not_running" };
+  if (parsed.data.client === "ide-acp") {
+    const agent = deps.acpAgentScriptPath();
+    if (agent === null) return { ok: false, reason: "no_acp_agent" };
+    return { ok: true, ...buildAcpConfig(agent, deps.nodeCommand(), discovery === deps.acpDefaultDiscoveryFile() ? undefined : discovery) };
+  }
   const script = deps.stdioScriptPath();
   if (script === null) return { ok: false, reason: "no_adapter" };
   return { ok: true, ...buildCopyConfig(parsed.data.client, script, discovery) };

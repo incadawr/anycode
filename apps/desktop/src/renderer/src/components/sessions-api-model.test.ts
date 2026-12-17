@@ -13,16 +13,17 @@ import {
   sessionsApiStatusTone,
   settingsEditable,
   SESSIONS_API_DESCRIPTION,
+  SESSIONS_API_ACCESS_HELP,
+  SESSIONS_API_AGENT_APPROVALS_HINT,
+  SESSIONS_API_CONNECT_HELP,
   SESSIONS_API_FOOTER,
   SESSIONS_API_LABEL,
-  SESSIONS_API_NODE_HINT,
   SESSIONS_API_PANE_ID,
+  SESSIONS_API_PROJECTS_TITLE,
   SESSIONS_API_REGENERATE_CONFIRM,
   SESSIONS_API_AGENT_PROJECTS_HINT,
   SESSIONS_API_AGENT_PROJECTS_EMPTY,
-  SESSIONS_API_SHARE_HINT,
-  SESSIONS_API_AGENT_PROJECTS_LABEL,
-  SESSIONS_API_PROJECT_SWITCH_NOTE,
+  SESSIONS_API_AGENT_PROJECT_SWITCH_LABEL,
   SESSION_PROJECT_OFF_TITLE,
 } from "./sessions-api-model.js";
 import { AGENT_PROJECT_SWITCH_LABEL } from "./project-agent-switch.js";
@@ -98,9 +99,11 @@ describe("Sessions API pane model", () => {
     expect(sessionSwitchDisabledReason(false, true)).toBeNull();
   });
 
-  it("the footer, the Node hint and the regenerate confirm are plain sentences about the real behaviour", () => {
+  it("the token note, the connect help and the regenerate confirm are plain sentences about the real behaviour", () => {
     expect(SESSIONS_API_FOOTER).toMatch(/never shown here/);
-    expect(SESSIONS_API_NODE_HINT).toMatch(/Node 22\+/);
+    expect(SESSIONS_API_CONNECT_HELP).toMatch(/Node 22\+/);
+    expect(SESSIONS_API_CONNECT_HELP).toMatch(/restart the agent/);
+    expect(SESSIONS_API_AGENT_APPROVALS_HINT).toMatch(/first answer wins/);
     expect(SESSIONS_API_DESCRIPTION).toMatch(/Local only\.$/);
     expect(SESSIONS_API_REGENERATE_CONFIRM).toMatch(/restart the external client's MCP connection/);
   });
@@ -112,17 +115,18 @@ describe("Sessions API pane discoverability copy (audit D9)", () => {
     expect(SESSIONS_API_AGENT_PROJECTS_EMPTY).toMatch(/sidebar project ⋯ menu|project ⋯ menu in the sidebar/);
   });
 
-  it("the shared-sessions hint says how a session is shared, not only how many are", () => {
-    expect(SESSIONS_API_SHARE_HINT).toMatch(/session's ⋯ environment menu/);
-    expect(SESSIONS_API_SHARE_HINT).toMatch(/Currently shared/);
+  it("the access help says how a session is shared, not only how many are", () => {
+    expect(SESSIONS_API_ACCESS_HELP).toMatch(/⋯ environment menu/);
+    expect(SESSIONS_API_ACCESS_HELP).toMatch(/Sessions API/);
   });
 
   it("every text about the project switch uses the sidebar menu's exact label", () => {
     // One constant, so copy and menu cannot drift.
-    expect(SESSIONS_API_PROJECT_SWITCH_NOTE).toContain(`“${AGENT_PROJECT_SWITCH_LABEL}”`);
-    expect(SESSIONS_API_PROJECT_SWITCH_NOTE).toMatch(/sidebar project ⋯ menu/);
-    expect(SESSIONS_API_AGENT_PROJECTS_LABEL).toBe(AGENT_PROJECT_SWITCH_LABEL);
+    expect(SESSIONS_API_ACCESS_HELP).toContain(`“${AGENT_PROJECT_SWITCH_LABEL}”`);
+    expect(SESSIONS_API_ACCESS_HELP).toMatch(/sidebar project ⋯ menu/);
+    expect(SESSIONS_API_AGENT_PROJECT_SWITCH_LABEL).toBe("Agent access");
     expect(SESSION_PROJECT_OFF_TITLE).toContain(`“${AGENT_PROJECT_SWITCH_LABEL}”`);
+    expect(SESSIONS_API_PROJECTS_TITLE).toBe("Projects");
   });
 
   it("the pane subtitle mentions the per-session switch (sharing is opt-in per session)", () => {

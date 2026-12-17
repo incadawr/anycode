@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ensureStdioAdapterCopy, nodeAdapterFs, resolveBundledStdioAdapter, resolveBundledAcpAgent, type AdapterFs } from "./communication-adapter.js";
+import { ensureStdioAdapterCopy, nodeAdapterFs, resolveBundledStdioAdapter, resolveBundledAcpAgent, resolveNodeCommand, type AdapterFs } from "./communication-adapter.js";
 
 function memoryFs(initial: Record<string, string> = {}) {
   const files = new Map<string, string>(Object.entries(initial));
@@ -135,5 +135,44 @@ describe("electron-builder ships the adapter (source test)", () => {
   it("lists agent-communication/stdio.mjs in extraResources", () => {
     const yml = readFileSync(new URL("../../electron-builder.yml", import.meta.url), "utf8");
     expect(yml).toMatch(/from: \.\.\/\.\.\/examples\/agent-communication\/stdio\.mjs\s*\n\s*to: agent-communication\/stdio\.mjs/);
+  });
+});
+
+describe("resolveNodeCommand", () => {
+  it("takes the first executable node on PATH", () => {
+    const found = resolveNodeCommand("/a:/b", (p) => p === "/b/node");
+    expect(found).toBe("/b/node");
+  });
+
+  it("skips a relative PATH entry and takes the absolute candidate after it", () => {
+    // `./node_modules/.bin/node` exists for AnyCode's own directory only; the
+    // IDE starts the agent from its own, where that path names another file.
+    const probed: string[] = [];
+    const found = resolveNodeCommand("./node_modules/.bin:/usr/local/bin", (p) => {
+      probed.push(p);
+      return p === join("node_modules", ".bin", "node") || p === "/usr/local/bin/node";
+    });
+    expect(found).toBe("/usr/local/bin/node");
+    expect(probed).not.toContain(join("node_modules", ".bin", "node"));
+    expect(probed[0]).toBe("/usr/local/bin/node");
+  });
+
+  it("names the bare node when every PATH entry is relative", () => {
+    expect(resolveNodeCommand("./bin:node_modules/.bin", (p) => p === join("bin", "node"))).toBe("node");
+  });
+
+  it("falls back to the well-known directories when the launcher's PATH has none", () => {
+    expect(resolveNodeCommand("/usr/bin:/bin", (p) => p === "/opt/homebrew/bin/node")).toBe("/opt/homebrew/bin/node");
+    expect(resolveNodeCommand("/usr/bin:/bin", (p) => p === "/usr/local/bin/node")).toBe("/usr/local/bin/node");
+  });
+
+  it("names node.exe on Windows and never probes POSIX fallbacks there", () => {
+    expect(resolveNodeCommand("C:\\a;C:\\b", (p) => p === join("C:\\b", "node.exe"), "win32")).toBe(join("C:\\b", "node.exe"));
+    expect(resolveNodeCommand("C:\\a", (p) => p === "/usr/local/bin/node", "win32")).toBe("node");
+  });
+
+  it("returns the bare node when nothing executable is found, and ignores empty PATH entries", () => {
+    expect(resolveNodeCommand(undefined, () => false)).toBe("node");
+    expect(resolveNodeCommand("::", (p) => p === "/usr/bin/node")).toBe("/usr/bin/node");
   });
 });

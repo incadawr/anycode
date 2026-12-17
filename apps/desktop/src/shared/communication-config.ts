@@ -90,6 +90,9 @@ export type CommunicationRegenerateResult = { ok: true; view: CommunicationView 
 /** Session handle write (EnvironmentMenu). `unknown_tab` = no live tab with that id. */
 export type CommunicationHandleResult = { ok: true; view: CommunicationView } | { ok: false; reason: "invalid" | "duplicate" | "unknown_tab" | "io_error" };
 
-/** The copy-config clients. `generic` is the bare mcpServers JSON. */
-export type CommunicationCopyClient = "claude-code" | "codex" | "generic";
-export type CommunicationCopyConfigResult = { ok: true; json: string; note: string } | { ok: false; reason: CommunicationMutationReason | "no_adapter" };
+/**
+ * The copy-config clients. `generic` is the bare mcpServers JSON; `ide-acp` is
+ * the `agent_servers` JSON an ACP IDE (JetBrains, Zed) reads for the IDE agent.
+ */
+export type CommunicationCopyClient = "claude-code" | "codex" | "generic" | "ide-acp";
+export type CommunicationCopyConfigResult = { ok: true; json: string; note: string } | { ok: false; reason: CommunicationMutationReason | "no_adapter" | "no_acp_agent" };

@@ -20,7 +20,6 @@
  "app.css | .session-extensions-status | line-height | 1.5",
  "app.css | .session-extensions-trigger, .session-extensions-panel | font-size | 12px",
  "app.css | .session-header-title-wrap | line-height | 1.25",
- "app.css | .sessions-api-step-title | line-height | 1.5rem",
  "app.css | .sidebar-project-menu-item-note | line-height | 1.3",
  "app.css | .sidebar-row-agent, .session-header-agent | line-height | 1.2",
  "app.css | .sidebar-row-worktree | line-height | 1.2",

@@ -92,7 +92,9 @@ it("the external approvals handler never creates a native grant", async () => {
     tabs: () => [{ tabId: "a", sessionId: "session" }], env: () => undefined,
     controller: { status, discoveryFile: () => undefined, apply: async () => status(), regenerateToken: async () => ({ ok: false, reason: "not_running" }) },
     agentProjects: createAgentProjectsStore({ file: join(root, "projects.json"), realpathSync: p => p }),
-    stdioScriptPath: () => null, realpath: async p => p, realpathSync: p => p,
+    stdioScriptPath: () => null, acpAgentScriptPath: () => null, nodeCommand: () => "node",
+    acpDefaultDiscoveryFile: () => join(root, "communication.json"),
+    realpath: async p => p, realpathSync: p => p,
     homedir: () => root, offerEmptyFolderTrust: async folder => ({ folder }),
   }, { tabId: "a", enabled: true });
   expect(result.ok).toBe(true); expect(approvals.isExposed("session")).toBe(true);

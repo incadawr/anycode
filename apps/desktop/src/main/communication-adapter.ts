@@ -7,9 +7,9 @@
  * The adapter holds no secret, so the copy is 0644. Pure resolution + an
  * injected fs port keep the order unit-testable.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEV_ADAPTER_DIR_NAME, PRODUCTION_ADAPTER_DIR_NAME } from "./dev-profile.js";
 
@@ -116,6 +116,47 @@ export function stdioAdapterForHost(userData: string, sharesInstalledUserData = 
     exists: existsSync,
   });
   return ensureStdioAdapterCopy(nodeAdapterFs, source, stdioAdapterTargetDir(userData, sharesInstalledUserData));
+}
+
+/**
+ * Where a desktop-launched app finds `node` when the launcher's PATH does not
+ * carry a version manager: an IDE that starts the ACP agent needs an absolute
+ * command, and the app's own PATH is often the bare `/usr/bin:/bin` of a
+ * Finder launch. Probed only after PATH.
+ */
+const NODE_FALLBACK_DIRS = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
+
+/**
+ * The command an IDE config uses to start the ACP agent: the first executable
+ * `node` in an ABSOLUTE PATH directory (then the well-known directories), or
+ * the bare `node` when none is found — the copied note then tells the user to
+ * set an absolute path. A relative entry (`./node_modules/.bin`) is skipped:
+ * the IDE starts the agent from its own directory, where that path names
+ * another file or none. Pure over an injected probe, so the order is
+ * unit-testable.
+ */
+export function resolveNodeCommand(pathEnv: string | undefined, isExecutable: (path: string) => boolean, platform: NodeJS.Platform = process.platform): string {
+  const file = platform === "win32" ? "node.exe" : "node";
+  const dirs = [...(pathEnv ?? "").split(platform === "win32" ? ";" : ":"), ...(platform === "win32" ? [] : NODE_FALLBACK_DIRS)];
+  const isAbsolute = platform === "win32" ? win32.isAbsolute : posix.isAbsolute;
+  for (const dir of dirs) {
+    if (dir === "" || !isAbsolute(dir)) continue;
+    const candidate = join(dir, file);
+    if (isExecutable(candidate)) return candidate;
+  }
+  return "node";
+}
+
+/** The host binding of `resolveNodeCommand` over the real PATH. */
+export function nodeCommandForHost(env: NodeJS.ProcessEnv = process.env): string {
+  return resolveNodeCommand(env.PATH, (path) => {
+    try {
+      accessSync(path, constants.X_OK);
+      return statSync(path).isFile();
+    } catch {
+      return false;
+    }
+  });
 }
 
 /** Copies the IDE agent next to the stdio adapter in userData; null when this build does not carry it. */

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CATALOG, FakeSessionsApi } from "./fake-sessions-api.js";
 import { createHarness, initialize, until, type Harness } from "./harness.js";
+import { AGENT_VERSION } from "../src/version.js";
 
 let fake: FakeSessionsApi;
 let cwd: string;
@@ -36,6 +37,8 @@ describe("initialize and errors", () => {
     const bare = createHarness(fake, {}, join(cwd, "no-such-file.json"));
     const response = await initialize(bare);
     expect(response.agentInfo?.name).toBe("anycode");
+    expect(response.agentInfo?.version).toBe(AGENT_VERSION);
+    expect(response.agentInfo?.version).not.toBe("0.0.1");
     expect(response.agentCapabilities?.loadSession).toBe(false);
   });
 

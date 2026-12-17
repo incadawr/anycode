@@ -27,7 +27,9 @@ A development build (`pnpm dev`) builds the file to `apps/acp-agent/dist/anycode
 repository and writes `communication.dev.json` instead of `communication.json`; pass it with
 `--discovery`.
 
-Add a custom agent (in JetBrains: *Add Custom Agent*, which opens `acp.json`):
+**Settings → Sessions API → Connect an agent → IDE (ACP) → Copy config** copies
+this file with the paths of your machine filled in. To write it by hand, add a
+custom agent (in JetBrains: *Add Custom Agent*, which opens `acp.json`):
 
 ```json
 {

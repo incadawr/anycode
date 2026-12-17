@@ -11,6 +11,8 @@ import { createSessionAccessStore } from "./communication-sessions.js";
 import { createAgentProjectsStore } from "./communication-agent-projects.js";
 import { mkdtempSync, realpathSync, symlinkSync } from "node:fs";
 import {
+  acpShimDefaultDiscoveryFile,
+  buildAcpConfig,
   buildCopyConfig,
   handleAgentProjectsEscalation,
   handleAgentProjectsGet,
@@ -48,7 +50,7 @@ beforeEach(async () => {
 afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
 
 /** A controller over a fake server whose discovery file DOES hold the token; results must never show it. */
-function rig(over: { env?: string; script?: string | null } = {}) {
+function rig(over: { env?: string; script?: string | null; acpAgent?: string | null; nodeCommand?: string; acpDefaultDiscovery?: string } = {}) {
   const startServer = vi.fn(async (options: Record<string, unknown>) => {
     const discoveryFile = join(dir, "communication.json");
     await writeFile(discoveryFile, JSON.stringify({ url: "http://127.0.0.1:43123/mcp", token: TOKEN, workspaces: [] }), { mode: 0o600 });
@@ -80,6 +82,9 @@ function rig(over: { env?: string; script?: string | null } = {}) {
     tabs: () => [{ tabId: "tab-1", sessionId: "sess-1" }],
     env: () => over.env,
     stdioScriptPath: () => (over.script === undefined ? "/ud/agent-communication/stdio.mjs" : over.script),
+    acpAgentScriptPath: () => (over.acpAgent === undefined ? "/ud/agent-communication/anycode-acp.mjs" : over.acpAgent),
+    nodeCommand: () => over.nodeCommand ?? "/usr/local/bin/node",
+    acpDefaultDiscoveryFile: () => over.acpDefaultDiscovery ?? join(dir, "communication.json"),
     realpath: (p: string) => import("node:fs/promises").then((fs) => fs.realpath(p)),
   };
   return { deps, controller, sessions, approvals, agentProjects, startServer };
@@ -292,8 +297,47 @@ describe("Sessions API IPC — regenerate and copy-config", () => {
     }
   });
 
-  it("claude-code note carries the one-liner, codex note carries the TOML table, generic note is empty", () => {
-    const claude = buildCopyConfig("claude-code", "/ud/stdio.mjs", "/ud/communication.json");
+  it("ide-acp copies an acp.json that starts the userData agent with an absolute Node and carries no token", async () => {
+    const { deps } = rig();
+    await handleSetEnabled(deps, { enabled: true });
+    const result = await handleCopyConfig(deps, { client: "ide-acp" });
+    if (!result.ok) throw new Error("expected ok for ide-acp");
+    expect(JSON.parse(result.json)).toEqual({ agent_servers: { AnyCode: { command: "/usr/local/bin/node", args: ["/ud/agent-communication/anycode-acp.mjs"] } } });
+    expect(result.json).not.toContain(TOKEN);
+    expect(result.note).not.toContain(TOKEN);
+    expect(result.note).toContain("acp.json");
+  });
+
+  it("ide-acp passes --discovery only when the agent would not find the discovery file itself", async () => {
+    const { deps } = rig({ acpDefaultDiscovery: "/elsewhere/communication.json" });
+    await handleSetEnabled(deps, { enabled: true });
+    const result = await handleCopyConfig(deps, { client: "ide-acp" });
+    if (!result.ok) throw new Error("expected ok for ide-acp");
+    expect(JSON.parse(result.json).agent_servers.AnyCode.args).toEqual(["/ud/agent-communication/anycode-acp.mjs", "--discovery", join(dir, "communication.json")]);
+  });
+
+  it("ide-acp reports no_acp_agent when the IDE agent is not in this build, and names an absolute node when none was found", async () => {
+    const { deps } = rig({ acpAgent: null });
+    await handleSetEnabled(deps, { enabled: true });
+    expect(await handleCopyConfig(deps, { client: "ide-acp" })).toEqual({ ok: false, reason: "no_acp_agent" });
+
+    const bare = rig({ nodeCommand: "node" }).deps;
+    await handleSetEnabled(bare, { enabled: true });
+    const result = await handleCopyConfig(bare, { client: "ide-acp" });
+    if (!result.ok) throw new Error("expected ok for ide-acp");
+    expect(JSON.parse(result.json).agent_servers.AnyCode.command).toBe("node");
+    expect(result.note).toMatch(/absolute path of Node 22\+/);
+  });
+
+  it("acpShimDefaultDiscoveryFile mirrors the IDE agent's own default per platform", () => {
+    expect(acpShimDefaultDiscoveryFile({}, "/home/me", "darwin")).toBe(join("/home/me", "Library", "Application Support", "AnyCode", "communication.json"));
+    expect(acpShimDefaultDiscoveryFile({ APPDATA: "C:\\Users\\me\\AppData\\Roaming" }, "C:\\Users\\me", "win32")).toBe(join("C:\\Users\\me\\AppData\\Roaming", "AnyCode", "communication.json"));
+    expect(acpShimDefaultDiscoveryFile({ XDG_CONFIG_HOME: "/cfg" }, "/home/me", "linux")).toBe(join("/cfg", "AnyCode", "communication.json"));
+    expect(acpShimDefaultDiscoveryFile({}, "/home/me", "linux")).toBe(join("/home/me", ".config", "AnyCode", "communication.json"));
+    expect(acpShimDefaultDiscoveryFile({ ANYCODE_SESSIONS_DISCOVERY: "/custom.json" }, "/home/me", "darwin")).toBe("/custom.json");
+  });
+
+  it("claude-code note carries the one-liner, codex note carries the TOML table, generic note is empty", () => {    const claude = buildCopyConfig("claude-code", "/ud/stdio.mjs", "/ud/communication.json");
     expect(claude.note).toBe("Add it with: claude mcp add anycode-sessions -- node /ud/stdio.mjs /ud/communication.json");
     const codex = buildCopyConfig("codex", "/ud/stdio.mjs", "/ud/communication.json");
     expect(codex.note).toBe('[mcp_servers.anycode-sessions]\ncommand = "node"\nargs = ["/ud/stdio.mjs", "/ud/communication.json"]');
@@ -309,6 +353,11 @@ describe("Sessions API IPC — regenerate and copy-config", () => {
     const hostile = '/ud/with "quote" and \\backslash/stdio.mjs';
     const built = buildCopyConfig("generic", hostile, "/ud/communication.json");
     expect(JSON.parse(built.json).mcpServers["anycode-sessions"].args[0]).toBe(hostile);
+  });
+
+  it("builds the IDE config with JSON.stringify so a path with quotes stays valid JSON", () => {
+    const hostile = '/ud/with "quote" and \\backslash/anycode-acp.mjs';
+    expect(JSON.parse(buildAcpConfig(hostile, "/usr/local/bin/node").json).agent_servers.AnyCode.args[0]).toBe(hostile);
   });
 
   it("quotes a path with spaces in the claude one-liner", () => {
@@ -327,7 +376,7 @@ describe("Sessions API IPC — token absence over every result", () => {
     results.push(await handleSetPort(deps, { port: 0 }));
     results.push(await handleSetDefaultAccess(deps, { access: "on" }));
     results.push(await handleRegenerateToken(deps, {}));
-    for (const client of ["claude-code", "codex", "generic"] as const) copies.push(await handleCopyConfig(deps, { client }));
+    for (const client of ["claude-code", "codex", "generic", "ide-acp"] as const) copies.push(await handleCopyConfig(deps, { client }));
     results.push(await handleSetSessionAccess(deps, { tabId: "tab-1", enabled: true }));
     expect(JSON.stringify(results)).not.toContain("communication.json");
     expect(JSON.stringify([...results, ...copies])).not.toContain(TOKEN);

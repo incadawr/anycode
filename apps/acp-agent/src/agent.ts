@@ -22,6 +22,7 @@ import type { SessionOptionsCatalog } from "@anycode/core/sessions-api-contract"
 import { normalize, type Preferences, type SelectionField } from "./options.js";
 import { explain, ShimSession, type ShimContext } from "./session.js";
 import type { SessionsClient } from "./sessions-client.js";
+import { AGENT_VERSION } from "./version.js";
 
 export interface AgentOptions {
   client: SessionsClient;
@@ -53,7 +54,7 @@ export function createAgent(conn: AgentSideConnection, options: AgentOptions): A
       return {
         protocolVersion: PROTOCOL_VERSION,
         agentCapabilities: { loadSession: false, promptCapabilities: { image: false, audio: false, embeddedContext: false } },
-        agentInfo: { name: "anycode", title: "AnyCode", version: "0.0.1" },
+        agentInfo: { name: "anycode", title: "AnyCode", version: AGENT_VERSION },
         authMethods: [],
       };
     },

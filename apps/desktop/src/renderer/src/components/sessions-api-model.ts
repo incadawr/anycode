@@ -11,7 +11,7 @@ import { AGENT_PROJECT_SWITCH_LABEL } from "./project-agent-switch.js";
 export const SESSIONS_API_PANE_ID = "sessions-api" as const;
 export const SESSIONS_API_LABEL = "Sessions API";
 /** The Settings header subtitle (printed once; the pane body does not repeat it). */
-export const SESSIONS_API_DESCRIPTION = "Let external agents (Claude Code, Codex, scripts) read and message the sessions you choose. Local only.";
+export const SESSIONS_API_DESCRIPTION = "Let external agents (Claude Code, Codex, IDEs, scripts) read and message the sessions you choose. Local only.";
 export const SESSIONS_API_ENABLE_LABEL = "Allow external agents";
 export const SESSIONS_API_ENV_NOTE = "Controlled by ANYCODE_COMMUNICATION_CONFIG";
 export const SESSIONS_API_REGENERATE_CONFIRM =
@@ -19,28 +19,31 @@ export const SESSIONS_API_REGENERATE_CONFIRM =
   "After regenerating, restart the external client's MCP connection (a running adapter keeps the old token).";
 export const SESSIONS_API_REGENERATE_HINT = "Disconnects running clients; copy the config again afterwards.";
 export const SESSIONS_API_PORT_HINT = "Empty = random free port.";
-export const SESSIONS_API_NODE_HINT = "Needs Node 22+ where the agent runs.";
-/** The one-line footer under the pane. */
+/** What the token is and where it lives: the help tooltip of the Regenerate token row (the pane prints no footer paragraph). */
 export const SESSIONS_API_FOOTER =
   "The token is stored only in a private file on this computer and is never shown here. Anyone who can read that file can message shared sessions.";
-/** The Advanced row that lists projects where agents may open tasks (view, plus a Turn off action; turning one on is the sidebar project menu). */
-export const SESSIONS_API_AGENT_PROJECTS_LABEL = AGENT_PROJECT_SWITCH_LABEL;
-/** One line under the enable switch: the project-level switch is the second requirement for agent access. */
-export const SESSIONS_API_PROJECT_SWITCH_NOTE = `A project must also have “${AGENT_PROJECT_SWITCH_LABEL}” switched on (sidebar project ⋯ menu) before agents can reach its sessions.`;
-/** The row's STATE label: every listed project is ON (main lists only allowed ones). */
-export const SESSIONS_API_AGENT_PROJECT_ON = "On";
-/** The row's ACTION label: the listed project is on, so the button turns it off (never a bare "Off", which reads as state). */
-export const SESSIONS_API_AGENT_PROJECT_TURN_OFF = "Turn off";
-export const SESSIONS_API_AGENT_PROJECTS_EMPTY = "No project allows agents to open tasks yet. Use the project ⋯ menu in the sidebar.";
-export const SESSIONS_API_AGENT_PROJECTS_HINT = "Off by default. A project must be on for agents to list, read or message its shared sessions or open tasks in it. Turn one on in the sidebar project ⋯ menu; trusted folders only.";
 /**
- * The step-1 hint: says WHERE a session is switched on (the session's own ⋯
- * environment menu) before the live count, so the pane explains per-session
- * sharing instead of only listing "Currently shared: 4". The project-level
- * switch is stated once, in SESSIONS_API_PROJECT_SWITCH_NOTE under the enable switch.
+ * The help tooltip of the enable row: the two switches an agent needs before
+ * it reaches a session. The pane body states neither as a paragraph.
  */
-export const SESSIONS_API_SHARE_HINT =
-  "Open a session's ⋯ environment menu and turn on Sessions API; only sessions you switch on are shared. Currently shared: {count}.";
+export const SESSIONS_API_ACCESS_HELP =
+  `Agents reach a session only when the session is shared (its ⋯ environment menu → Sessions API) and its project has “${AGENT_PROJECT_SWITCH_LABEL}” on (sidebar project ⋯ menu).`;
+/** The help tooltip of the Connect row: where the copied config goes. */
+export const SESSIONS_API_CONNECT_HELP = "Paste it into your agent's MCP settings and restart the agent. Needs Node 22+ where the agent runs.";
+/** The heading of the projects list. */
+export const SESSIONS_API_PROJECTS_TITLE = "Projects";
+/**
+ * The visible label of a project row's switch. Short on purpose: the row
+ * already names the project, and the accessible name keeps it (`labelledBy`).
+ * The longer wording of the sidebar menu (`AGENT_PROJECT_SWITCH_LABEL`) is
+ * what the help texts point the reader at.
+ */
+export const SESSIONS_API_AGENT_PROJECT_SWITCH_LABEL = "Agent access";
+export const SESSIONS_API_AGENT_PROJECTS_EMPTY = "No project allows agents to open tasks yet. Use the project ⋯ menu in the sidebar.";
+/** The help tooltip of the projects list. */
+export const SESSIONS_API_AGENT_PROJECTS_HINT = "Off by default. A project must be on for agents to list, read or message its shared sessions or open tasks in it. Turn one on in the sidebar project ⋯ menu; trusted folders only.";
+/** The help tooltip of the External approvals default switch. */
+export const SESSIONS_API_AGENT_APPROVALS_HINT = "When on, any Sessions API client can answer the permission prompts of tasks opened through it (for example an IDE); the prompt stays visible here and the first answer wins. Off: approve in AnyCode. Applies to tasks created afterwards.";
 
 export type SessionsApiTone = "ok" | "danger" | "muted";
 

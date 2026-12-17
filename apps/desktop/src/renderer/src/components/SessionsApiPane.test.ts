@@ -6,14 +6,18 @@
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { SessionsApiPaneView, type SessionsApiPaneViewProps } from "./SessionsApiPane.js";
 import {
-  SESSIONS_API_AGENT_PROJECT_ON,
-  SESSIONS_API_AGENT_PROJECT_TURN_OFF,
+  SESSIONS_API_ACCESS_HELP,
+  SESSIONS_API_AGENT_APPROVALS_HINT,
+  SESSIONS_API_AGENT_PROJECTS_HINT,
+  SESSIONS_API_CONNECT_HELP,
   SESSIONS_API_DESCRIPTION,
+  SESSIONS_API_FOOTER,
+  SESSIONS_API_REGENERATE_HINT,
 } from "./sessions-api-model.js";
-import { AGENT_PROJECT_SWITCH_LABEL } from "./project-agent-switch.js";
+import { AGENT_PROJECT_ESCALATION_LABEL, AGENT_PROJECT_SWITCH_LABEL } from "./project-agent-switch.js";
 import type { CommunicationView } from "../../../shared/communication-config.js";
 
 const TOKEN = "deadbeef".repeat(8);
@@ -58,6 +62,23 @@ function chip(html: string): { className: string; text: string } {
   if (!match) throw new Error("no status chip");
   return { className: match[1] ?? "", text: match[2] ?? "" };
 }
+/** The text as React renders it into markup (quotes, & and angle brackets are escaped). */
+const escaped = (text: string): string =>
+  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#x27;");
+/** The opening tag of the pane's first checkbox. */
+function checkboxTag(html: string): string {
+  const match = html.match(/<input[^>]*type="checkbox"[^>]*>/);
+  if (!match) throw new Error("no checkbox");
+  return match[0];
+}
+/** The help tooltip whose button is labelled `label`, with its text. */
+function tooltip(html: string, label: string): string {
+  const button = html.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*aria-describedby="([^"]+)"`));
+  if (!button) throw new Error(`no help button ${label}`);
+  const text = html.match(new RegExp(`<span id="${button[1]}" role="tooltip" class="row-help-tooltip" data-open="false">([\\s\\S]*?)</span>`));
+  if (!text) throw new Error(`no tooltip for ${label}`);
+  return text[1] ?? "";
+}
 
 describe("SessionsApiPaneView", () => {
   it("the status chip reads Off (muted) while the API is off", () => {
@@ -92,19 +113,35 @@ describe("SessionsApiPaneView", () => {
     expect(buttonTag(html, "Apply")).toContain("disabled");
   });
 
-  it("the Connect section is hidden while off and shown once enabled", () => {
+  it("the Connect row is hidden while off and shown once enabled", () => {
     expect(render(props())).not.toContain("Connect an agent");
     const on = render(props({ view: base({ enabled: true }) }));
     expect(on).toContain("Connect an agent");
-    expect(on).toContain("Choose which sessions to share");
-    expect(on).toContain("Paste it into your agent&#x27;s MCP settings and restart the agent.");
+    expect(on).toContain("Copy config");
   });
 
-  it("one line under the enable switch names the project switch, whether or not the API is on", () => {
-    for (const enabled of [false, true]) {
-      const html = render(props({ view: base({ enabled }) }));
-      expect(html).toContain(`A project must also have “${AGENT_PROJECT_SWITCH_LABEL}” switched on (sidebar project ⋯ menu)`);
-    }
+  it("the Connect row offers Claude Code, Codex, IDE (ACP) and Generic in one segmented control", () => {
+    const html = render(props({ view: base({ enabled: true }) }));
+    const group = html.match(/<div[^>]*role="radiogroup"[^>]*aria-label="Agent"[\s\S]*?<\/div>/)?.[0] ?? "";
+    expect([...group.matchAll(/<button[^>]*>([^<]*)<\/button>/g)].map((match) => match[1])).toEqual(["Claude Code", "Codex", "IDE (ACP)", "Generic"]);
+    // No numbered steps any more: one row, no "Paste it into…" paragraph.
+    expect(html).not.toContain("sessions-api-step");
+    expect(html).not.toContain("Choose which sessions to share");
+  });
+
+  it("explanations live in help tooltips, not paragraphs", () => {
+    const html = render(props({ view: base({ enabled: true, status: listeningStatus(2) }) }));
+    expect(tooltip(html, "What agents can reach")).toBe(escaped(SESSIONS_API_ACCESS_HELP));
+    expect(tooltip(html, "What agents can reach")).toContain(AGENT_PROJECT_SWITCH_LABEL);
+    expect(tooltip(html, "How to connect")).toBe(escaped(SESSIONS_API_CONNECT_HELP));
+    expect(tooltip(html, "How to connect")).toMatch(/Node 22\+/);
+    expect(tooltip(html, "About projects")).toBe(escaped(SESSIONS_API_AGENT_PROJECTS_HINT));
+    expect(tooltip(html, "About external approvals")).toBe(escaped(SESSIONS_API_AGENT_APPROVALS_HINT));
+    expect(tooltip(html, "About the token")).toBe(escaped(`${SESSIONS_API_REGENERATE_HINT} ${SESSIONS_API_FOOTER}`));
+    // The only hint paragraphs left are the env note (not shown here), the empty
+    // projects line and the regenerate confirmation.
+    expect(html.match(/<p class="settings-field-hint">/g) ?? []).toHaveLength(1);
+    expect(html).toContain("No project allows agents to open tasks yet");
   });
 
   it("Advanced is a collapsed details disclosure by default", () => {
@@ -114,10 +151,20 @@ describe("SessionsApiPaneView", () => {
     expect(html).toContain('<summary class="settings-section-title">Advanced</summary>');
   });
 
+  it("Advanced holds the port, the two defaults and the token reset — and nothing else", () => {
+    const advanced = render(props({ view: base({ enabled: true }) })).match(/<details\b[^>]*>[\s\S]*?<\/details>/)?.[0] ?? "";
+    expect(advanced).toContain("Port");
+    expect(advanced).toContain("New sessions shared by default");
+    expect(advanced).toContain("External approvals on by default for tasks opened by agents");
+    expect(advanced).toContain("Regenerate token");
+    expect(advanced).not.toContain("Projects");
+    expect(advanced).not.toContain("Copy config");
+  });
+
   it("the subtitle is not repeated in the pane body (the Settings header prints it once)", () => {
     const html = render(props({ view: base({ enabled: true }) }));
     expect(html).not.toContain(SESSIONS_API_DESCRIPTION);
-    expect(SESSIONS_API_DESCRIPTION).toBe("Let external agents (Claude Code, Codex, scripts) read and message the sessions you choose. Local only.");
+    expect(SESSIONS_API_DESCRIPTION).toBe("Let external agents (Claude Code, Codex, IDEs, scripts) read and message the sessions you choose. Local only.");
   });
 
   it("one primary Copy config button is disabled unless listening; the agent picker is always usable", () => {
@@ -126,13 +173,20 @@ describe("SessionsApiPaneView", () => {
     expect(buttonTag(off, "Claude Code")).not.toContain("disabled");
     const listening = render(props({ view: base({ enabled: true, status: listeningStatus() }) }));
     expect(buttonTag(listening, "Copy config")).not.toContain("disabled");
-    expect(listening).toContain("Needs Node 22+ where the agent runs.");
   });
 
   it("the copied feedback names the client and never carries a token", () => {
     const html = render(props({ view: base({ enabled: true, status: listeningStatus() }), copied: { label: "Codex", note: '[mcp_servers.anycode-sessions]\ncommand = "node"' } }));
-    expect(html).toContain("Copied the Codex config to the clipboard");
+    expect(html).toContain("Copied the Codex config to the clipboard.");
     expect(html).not.toContain(TOKEN);
+  });
+
+  it("the copied feedback shows the IDE note after the one-line confirmation", () => {
+    const html = render(props({ view: base({ enabled: true, status: listeningStatus() }), copied: { label: "IDE (ACP)", note: "Add it as a custom agent in your IDE (JetBrains: acp.json, Zed: agent_servers), then start a new chat." } }));
+    const notice = html.match(/<div class="settings-notice-ok sessions-api-copied">[\s\S]*?<\/div>/)?.[0] ?? "";
+    expect(notice).toContain("Copied the IDE (ACP) config to the clipboard.");
+    expect(notice.indexOf("<pre>")).toBeGreaterThan(notice.indexOf("clipboard."));
+    expect(notice).toContain("acp.json");
   });
 
   it("the Allowed folders field is gone: projects control access now", () => {
@@ -146,17 +200,11 @@ describe("SessionsApiPaneView", () => {
   it("regenerate asks for confirmation first and states the restart requirement", () => {
     const idle = render(props({ view: base({ enabled: true, status: listeningStatus() }) }));
     expect(idle).not.toContain("Regenerate now");
-    expect(idle).toContain("Disconnects running clients; copy the config again afterwards.");
+    expect(idle).not.toMatch(/<p[^>]*>Disconnects running clients/);
+    expect(tooltip(idle, "About the token")).toContain("Disconnects running clients");
     const asked = render(props({ confirmingRegenerate: true }));
     expect(asked).toContain("Regenerate now");
     expect(asked).toMatch(/restart the external client/);
-  });
-
-  it("keeps the token storage note inside the Advanced disclosure", () => {
-    const html = render(props());
-    const note = "The token is stored only in a private file on this computer";
-    expect(html.split(note)).toHaveLength(2);
-    expect(html.match(/<details\b[^>]*>[\s\S]*?<\/details>/)?.[0]).toContain(note);
   });
 
   it("no token-shaped text appears in any rendered state", () => {
@@ -181,33 +229,53 @@ describe("SessionsApiPaneView", () => {
 });
 
 describe("SessionsApiPaneView agent projects", () => {
-  it("Advanced lists agent-allowed projects with working Off buttons", () => {
+  const projects = [{ key: "/Users/me/app", name: "app", displayPath: "~/app" }, { key: "/srv/api", name: "api", displayPath: "/srv/api", allowEscalation: true }];
+
+  it("lists agent-allowed projects with one switch each, outside Advanced", () => {
     const empty = render(props());
     expect(empty).toContain("No project allows agents to open tasks yet");
-    const html = render(props({ view: base({ agentProjects: [{ key: "/Users/me/app", name: "app", displayPath: "~/app" }, { key: "/srv/api", name: "api", displayPath: "/srv/api" }] }) }));
-    expect(html).toContain("Allow agents to open tasks here");
+    const html = render(props({ view: base({ agentProjects: projects }) }));
     expect(html).toContain("~/app");
     expect(html).toContain("/srv/api");
     expect(html).not.toContain("No project allows agents");
-    expect((html.match(/aria-label="Turn off agents opening tasks in [^"]*"/g) ?? [])).toHaveLength(2);
-    expect(render(props({ envControlled: true, view: base({ agentProjects: [{ key: "/srv/api", name: "api", displayPath: "/srv/api" }] }) }))).toMatch(/<button(?=[^>]*aria-label="Turn off agents opening tasks in api")(?=[^>]*disabled="")[^>]*>/);
+    // One on-switch per project. The visible label is "Agent access"; the
+    // accessible name is that label followed by the row's own project text, so
+    // a reader still hears WHICH project's access the switch turns off.
+    const rows = [...html.matchAll(/<li>([\s\S]*?)<\/li>/g)].map((match) => match[1] ?? "");
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      const pathId = row.match(/<span class="sessions-api-folder-path" id="([^"]+)"/)?.[1];
+      expect(pathId).toBeTruthy();
+      expect(row).toContain('<label class="ak-switch__label"');
+      expect(row).toContain(">Agent access</label>");
+      expect(row).toMatch(new RegExp(`<button(?=[^>]*role="switch")(?=[^>]*aria-checked="true")(?=[^>]*aria-labelledby="[^" ]+ ${pathId}")[^>]*>`));
+      expect(row).not.toMatch(/<button(?=[^>]*role="switch")[^>]*aria-label=/);
+    }
+    expect(rows[0]).toContain("app · ~/app");
+    expect(rows[1]).toContain("api · /srv/api");
+    expect(html.indexOf("sessions-api-projects")).toBeLessThan(html.indexOf("sessions-api-advanced"));
+    // Turning one off is still main's exact-key write.
     const source = readFileSync(new URL("./SessionsApiPane.tsx", import.meta.url), "utf8");
     expect(source).toMatch(/bridge\.agentProjectsOff\(key\)/);
   });
 
-  it("an allowed project reads as ON with a Turn off action — never a button labelled with a state", () => {
-    const html = render(props({ view: base({ agentProjects: [{ key: "/srv/api", name: "api", displayPath: "/srv/api" }] }) }));
-    const row = html.match(/<li><span class="sessions-api-folder-path"[^>]*>[\s\S]*?<\/li>/)![0];
-    // The state is stated, and it is the ON state (every listed project is allowed).
-    expect(row).toContain(SESSIONS_API_AGENT_PROJECT_ON);
-    expect(row).toMatch(/class="settings-secret-status settings-secret-status-ok sessions-api-agent-project-state">On</);
-    // The button is an ACTION with its own words, not a bare "Off" that reads as state.
-    expect(buttonTag(row, SESSIONS_API_AGENT_PROJECT_TURN_OFF)).toContain('aria-label="Turn off agents opening tasks in api"');
-    expect(row).not.toMatch(/>Off</);
+  it("the raise-permission-mode choice is a secondary checkbox reflecting the saved value", () => {
+    const rows = [...render(props({ view: base({ agentProjects: projects }) })).matchAll(/<li>[\s\S]*?<\/li>/g)].map((match) => match[0]);
+    expect(rows).toHaveLength(2);
+    expect(checkboxTag(rows[0]!)).not.toContain(' checked=""');
+    expect(checkboxTag(rows[1]!)).toContain(' checked=""');
+    for (const row of rows) expect(row).toContain(AGENT_PROJECT_ESCALATION_LABEL);
+    expect(checkboxTag(render(props({ envControlled: true, view: base({ agentProjects: projects }) })))).toContain('disabled=""');
+  });
+
+  it("a listed project is not a state chip plus an action button any more", () => {
+    const html = render(props({ view: base({ agentProjects: projects }) }));
+    expect(html).not.toContain("sessions-api-agent-project-state");
+    expect(html).not.toContain("Turn off");
   });
 });
 
-describe("SessionsApiPane Advanced layout (regression: state labels and spacing)", () => {
+describe("SessionsApiPane Advanced layout (regression: spacing and overflow)", () => {
   const css = readFileSync(new URL("../app.css", import.meta.url), "utf8");
 
   it("the port field's label shares one control group with its input (it used to sit at the far edge of the row)", () => {
@@ -226,55 +294,6 @@ describe("SessionsApiPane Advanced layout (regression: state labels and spacing)
   it("a row's hint hugs its heading (no UA paragraph margin inside the row)", () => {
     expect(cssRule(css, ".sessions-api-row .settings-field-hint")).toMatch(/margin:\s*0;/);
   });
-});
-
-/** The declared body of `selector` in `css` (comments stripped); throws when absent. */
-function cssRule(css: string, selector: string): string {
-  const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
-  const match = clean.match(new RegExp(`(?:^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`));
-  if (!match) throw new Error(`no CSS rule ${selector}`);
-  return match[1] ?? "";
-}
-
-describe("SessionsApiPane step layout", () => {
-  // Regression: after "Copy config", the notice was the step's 4th grid child. The
-  // step was `grid-template-columns: auto 1fr` and `::before` spanned exactly 3
-  // rows, so that 4th child auto-placed into column 1 — under the step number —
-  // and its long `<pre>` inflated the `auto` column, pushing the whole content
-  // column (title, segmented control, button, hint, notice) off the right edge.
-  const css = readFileSync(new URL("../app.css", import.meta.url), "utf8");
-
-  it("every step wraps ALL of its content in one `.sessions-api-step-body`, so the column count never depends on the child count", () => {
-    const html = render(props({
-      view: base({ enabled: true, port: 4310, status: listeningStatus() }),
-      copied: { label: "Claude Code", note: "claude mcp add anycode-sessions -- node /very/long/path/to/the/adapter/script.js --config /very/long/path/to/discovery.json" },
-    }));
-    const steps = html.match(/<li class="sessions-api-step">[\s\S]*?<\/li>/g) ?? [];
-    expect(steps).toHaveLength(3);
-    for (const step of steps) {
-      const bodies = step.match(/<div class="sessions-api-step-body">/g) ?? [];
-      expect(bodies).toHaveLength(1);
-      // The body is the li's ONLY direct child: nothing else can auto-place in column 1.
-      expect(step).toMatch(/^<li class="sessions-api-step"><div class="sessions-api-step-body">[\s\S]*<\/div><\/li>$/);
-    }
-    // The copy notice lives inside the content column, after the node hint.
-    const step2 = steps[1] ?? "";
-    const hintAt = step2.indexOf("Needs Node 22+");
-    const noticeAt = step2.indexOf("sessions-api-copied");
-    expect(hintAt).toBeGreaterThan(-1);
-    expect(noticeAt).toBeGreaterThan(hintAt);
-    expect(step2.slice(noticeAt)).toContain("claude mcp add anycode-sessions");
-  });
-
-  it("the step number occupies a fixed narrow column and no longer spans a magic row count", () => {
-    expect(cssRule(css, ".sessions-api-step")).toMatch(/grid-template-columns:\s*1\.5rem\s+minmax\(0,\s*1fr\)/);
-    const number = cssRule(css, ".sessions-api-step::before");
-    expect(number).toMatch(/grid-column:\s*1/);
-    expect(number).not.toMatch(/grid-row:\s*span/);
-    const body = cssRule(css, ".sessions-api-step-body");
-    expect(body).toMatch(/grid-column:\s*2/);
-    expect(body).toMatch(/min-width:\s*0/);
-  });
 
   it("a long command scrolls inside its own `<pre>` and cannot widen the pane", () => {
     const pre = cssRule(css, ".sessions-api-copied pre");
@@ -284,9 +303,46 @@ describe("SessionsApiPane step layout", () => {
     expect(cssRule(css, ".sessions-api-copied")).toMatch(/min-width:\s*0/);
   });
 
+  it("a long project path is cut with an ellipsis instead of wrapping the row", () => {
+    const path = cssRule(css, ".sessions-api-folder-path");
+    expect(path).toMatch(/text-overflow:\s*ellipsis/);
+    expect(path).toMatch(/white-space:\s*nowrap/);
+    expect(path).toMatch(/min-width:\s*0/);
+  });
+
+  it("the help tooltip floats over its row instead of pushing it apart", () => {
+    // The floating variant is the kit's own style (ui.css): no hand-made overlay in app.css.
+    const kit = readFileSync(new URL("../ui/ui.css", import.meta.url), "utf8");
+    expect(cssRule(kit, ".ak-row-help-floating")).toMatch(/position:\s*relative/);
+    expect(cssRule(kit, ".ak-row-help-floating .row-help-tooltip")).toMatch(/position:\s*absolute/);
+    expect(css).not.toContain("row-help-floating");
+    // Every help button of the pane asks for the floating variant; only the
+    // Projects one (left of its row) opens from its left edge.
+    const floating = render(props({ view: base({ enabled: true }) }));
+    expect(floating.match(/<span class="ak-row-help-floating">/g) ?? []).toHaveLength(4);
+    expect(floating.match(/<span class="ak-row-help-floating ak-row-help-floating--start">/g) ?? []).toHaveLength(1);
+    const projects = floating.match(/<span class="ak-row-help-floating ak-row-help-floating--start">\s*(<button[^>]*>)/)?.[1] ?? "";
+    expect(projects).toContain('aria-label="About projects"');
+    // The start variant is anchored left, so the pane's scroll area cannot cut the first words off.
+    const start = cssRule(kit, ".ak-row-help-floating--start .row-help-tooltip");
+    expect(start).toMatch(/left:\s*0/);
+    expect(start).toMatch(/right:\s*auto/);
+    // The end-aligned variant (Advanced, the token row) is unchanged.
+    expect(cssRule(kit, ".ak-row-help-floating .row-help-tooltip")).toMatch(/right:\s*0/);
+  });
+
   it("the agent-task approvals switch reflects the saved value", () => {
     const match = (on: boolean) => new RegExp(`<button(?=[^>]*aria-checked="${on}")(?=[^>]*aria-labelledby="sessions-api-agent-approvals-caption")[^>]*>`);
     expect(render(props({ view: base({ externalApprovalsForAgentTasks: true }) }))).toMatch(match(true));
     expect(render(props())).toMatch(match(false));
   });
 });
+
+/** The declared body of `selector` in `css` (comments stripped); throws when absent. */
+function cssRule(css: string, selector: string): string {
+  const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, (char) => `\\${char}`);
+  const match = clean.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`));
+  if (!match) throw new Error(`no CSS rule ${selector}`);
+  return match[1] ?? "";
+}

@@ -1604,3 +1604,31 @@
 .ak-textarea-embedded:disabled {
   opacity: 0.6;
 }
+
+/* RowHelp's floating variant (`floating`, components/RowHelp.tsx): the tooltip
+   floats over the row instead of taking a line of its own, for settings rows
+   that must not reflow when a tip opens. Overlay styling lives with the kit;
+   the variant replaces the in-flow `.row-help` class of app.css. */
+.ak-row-help-floating {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.ak-row-help-floating .row-help-tooltip {
+  position: absolute;
+  top: calc(100% + var(--sp-1));
+  right: 0;
+  z-index: 30;
+  flex: none;
+  width: 22rem;
+  max-width: min(22rem, 70vw);
+}
+
+/* `floating="start"`: the button sits at the LEFT of its row, so the tooltip
+   opens from the button's left edge. Aligned to the right edge instead, a
+   tooltip wider than the space left of the button is cut off by the pane. */
+.ak-row-help-floating--start .row-help-tooltip {
+  right: auto;
+  left: 0;
+}

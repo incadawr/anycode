@@ -11,6 +11,12 @@ export interface SwitchProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
   description?: ReactNode;
   /** Optional external description id. */
   describedBy?: string;
+  /**
+   * Extra element id(s) appended to the accessible name, after the visible
+   * `label` — the name of the thing a row's switch belongs to, so the control
+   * keeps its context once the label alone no longer carries it.
+   */
+  labelledBy?: string;
   disabled?: boolean;
   children?: ReactNode;
 }
@@ -19,7 +25,8 @@ export interface SwitchProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
  * Switch. Role `switch`, state — aria-checked.
  * Keyboard-controlled (Space/Enter) via a native <button>.
  * Name: `label` → aria-labelledby on a separate label node (same pattern
- * as Checkbox/Radio); without a label — aria-label.
+ * as Checkbox/Radio), plus any `labelledBy` id after it; without both —
+ * aria-label.
  * Geometry matches the legacy settings toggle: 32×18, thumb 12px.
  */
 export function Switch({
@@ -27,6 +34,7 @@ export function Switch({
   onCheckedChange,
   label,
   describedBy,
+  labelledBy,
   description,
   disabled = false,
   className,
@@ -44,7 +52,7 @@ export function Switch({
       type={type}
       id={rest.id ?? (label ? controlId : undefined)}
       role="switch"
-      aria-labelledby={label ? labelId : undefined}
+      aria-labelledby={[label ? labelId : undefined, labelledBy].filter(Boolean).join(" ") || undefined}
       aria-label={label ? undefined : rest["aria-label"]}
       className={classes}
       aria-checked={checked}

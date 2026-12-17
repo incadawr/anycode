@@ -1,31 +1,32 @@
 /**
  * Settings → Sessions API pane: enable the local MCP that lets an
- * external agent (Claude Code, Codex) list and message the sessions the user
- * switches on. Everything is main-authoritative: the token never reaches
- * this pane, and copied configs point at the stdio adapter + discovery file.
- * All text is rendered as PLAIN TEXT.
+ * external agent (Claude Code, Codex, an ACP IDE, scripts) list and message the
+ * sessions the user switches on. Everything is main-authoritative: the token
+ * never reaches this pane, and copied configs point at the stdio adapter / the
+ * IDE agent + discovery file. All text is rendered as PLAIN TEXT.
  *
- * Layout (top to bottom): an enable switch with a status chip; a "Connect an
- * agent" flow (only while enabled); a collapsed Advanced disclosure; one footer
- * line. The header title and subtitle come from the Settings shell.
+ * Layout (top to bottom): the enable switch with its status chip; one Connect
+ * row (agent tabs + Copy config); the compact list of projects where agents
+ * may open tasks; a collapsed Advanced disclosure. Every explanation is a help
+ * tooltip, never a paragraph. The header title and subtitle come from the
+ * Settings shell.
  */
 import { InputControl, Button, Checkbox, SegmentedControl, Switch } from "../ui/index.js";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
+  SESSIONS_API_ACCESS_HELP,
+  SESSIONS_API_AGENT_APPROVALS_HINT,
   SESSIONS_API_AGENT_PROJECTS_EMPTY,
   SESSIONS_API_AGENT_PROJECTS_HINT,
-  SESSIONS_API_AGENT_PROJECTS_LABEL,
-  SESSIONS_API_AGENT_PROJECT_ON,
-  SESSIONS_API_AGENT_PROJECT_TURN_OFF,
+  SESSIONS_API_AGENT_PROJECT_SWITCH_LABEL,
+  SESSIONS_API_CONNECT_HELP,
   SESSIONS_API_ENABLE_LABEL,
   SESSIONS_API_ENV_NOTE,
   SESSIONS_API_FOOTER,
-  SESSIONS_API_NODE_HINT,
   SESSIONS_API_PORT_HINT,
-  SESSIONS_API_PROJECT_SWITCH_NOTE,
+  SESSIONS_API_PROJECTS_TITLE,
   SESSIONS_API_REGENERATE_CONFIRM,
   SESSIONS_API_REGENERATE_HINT,
-  SESSIONS_API_SHARE_HINT,
   copyConfigEnabled,
   mutationRefusalText,
   parsePortInput,
@@ -44,6 +45,7 @@ import type {
   CommunicationView,
 } from "../../../shared/communication-config.js";
 import { AGENT_PROJECT_ESCALATION_LABEL } from "./project-agent-switch.js";
+import { RowHelp } from "./RowHelp.js";
 import { startSessionsApiRefresh } from "./sessions-api-refresh.js";
 
 /** Subset of `window.anycode.communication` this pane drives (injectable for tests). */
@@ -66,6 +68,7 @@ export interface SessionsApiPaneProps {
 const COPY_CLIENTS: ReadonlyArray<{ client: CommunicationCopyClient; label: string }> = [
   { client: "claude-code", label: "Claude Code" },
   { client: "codex", label: "Codex" },
+  { client: "ide-acp", label: "IDE (ACP)" },
   { client: "generic", label: "Generic" },
 ];
 
@@ -100,8 +103,8 @@ export function SessionsApiPaneView(props: SessionsApiPaneViewProps) {
   const { view, envControlled, error, portText, copyClient, copied, confirmingRegenerate } = props;
   const status = view.status;
   const editable = settingsEditable(envControlled);
-  const shared = status.sessions;
   const defaultOn = view.defaultSessionAccess === "on";
+  const rowIds = useId();
   return (
     <section className="settings-section sessions-api-pane" aria-label="Sessions API">
       {error && (
@@ -119,92 +122,77 @@ export function SessionsApiPaneView(props: SessionsApiPaneViewProps) {
           >
             {sessionsApiStatusLine(status, envControlled)}
           </span>
+          <RowHelp floating text={SESSIONS_API_ACCESS_HELP} label="What agents can reach" />
         </div>
         {envControlled && <p className="settings-field-hint">{SESSIONS_API_ENV_NOTE}</p>}
-        <p className="settings-field-hint">{SESSIONS_API_PROJECT_SWITCH_NOTE}</p>
       </div>
 
       {view.enabled && (
         <section className="sessions-api-connect" aria-label="Connect an agent">
           <div className="settings-section-title">Connect an agent</div>
-          <ol className="sessions-api-steps">
-            <li className="sessions-api-step">
-              <div className="sessions-api-step-body">
-                <div className="sessions-api-step-title">Choose which sessions to share</div>
-                <p className="settings-field-hint">{SESSIONS_API_SHARE_HINT.replace("{count}", String(shared))}</p>
-              </div>
-            </li>
-            <li className="sessions-api-step">
-              <div className="sessions-api-step-body">
-                <div className="sessions-api-step-title">Copy the config for your agent</div>
-                <div className="sessions-api-copy-row">
-                  <SegmentedControl
-                    label="Agent"
-                    value={copyClient}
-                    options={COPY_CLIENTS.map(({ client, label }) => ({ value: client, label }))}
-                    onChange={props.onCopyClient}
-                  />
-                  <Button variant="primary"
-                    type="button"
-                    disabled={!copyConfigEnabled(status, envControlled)}
-                    onClick={() => props.onCopy(copyClient, copyClientLabel(copyClient))}
-                  >
-                    Copy config
-                  </Button>
-                </div>
-                <p className="settings-field-hint">{SESSIONS_API_NODE_HINT}</p>
-                {copied && (
-                  <div className="settings-notice-ok sessions-api-copied">
-                    <p>{`Copied the ${copied.label} config to the clipboard. It points at the adapter and the discovery file; it holds no token.`}</p>
-                    {copied.note !== "" && <pre>{copied.note}</pre>}
-                  </div>
-                )}
-              </div>
-            </li>
-            <li className="sessions-api-step">
-              <div className="sessions-api-step-body">
-                <div className="sessions-api-step-title">Paste it into your agent's MCP settings and restart the agent.</div>
-              </div>
-            </li>
-          </ol>
+          <div className="sessions-api-copy-row">
+            <SegmentedControl
+              label="Agent"
+              value={copyClient}
+              options={COPY_CLIENTS.map(({ client, label }) => ({ value: client, label }))}
+              onChange={props.onCopyClient}
+            />
+            <Button variant="primary"
+              type="button"
+              disabled={!copyConfigEnabled(status, envControlled)}
+              onClick={() => props.onCopy(copyClient, copyClientLabel(copyClient))}
+            >
+              Copy config
+            </Button>
+            <RowHelp floating text={SESSIONS_API_CONNECT_HELP} label="How to connect" />
+          </div>
+          {copied && (
+            <div className="settings-notice-ok sessions-api-copied">
+              <p>{`Copied the ${copied.label} config to the clipboard.`}</p>
+              {copied.note !== "" && <pre>{copied.note}</pre>}
+            </div>
+          )}
         </section>
       )}
 
+      <section className="sessions-api-projects" aria-label="Projects">
+        <div className="sessions-api-projects-head">
+          <span className="settings-section-title">{SESSIONS_API_PROJECTS_TITLE}</span>
+          {/* The button sits at the left of the row: the tooltip opens from its left edge. */}
+          <RowHelp floating="start" text={SESSIONS_API_AGENT_PROJECTS_HINT} label="About projects" />
+        </div>
+        {view.agentProjects.length > 0 ? (
+          <ul className="sessions-api-folder-list">
+            {view.agentProjects.map((project, index) => (
+              <li key={project.key}>
+                <span className="sessions-api-folder-path" id={`${rowIds}-${index}`} title={project.displayPath}>{project.name} · {project.displayPath}</span>
+                <span className="sessions-api-row-control">
+                  <Checkbox
+                    className="sessions-api-escalation"
+                    label={AGENT_PROJECT_ESCALATION_LABEL}
+                    checked={project.allowEscalation === true}
+                    disabled={!editable}
+                    onCheckedChange={(checked) => props.onAgentProjectEscalation?.(project.key, checked)}
+                  />
+                  {/* Every listed project is on (main lists only allowed keys); the switch turns it off. */}
+                  <Switch
+                    label={SESSIONS_API_AGENT_PROJECT_SWITCH_LABEL}
+                    labelledBy={`${rowIds}-${index}`}
+                    checked
+                    disabled={!editable}
+                    onCheckedChange={(on) => { if (!on) props.onAgentProjectOff(project.key); }}
+                  />
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="settings-field-hint">{SESSIONS_API_AGENT_PROJECTS_EMPTY}</p>
+        )}
+      </section>
+
       <details className="connection-drawer-advanced sessions-api-advanced">
         <summary className="settings-section-title">Advanced</summary>
-
-        <div className="sessions-api-row sessions-api-agent-projects">
-          <div className="sessions-api-row-main">
-            <span className="settings-field-label">{SESSIONS_API_AGENT_PROJECTS_LABEL}</span>
-          </div>
-          {view.agentProjects.length > 0 ? (
-            <ul className="sessions-api-folder-list">
-              {view.agentProjects.map((project) => (
-                <li key={project.key}>
-                  <span className="sessions-api-folder-path" title={project.displayPath}>{project.name} · {project.displayPath}</span>
-                  <span className="sessions-api-row-control">
-                    <Checkbox label={AGENT_PROJECT_ESCALATION_LABEL} checked={project.allowEscalation === true} disabled={!editable} onCheckedChange={(checked) => props.onAgentProjectEscalation?.(project.key, checked)} />
-                    {/* The state first, then the action that changes it — a bare "Off" read as the state. */}
-                    <span className="settings-secret-status settings-secret-status-ok sessions-api-agent-project-state">
-                      {SESSIONS_API_AGENT_PROJECT_ON}
-                    </span>
-                    <Button
-                      type="button"
-                      aria-label={`Turn off agents opening tasks in ${project.name}`}
-                      disabled={!editable}
-                      onClick={() => props.onAgentProjectOff(project.key)}
-                    >
-                      {SESSIONS_API_AGENT_PROJECT_TURN_OFF}
-                    </Button>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="settings-field-hint">{SESSIONS_API_AGENT_PROJECTS_EMPTY}</p>
-          )}
-          <p className="settings-field-hint">{SESSIONS_API_AGENT_PROJECTS_HINT}</p>
-        </div>
 
         <div className="sessions-api-row">
           {/* Label and input stay in ONE control group: with `space-between` the
@@ -221,8 +209,8 @@ export function SessionsApiPaneView(props: SessionsApiPaneViewProps) {
               onChange={(event) => props.onPortText(event.target.value)}
             />
             <Button type="button" disabled={!editable} onClick={() => props.onApplyPort()}>Apply</Button>
+            <span className="settings-field-hint">{SESSIONS_API_PORT_HINT}</span>
           </div>
-          <p className="settings-field-hint">{SESSIONS_API_PORT_HINT}</p>
         </div>
 
         <div className="sessions-api-row">
@@ -238,29 +226,27 @@ export function SessionsApiPaneView(props: SessionsApiPaneViewProps) {
           <div className="sessions-api-row-main">
             <span id="sessions-api-agent-approvals-caption" className="settings-field-label">External approvals on by default for tasks opened by agents</span>
             <div className="sessions-api-row-control">
+              <RowHelp floating text={SESSIONS_API_AGENT_APPROVALS_HINT} label="About external approvals" />
               <Switch checked={view.externalApprovalsForAgentTasks} aria-labelledby="sessions-api-agent-approvals-caption" disabled={!editable} onCheckedChange={() => props.onAgentTaskApprovals(!view.externalApprovalsForAgentTasks)} />
             </div>
           </div>
-          <p className="settings-field-hint">When on, any Sessions API client can answer the permission prompts of tasks opened through it (for example an IDE); the prompt stays visible here and the first answer wins. Off: approve in AnyCode. Applies to tasks created afterwards.</p>
         </div>
 
         <div className="sessions-api-row">
           {!confirmingRegenerate ? (
-            <>
-              <div className="sessions-api-row-main">
-                <span className="settings-field-label">Regenerate token</span>
-                <div className="sessions-api-row-control">
-                  <Button variant="danger"
-                    type="button"
-                    disabled={!regenerateEnabled(status, envControlled)}
-                    onClick={() => props.onRegenerateAsk()}
-                  >
-                    Regenerate token
-                  </Button>
-                </div>
+            <div className="sessions-api-row-main">
+              <span className="settings-field-label">Regenerate token</span>
+              <div className="sessions-api-row-control">
+                <RowHelp floating text={`${SESSIONS_API_REGENERATE_HINT} ${SESSIONS_API_FOOTER}`} label="About the token" />
+                <Button variant="danger"
+                  type="button"
+                  disabled={!regenerateEnabled(status, envControlled)}
+                  onClick={() => props.onRegenerateAsk()}
+                >
+                  Regenerate token
+                </Button>
               </div>
-              <p className="settings-field-hint">{SESSIONS_API_REGENERATE_HINT}</p>
-            </>
+            </div>
           ) : (
             <div role="group" aria-label="Confirm token regeneration" className="sessions-api-confirm">
               <p className="settings-field-hint">{SESSIONS_API_REGENERATE_CONFIRM}</p>
@@ -271,10 +257,16 @@ export function SessionsApiPaneView(props: SessionsApiPaneViewProps) {
             </div>
           )}
         </div>
-        <p className="settings-field-hint sessions-api-footer">{SESSIONS_API_FOOTER}</p>
       </details>
     </section>
   );
+}
+
+/** Why a copy refused: the two "this build does not carry the script" reasons name their script. */
+function copyRefusalText(reason: Extract<CommunicationCopyConfigResult, { ok: false }>["reason"]): string | null {
+  if (reason === "no_adapter") return "The stdio adapter script is not found in this build.";
+  if (reason === "no_acp_agent") return "The IDE agent (anycode-acp) is not found in this build.";
+  return mutationRefusalText(reason) || null;
 }
 
 export function SessionsApiPane({ bridge = window.anycode.communication }: SessionsApiPaneProps) {
@@ -351,7 +343,7 @@ export function SessionsApiPane({ bridge = window.anycode.communication }: Sessi
       onCopy={(client, label) => {
         void bridge.copyConfig(client).then((result) => {
           if (!result.ok) {
-            setError(result.reason === "no_adapter" ? "The stdio adapter script is not found in this build." : mutationRefusalText(result.reason) || null);
+            setError(copyRefusalText(result.reason));
             return;
           }
           navigator.clipboard?.writeText(result.json)?.catch(() => undefined);

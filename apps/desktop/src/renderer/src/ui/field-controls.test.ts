@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createRef } from "react";
 import { describe, expect, it } from "vitest";
-import { Input, InputControl, Select, SelectControl, Textarea, TextareaControl } from "./index.js";
+import { Input, InputControl, Select, SelectControl, Switch, Textarea, TextareaControl } from "./index.js";
 import { accessibleName, byRole, createElement as h, mount } from "./ui.test-utils.js";
 
 const classes = (element: Element): string[] =>
@@ -125,5 +125,28 @@ describe("controls for externally labelled fields", () => {
     const outside = container.querySelector<HTMLInputElement>('input[name="outside"]')!;
     expect(form.elements.namedItem("outside")).toBe(outside);
     expect(outside.form).toBe(form);
+  });
+});
+
+describe("Switch accessible name", () => {
+  it("is the visible label followed by the ids named in labelledBy", () => {
+    const { container, unmount } = mount(
+      h("div", null,
+        h("span", { id: "row-title" }, "api · /srv/api"),
+        h(Switch, { checked: true, label: "Agent access", labelledBy: "row-title", onCheckedChange: () => {} })
+      )
+    );
+    const control = byRole(container, "switch");
+    expect(accessibleName(control)).toBe("Agent access api · /srv/api");
+    expect(container.querySelector(".ak-switch__label")?.textContent).toBe("Agent access");
+    unmount();
+  });
+
+  it("stays the aria-label when there is neither a label nor labelledBy", () => {
+    const { container, unmount } = mount(
+      h(Switch, { checked: false, "aria-label": "Enable thing", onCheckedChange: () => {} })
+    );
+    expect(accessibleName(byRole(container, "switch"))).toBe("Enable thing");
+    unmount();
   });
 });

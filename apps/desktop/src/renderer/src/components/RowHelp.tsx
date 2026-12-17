@@ -27,9 +27,15 @@ export interface RowHelpProps {
    * explanation (for example the row's input field).
    */
   tooltipId?: string;
+  /**
+   * Float the tooltip over the row instead of opening a line of its own, for
+   * settings rows that must not reflow when a tip opens. The kit owns the style
+   * (ui.css `.ak-row-help-floating`); it replaces the in-flow `.row-help` class.
+   */
+  floating?: boolean | "start";
 }
 
-export function RowHelp({ text, label = "More information", tooltipId: givenTooltipId }: RowHelpProps) {
+export function RowHelp({ text, label = "More information", tooltipId: givenTooltipId, floating = false }: RowHelpProps) {
   const generatedId = useId();
   const tooltipId = givenTooltipId ?? generatedId;
   const [open, setOpen] = useState(false);
@@ -51,7 +57,7 @@ export function RowHelp({ text, label = "More information", tooltipId: givenTool
 
   return (
     <span
-      className="row-help"
+      className={floating === "start" ? "ak-row-help-floating ak-row-help-floating--start" : floating ? "ak-row-help-floating" : "row-help"}
       onMouseEnter={() => setOpen(true)}
       onMouseLeave={() => setOpen(false)}
     >

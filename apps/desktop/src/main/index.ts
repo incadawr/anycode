@@ -35,7 +35,7 @@ import { TAB_CLOSED_ENVELOPE_TYPE } from "../shared/envelopes.js";
 import { buildSessionOptionsCatalog } from "./communication-options-catalog.js";
 import { applyInputFromBlock, type CommunicationController, type CommunicationControllerDeps } from "./communication-controller.js";
 import { normalizeHandle, type SessionAccessStore } from "./communication-sessions.js";
-import { registerCommunicationIpc, seedAgentTaskApprovals } from "./communication-ipc.js";
+import { acpShimDefaultDiscoveryFile, registerCommunicationIpc, seedAgentTaskApprovals } from "./communication-ipc.js";
 import { type AgentProjectsStore } from "./communication-agent-projects.js";
 import { type BrowserAccessStore } from "./browser-access.js";
 import { attachNetworkHintForwarders, type NetHintSource } from "./network-hints.js";
@@ -47,7 +47,7 @@ import {
   type BrowserAccessNotifier,
 } from "./browser-access-ipc.js";
 import { BROWSER_ACCESS_CHANGED_CHANNEL, BROWSER_ACCESS_HOST_MESSAGE_TYPE } from "../shared/browser-access.js";
-import { acpAgentForHost, stdioAdapterForHost } from "./communication-adapter.js";
+import { acpAgentForHost, nodeCommandForHost, stdioAdapterForHost } from "./communication-adapter.js";
 import { createSelfCheckProfile, selfCheckEnvironment, runSelfCheck, selfCheckStorage, selfCheckBinaryFs, checkReloadProtection, checkBuiltinPolicyWorker } from "./self-check.js";
 import { buildApplicationMenuTemplate, confirmReloadIfBusy, isReloadAccelerator } from "./application-menu.js";
 import { assertChildModel, connectionChildModels, connectionRoutingSettings } from "../shared/child-model.js";
@@ -3784,6 +3784,9 @@ void app.whenReady().then(async () => {
       tabs: () => (manager?.listTabs() ?? []).map((tab) => ({ tabId: tab.tabId, sessionId: tab.sessionId, workspace: tab.workspace, ...(tab.projectRoot !== undefined ? { projectRoot: tab.projectRoot } : {}) })),
       env: () => process.env.ANYCODE_COMMUNICATION_CONFIG,
       stdioScriptPath: () => stdioAdapterForHost(app.getPath("userData"), sharedUserDataProfile),
+      acpAgentScriptPath: () => acpAgentForHost(app.getPath("userData"), sharedUserDataProfile),
+      nodeCommand: () => nodeCommandForHost(),
+      acpDefaultDiscoveryFile: () => acpShimDefaultDiscoveryFile(process.env, homedir(), process.platform),
       realpath: (path) => fsRealpath(path),
     });
   }

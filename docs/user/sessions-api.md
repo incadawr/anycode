@@ -231,7 +231,7 @@ that session. Open the tab's environment menu and tick the checkbox under
 
 ## Enable it in Settings
 
-1. Open **Settings → Sessions API** and turn on **Enable local Sessions API**.
+1. Open **Settings → Sessions API** and turn on **Allow external agents**.
 2. Turn on **Allow agents to open tasks here** for each project agents may work
    in (the project's **⋯** menu in the sidebar). This one switch gates listing,
    status, `send_message` and `create_session` for every session in that
@@ -277,8 +277,9 @@ the session, so it survives a restart and a resume.
 project** until you switch it on: open the project's **⋯** menu in the sidebar
 and tick **Allow agents to open tasks here**. The switch is saved on this
 computer per project (a symlinked path and its target are one project).
-Settings → Sessions API → Advanced lists the projects that allow it and has an
-**Turn off** button for each; turning one on is only done in the sidebar.
+**Settings → Sessions API** lists the projects that allow it, with a switch
+(and the secondary **Allow agents to raise permission mode** choice) for each;
+turning one on is only done in the sidebar.
 
 Input: `workspace` (absolute path, required); optional `engine` (`core`,
 `codex`, `claude`), `model`, `effort`, `fast`, `account`, `handle` and `firstMessage`.
