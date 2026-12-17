@@ -7,10 +7,17 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.128] - 2026-12-17
+
 ### Added
 
-- AnyCode can be used as an ACP agent from IDEs (`anycode-acp`, copied next to the stdio adapter in the AnyCode data folder). It drives tasks through the Sessions API, which now has `read_session_events` and `list_session_options`.
-- Settings → Sessions API → Advanced has a switch to turn External approvals on by default for tasks opened by agents.
+- Use AnyCode from your IDE over ACP (JetBrains IDEs, Zed and others). The IDE chat drives a task in the running AnyCode, with the engine, account, model, effort and mode you pick; the task shows up in the sidebar. Settings → Sessions API → Copy config → IDE (ACP) gives a ready `acp.json`. See `docs/user/ide-acp.md`.
+- Sessions API: `read_session_events` streams the events of tasks opened through the API, and `list_session_options` lists engines, connections, models and modes.
+- Settings → Sessions API → Advanced: a switch to turn External approvals on by default for tasks opened by agents, so permission prompts can be answered from the IDE.
+
+### Changed
+
+- The Settings → Sessions API page is simpler: one switch with a status line, a single row to copy an agent config, a compact project list, and the rest under Advanced.
 
 ## [0.0.127] - 2026-12-16
 
