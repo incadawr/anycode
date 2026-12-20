@@ -334,6 +334,29 @@ describe("create_session — the production creation path primes a non-active co
     expect(r.exposed.get(outcome.sessionId)).toBe(true);
   });
 
+  it("pins the requested connection and runs its selected model", async () => {
+    const r = rig();
+    const configured = settings();
+    configured.provider.connections[1]!.models = ["glm-5.3", "shared-model"];
+    configured.provider.connections[0]!.models = ["deepseek-flash", "shared-model"];
+    const deps = r.deps({ currentSettings: () => configured });
+    const outcome = await createSessionForAgent({ workspace: "/ws", engine: "core", connection: "conn-glm", model: "shared-model" }, deps);
+    expect(outcome.ok).toBe(true);
+    expect(r.forkEnvs[0]?.ANYCODE_CONNECTION_ID).toBe("conn-glm");
+    expect(r.forkEnvs[0]?.ANYCODE_MODEL).toBe("shared-model");
+    expect(await createSessionForAgent({ workspace: "/ws", connection: "conn-glm", model: "not-offered" }, deps)).toMatchObject({ ok: false, reason: "invalid_model" });
+  });
+
+  it("accepts a built-in catalog model absent from the raw connection cache", async () => {
+    const r = rig();
+    const configured = settings();
+    configured.provider.connections[1] = { id: "conn-glm", providerId: "z-ai", model: "glm-5", authOptional: true };
+    const outcome = await createSessionForAgent({ workspace: "/ws", connection: "conn-glm", model: "glm-5.3" }, r.deps({ currentSettings: () => configured }));
+    expect(outcome.ok).toBe(true);
+    expect(r.forkEnvs[0]?.ANYCODE_CONNECTION_ID).toBe("conn-glm");
+    expect(r.forkEnvs[0]?.ANYCODE_MODEL).toBe("glm-5.3");
+  });
+
   it("a priming failure is a clean refusal carrying a safe reason — never a crashed tab", async () => {
     const r = rig({ failPrimingFor: "conn-glm" });
     const outcome = await createSessionForAgent({ workspace: "/ws", engine: "core", model: "glm-5.3" }, r.deps());

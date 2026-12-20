@@ -22,7 +22,7 @@ afterEach(async () => {
 });
 
 const text = (t: string) => ({ type: "text" as const, text: t });
-const optionOf = (options: Array<{ id: string }>, id: string) => options.find((o) => o.id === id) as unknown as { currentValue: string; options: Array<{ value: string }> };
+const optionOf = (options: Array<{ id: string }>, id: string) => options.find((o) => o.id === id) as unknown as { currentValue: string; options: Array<{ value: string; name: string }> };
 
 /** Script the next turn: started -> events -> turn_end. */
 function script(events: (turnId: string, messageId: string) => Parameters<FakeSessionsApi["emit"]>, reason: "completed" | "max_turns" | "cancelled" | "error" = "completed", errorText?: string) {
@@ -101,6 +101,41 @@ describe("selectors", () => {
     expect(h.updates.some((u) => u.update.sessionUpdate === "current_mode_update")).toBe(true);
   });
 
+  it("offers cross-engine selections through the model category", async () => {
+    const { sessionId, configOptions } = await h.newSession(cwd);
+    const model = optionOf(configOptions, "model");
+    const target = `@anycode:${JSON.stringify(["core", "conn-a", "m-b"])}`;
+    expect(model.options.map((o) => o.value)).toContain(target);
+    const changed = await h.client.setSessionConfigOption({ sessionId, configId: "model", value: target });
+    expect(optionOf(changed.configOptions, "engine").currentValue).toBe("core");
+    expect(optionOf(changed.configOptions, "connection").currentValue).toBe("conn-a");
+    expect(optionOf(changed.configOptions, "model").currentValue).toBe("m-b");
+    script(() => []);
+    await h.client.prompt({ sessionId, prompt: [text("hi")] });
+    expect(fake.callsOf("create_session")[0]).toEqual({ workspace: cwd, engine: "core", connection: "conn-a", model: "m-b" });
+  });
+
+  it("keeps mode across same-engine combined selections and labels the active target", async () => {
+    const flagged = createHarness(fake, { engine: "core" });
+    const { sessionId, configOptions } = await flagged.newSession(cwd);
+    const initial = optionOf(configOptions, "model");
+    expect(initial.options.find((o) => o.value === "default")?.name).toBe("AnyCode Core / Provider A / Default (Model A)");
+    expect(initial.options.find((o) => o.value === "m-b")?.name).toBe("AnyCode Core / Provider A / Model B");
+    expect(initial.options.map((o) => o.value)).not.toContain(`@anycode:${JSON.stringify(["core", "conn-a", "m-b"])}`);
+    await flagged.client.setSessionMode({ sessionId, modeId: "plan" });
+    await flagged.client.setSessionConfigOption({ sessionId, configId: "effort", value: "low" });
+    const target = `@anycode:${JSON.stringify(["core", "conn-b", "m-b"])}`;
+    const changed = await flagged.client.setSessionConfigOption({ sessionId, configId: "model", value: target });
+    expect(optionOf(changed.configOptions, "mode").currentValue).toBe("plan");
+    expect(optionOf(changed.configOptions, "effort").currentValue).toBe("default");
+    expect(optionOf(changed.configOptions, "model").options.find((o) => o.value === "m-b")?.name).toBe("AnyCode Core / Provider B / Model B");
+    script(() => []);
+    await flagged.client.prompt({ sessionId, prompt: [text("hi")] });
+    expect(fake.callsOf("create_session")[0]).toEqual({ workspace: cwd, engine: "core", connection: "conn-b", model: "m-b", mode: "plan" });
+    const update = flagged.updates.map((u) => u.update).find((u) => u.sessionUpdate === "config_option_update") as unknown as { configOptions: Array<{ id: string }> };
+    expect(optionOf(update.configOptions, "model").options).toEqual([{ value: "m-b", name: "AnyCode Core / Provider B / Model B" }]);
+  });
+
   it("startup flags preselect values", async () => {
     const flagged = createHarness(fake, { engine: "claude", mode: "default" });
     const created = await flagged.newSession(cwd);
@@ -122,12 +157,15 @@ describe("prompt", () => {
     expect(fake.callsOf("create_session")).toHaveLength(1);
   });
 
-  it("Core selects the connection through the model argument", async () => {
+  it("Core selects a connection and model", async () => {
     const { sessionId } = await h.newSession(cwd);
     await h.client.setSessionConfigOption({ sessionId, configId: "engine", value: "core" });
+    const updated = await h.client.setSessionConfigOption({ sessionId, configId: "model", value: "m-b" });
+    expect(optionOf(updated.configOptions, "model").currentValue).toBe("m-b");
+    expect(optionOf(updated.configOptions, "effort").options.map((o) => o.value)).toEqual(["default", "medium"]);
     script(() => []);
     await h.client.prompt({ sessionId, prompt: [text("hi")] });
-    expect(fake.callsOf("create_session")[0]).toEqual({ workspace: cwd, engine: "core", model: "conn-a" });
+    expect(fake.callsOf("create_session")[0]).toEqual({ workspace: cwd, engine: "core", connection: "conn-a", model: "m-b" });
   });
 
   it("streams text, reasoning, tools and plan, and maps stop reasons", async () => {

@@ -22,6 +22,8 @@ export interface Selection {
 export type Preferences = Partial<Selection>;
 
 export type SelectionField = keyof Selection;
+const targetValue = (engine: string, connection: string, model: string) => `@anycode:${JSON.stringify([engine, connection, model])}`;
+
 const DEPENDENTS: Record<SelectionField, SelectionField[]> = {
   engine: ["connection", "model", "effort", "mode"],
   connection: ["model", "effort"],
@@ -38,12 +40,8 @@ function connectionOf(engine: SessionOptionEngine, id: string): SessionOptionCon
   return engine.connections.find((connection) => connection.id === id);
 }
 
-/** Core exposes only the connection's own model (create_session picks the connection, not a model). */
-function modelsOf(engine: SessionOptionEngine, connection: SessionOptionConnection | undefined): SessionOptionModel[] {
-  if (!connection) return [];
-  if (engine.id !== "core") return connection.models;
-  const own = connection.models.find((model) => model.default) ?? connection.models[0];
-  return own ? [own] : [];
+function modelsOf(_engine: SessionOptionEngine, connection: SessionOptionConnection | undefined): SessionOptionModel[] {
+  return connection?.models ?? [];
 }
 
 /**
@@ -52,7 +50,6 @@ function modelsOf(engine: SessionOptionEngine, connection: SessionOptionConnecti
  */
 function effortsFor(engine: SessionOptionEngine, connection: SessionOptionConnection | undefined, model: string): string[] {
   const models = modelsOf(engine, connection);
-  if (engine.id === "core") return models[0]?.efforts ?? [];
   if (model !== DEFAULT_VALUE) return models.find((candidate) => candidate.id === model)?.efforts ?? [];
   const own = models.find((candidate) => candidate.default);
   if (own) return own.efforts;
@@ -76,12 +73,7 @@ export function normalize(catalog: SessionOptionsCatalog, wanted: Preferences): 
     engine.connections.find((candidate) => candidate.default) ??
     engine.connections[0];
   const models = modelsOf(engine, connection);
-  const model =
-    engine.id === "core"
-      ? DEFAULT_VALUE
-      : wanted.model && models.some((candidate) => candidate.id === wanted.model)
-        ? wanted.model
-        : DEFAULT_VALUE;
+  const model = wanted.model && models.some((candidate) => candidate.id === wanted.model) ? wanted.model : DEFAULT_VALUE;
   const efforts = effortsFor(engine, connection, model);
   const effort = wanted.effort && efforts.includes(wanted.effort) ? wanted.effort : DEFAULT_VALUE;
   const mode = wanted.mode && engine.modes.some((candidate) => candidate.id === wanted.mode) ? wanted.mode : engine.defaultMode;
@@ -90,6 +82,15 @@ export function normalize(catalog: SessionOptionsCatalog, wanted: Preferences): 
 
 /** Apply one change; dependent fields reset to their defaults. Returns undefined when `value` is not offered. */
 export function applyChange(catalog: SessionOptionsCatalog, current: Selection, field: SelectionField, value: string): Selection | undefined {
+  if (field === "model" && value.startsWith("@anycode:")) {
+    try {
+      const [engine, connection, model] = JSON.parse(value.slice(9)) as string[];
+      const e = engineOf(catalog, engine!);
+      const c = e && connectionOf(e, connection!);
+      if (!e?.available || !c || (model !== DEFAULT_VALUE && !c.models.some((m) => m.id === model))) return undefined;
+      return normalize(catalog, { engine: e.id, connection: c.id, model, ...(e.id === current.engine ? { mode: current.mode } : {}) });
+    } catch { return undefined; }
+  }
   const next: Preferences = { ...current, [field]: value };
   for (const dependent of DEPENDENTS[field]) delete next[dependent];
   const resolved = normalize(catalog, next);
@@ -133,12 +134,19 @@ export function buildConfig(catalog: SessionOptionsCatalog, selection: Selection
 
   if (engine) {
     const models = modelsOf(engine, connection);
-    const choices =
-      engine.id === "core"
-        ? [option(DEFAULT_VALUE, models[0]?.label ?? "Default")]
-        : locked
-          ? [selection.model === DEFAULT_VALUE ? option(DEFAULT_VALUE, "Default (AnyCode)") : option(selection.model, models.find((m) => m.id === selection.model)?.label ?? selection.model)]
-          : [option(DEFAULT_VALUE, "Default (AnyCode)"), ...models.map((model) => option(model.id, model.label))];
+    const label = (e: SessionOptionEngine, c: SessionOptionConnection | undefined, model: string) => {
+      const modelLabel = model === DEFAULT_VALUE
+        ? `Default${c?.models.find((m) => m.default) ? ` (${c.models.find((m) => m.default)!.label})` : ""}`
+        : c?.models.find((m) => m.id === model)?.label ?? model;
+      return [e.label, c?.label, modelLabel].filter(Boolean).join(" / ");
+    };
+    const choices = locked
+      ? [option(selection.model, label(engine, connection, selection.model))]
+      : [option(DEFAULT_VALUE, label(engine, connection, DEFAULT_VALUE)), ...models.map((model) => option(model.id, label(engine, connection, model.id))),
+        ...catalog.engines.filter((e) => e.available).flatMap((e) => e.connections.filter((c) => e.id !== engine.id || c.id !== connection?.id).flatMap((c) => [
+          option(targetValue(e.id, c.id, DEFAULT_VALUE), label(e, c, DEFAULT_VALUE)),
+          ...c.models.map((m) => option(targetValue(e.id, c.id, m.id), label(e, c, m.id))),
+        ]))];
     options.push(select("model", "Model", "model", selection.model, choices));
 
     const efforts = effortsFor(engine, connection, selection.model);
@@ -158,6 +166,7 @@ export function buildConfig(catalog: SessionOptionsCatalog, selection: Selection
 export interface CreateParams {
   engine: SessionEngineId;
   model?: string;
+  connection?: string;
   account?: string;
   effort?: string;
   mode?: string;
@@ -168,7 +177,8 @@ export function toCreateParams(catalog: SessionOptionsCatalog, selection: Select
   const engine = engineOf(catalog, selection.engine);
   const params: CreateParams = { engine: selection.engine };
   if (selection.engine === "core") {
-    if (selection.connection !== DEFAULT_VALUE) params.model = selection.connection;
+    if (selection.connection !== DEFAULT_VALUE) params.connection = selection.connection;
+    if (selection.model !== DEFAULT_VALUE) params.model = selection.model;
   } else {
     if (selection.engine === "codex" && selection.connection !== DEFAULT_VALUE) params.account = selection.connection;
     if (selection.model !== DEFAULT_VALUE) params.model = selection.model;

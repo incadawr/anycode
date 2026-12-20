@@ -32,6 +32,7 @@ import {
 } from "../shared/communication.js";
 import { selectCodexAccount, type CodexAccountOption } from "../shared/codex-account.js";
 import { resolveCoreConnectionForModel } from "../shared/core-model-connection.js";
+import { listConnectionTargets } from "../host/list-connections.js";
 import type { AnycodeSettings } from "../shared/settings.js";
 
 export interface CreateSessionByAgentDeps {
@@ -225,6 +226,7 @@ async function createAdmittedSession(request: CreateSessionRequest, deps: Create
       return { ok: false, reason: "not_ready", detail: "Worktree SessionOpen requires Core, the opener checkout, and an available allocator." };
     }
   }
+  if (request.connection !== undefined && engine !== "core") return { ok: false, reason: "invalid_argument", detail: "connection is only available for core" };
   if (request.fast !== undefined && engine !== "codex") return { ok: false, reason: "invalid_argument", detail: "fast is only available for Codex" };
   if (request.account !== undefined && engine !== "codex") {
     // `account` names a Codex account; on any other engine there is nothing it
@@ -285,7 +287,16 @@ async function createAdmittedSession(request: CreateSessionRequest, deps: Create
    */
   let connectionId = engine === "core" ? deps.currentSettings().provider.activeConnectionId : undefined;
   let modelOverride: string | undefined;
-  if (engine === "core" && request.model !== undefined) {
+  if (engine === "core" && request.connection !== undefined) {
+    const connection = listConnectionTargets(deps.currentSettings()).connections.find((candidate) => candidate.id === request.connection);
+    if (!connection) return { ok: false, reason: "invalid_model", detail: `unknown connection ${JSON.stringify(request.connection)}` };
+    connectionId = connection.id;
+    if (request.model !== undefined) {
+      const model = connection.models.find((candidate) => candidate.id === request.model);
+      if (!model) return { ok: false, reason: "invalid_model", detail: `model ${JSON.stringify(request.model)} is not offered by connection ${JSON.stringify(connection.id)}` };
+      modelOverride = model.default ? undefined : model.id;
+    }
+  } else if (engine === "core" && request.model !== undefined) {
     const resolved = resolveCoreConnectionForModel(deps.currentSettings(), request.model);
     if (!resolved.ok) {
       return { ok: false, reason: "invalid_model", detail: resolved.detail };

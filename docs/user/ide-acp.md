@@ -63,7 +63,7 @@ A new chat shows these selectors, filled from AnyCode:
 |---|---|
 | Engine | Core, Codex or Claude. |
 | Connection / Account | Core: provider connection. Codex: account. Claude: none. |
-| Model | The account's models, or *Default*. Core runs the connection's own model. |
+| Model | The connection or account's models, or *Default*. The picker also offers combined engine / connection / model choices for IDEs that hide the separate selectors. |
 | Effort | Levels of the chosen model, or *Default*. |
 | Mode | The engine's permission modes. |
 

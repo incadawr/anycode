@@ -17,7 +17,7 @@ export const CATALOG: SessionOptionsCatalog = {
     {
       id: "core", label: "AnyCode Core", available: true, connectionLabel: "Connection", defaultMode: "default",
       modes: [{ id: "default", label: "Default" }, { id: "plan", label: "Plan" }],
-      connections: [{ id: "conn-a", label: "Provider A", default: true, modelsKnown: true, models: [{ id: "m-a", label: "Model A", efforts: ["low", "high"], default: true }] }],
+      connections: [{ id: "conn-a", label: "Provider A", default: true, modelsKnown: true, models: [{ id: "m-a", label: "Model A", efforts: ["low", "high"], default: true }, { id: "m-b", label: "Model B", efforts: ["medium"], default: false }] }, { id: "conn-b", label: "Provider B", default: false, modelsKnown: true, models: [{ id: "m-b", label: "Model B", efforts: ["medium"], default: true }] }],
     },
     {
       id: "codex", label: "Codex", available: true, connectionLabel: "Account", defaultMode: "ask",
