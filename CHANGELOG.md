@@ -7,6 +7,13 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.129] - 2026-12-21
+
+### Fixed
+
+- Chat links to a file with a line reference (`file.md:25`, `file:25:3`, `file#L25`, `Dockerfile:25`) open the file again instead of showing "File not found": Markdown and HTML files open in the preview, other files are revealed. A failed link no longer breaks the sentence it is in.
+- ACP: the AnyCode engine lists every model of the selected connection, and the chosen model is the one the task runs. For IDEs that show only a model picker (such as JetBrains IDEs), the list also offers engine / connection / model entries, so the engine and connection can be switched there too.
+
 ## [0.0.128] - 2026-12-17
 
 ### Added
