@@ -7,6 +7,12 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.130] - 2026-12-22
+
+### Fixed
+
+- Start screen with the OpenCode (ACP) engine: the permissions notice is a small hint under the message box and no longer pushes the project and engine row to the left. The engine label in the message box matches the controls next to it.
+
 ## [0.0.129] - 2026-12-21
 
 ### Fixed
