@@ -1571,7 +1571,6 @@ export function StartScreen({ onToast }: StartScreenProps) {
           )}
           <Button variant="ghost" className={`start-engine-choice${draft.engine === "acp" ? " start-engine-choice-selected" : ""}`} aria-pressed={draft.engine === "acp"} onClick={() => useTabsStore.getState().setDraftEngine("acp")}>OpenCode (ACP)</Button>
         </div>
-        {draft.engine === "acp" && <p>{acpStrings().warning}</p>}
         {/* codex-profiles cut §3.3/W3-F: the account-profile chip sits next to
             (not inside) the Agent selector — visible only for a Codex draft
             with at least one registered profile (the `system` pseudo-profile
@@ -1833,7 +1832,7 @@ export function StartScreen({ onToast }: StartScreenProps) {
                     : {})}
                 />
               </>
-            ) : draft.engine === "acp" ? <span>OpenCode (ACP)</span> : (
+            ) : draft.engine === "acp" ? <span className="composer-model-chip">OpenCode (ACP)</span> : (
               <>
                 <ModeMenu
                   mode={draft.mode}
@@ -1906,6 +1905,13 @@ export function StartScreen({ onToast }: StartScreenProps) {
             </ToolbarButton>
           </div>
         </div>
+        {/* Hangs below the card, out of flow: a notice that took layout
+            height or sat in the env row would move the centred screen. */}
+        {draft.engine === "acp" && (
+          <p className="start-orchestrate-hint start-acp-warning" role="note">
+            {acpStrings().warning}
+          </p>
+        )}
       </div>
     </div>
   );

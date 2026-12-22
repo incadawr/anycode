@@ -2495,6 +2495,17 @@ button.environment-menu-row:hover,
   overflow: visible;
 }
 
+/* Typography comes from `.start-orchestrate-hint`; this only hangs the
+   OpenCode notice under the card, at its width, without adding height. */
+.start-acp-warning {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  margin: var(--sp-2) 0 0;
+  text-align: center;
+}
+
 .start-folder {
   display: inline-flex;
   align-items: center;

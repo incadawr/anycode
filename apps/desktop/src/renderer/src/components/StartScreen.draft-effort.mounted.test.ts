@@ -18,6 +18,7 @@ import { createRoot } from "react-dom/client";
 import { existsSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { watchExternalEngines } from "../engine-availability.js";
+import { acpStrings } from "../acp-i18n.js";
 import { StartScreen } from "./StartScreen.js";
 import { useTabsStore } from "../tabs-store.js";
 import { useSettingsStore } from "../settings-store.js";
@@ -407,4 +408,29 @@ it('offers OpenCode without a configured Core provider and hides model and image
     expect(container.querySelector<HTMLButtonElement>('[aria-label="Attach image"]')?.disabled).toBe(true);
     expect(container.querySelector('.start-model')).toBeNull();
   } finally { await act(async () => root.unmount()); }
+});
+
+describe("StartScreen — OpenCode (ACP) draft layout", () => {
+  it("keeps the safety notice out of the env row and hangs it under the composer", async () => {
+    useTabsStore.setState({ draft: { workspace: "/ws", prompt: "", engine: "acp", model: null, mode: "build" } });
+    const path = existsSync("apps/desktop/src/renderer/src/app.css") ? "apps/desktop/src/renderer/src/app.css" : "src/renderer/src/app.css";
+    const rule = readFileSync(path, "utf8").match(/\.start-acp-warning \{[^}]*\}/)?.[0];
+    expect(rule).toBeDefined();
+    const style = document.createElement("style"); style.textContent = rule!; document.head.append(style);
+    const { container, root } = await mountStartScreen();
+    try {
+      const notice = container.querySelector<HTMLElement>(".start-acp-warning")!;
+      expect(notice.textContent).toBe(acpStrings().warning);
+      expect(notice.parentElement?.classList.contains("start-composer")).toBe(true);
+      expect(getComputedStyle(notice).position).toBe("absolute");
+      expect(container.querySelector(".start-env-row p")).toBeNull();
+      expect(container.querySelector(".composer-footer-left .composer-model-chip")?.textContent).toBe("OpenCode (ACP)");
+
+      await act(async () => useTabsStore.getState().setDraftEngine("core"));
+      expect(container.querySelector(".start-acp-warning")).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      style.remove();
+    }
+  });
 });
