@@ -7,6 +7,8 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.131] - 2026-12-23
+
 ### Fixed
 
 - Long Codex sessions open again: history is loaded in parts instead of one oversized response. If a very old Codex version cannot do this, the error says that the history is too large.

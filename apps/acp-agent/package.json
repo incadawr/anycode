@@ -1,6 +1,6 @@
 {
   "name": "@anycode/acp-agent",
-  "version": "0.0.130",
+  "version": "0.0.131",
   "private": true,
   "type": "module",
   "description": "anycode-acp: ACP (Agent Client Protocol) agent that drives a running AnyCode through the Sessions API",
