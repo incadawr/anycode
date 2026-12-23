@@ -183,6 +183,12 @@ export class FakeAppServer implements CodexClient {
   threadStartParams: unknown = undefined;
   /** `thread/read`'s response (resume-history hydration); default has zero turns — an empty resumed thread. */
   threadReadResult: unknown = { thread: { id: "persisted-thread", turns: [] } };
+  /**
+   * History paging support: "none" refuses both list methods (an old Codex),
+   * "legacy" refuses only `thread/items/list` (a legacy thread), "paginated"
+   * serves both. Pages are cut from `threadReadResult`.
+   */
+  paging: "none" | "legacy" | "paginated" = "none";
   compactResponse: Promise<unknown> = Promise.resolve({});
   compactCalls = 0;
   startCompact(id = "compact-native"): void {
@@ -273,6 +279,7 @@ export class FakeAppServer implements CodexClient {
     if (method === "thread/read") {
       return Promise.resolve(this.threadReadResult as T);
     }
+    if (method === "thread/turns/list" || method === "thread/items/list") return this.answerHistoryPage<T>(method, params);
     if (method === "thread/compact/start") { this.compactCalls++; return this.compactResponse as Promise<T>; }
     if (method === "turn/start") {
       if (this.turnStartMode === "never") return new Promise<T>(() => {});
@@ -305,6 +312,21 @@ export class FakeAppServer implements CodexClient {
       return Promise.resolve({} as T);
     }
     return Promise.resolve({} as T);
+  }
+
+  private answerHistoryPage<T>(method: string, params?: unknown): Promise<T> {
+    if (this.paging === "none" || (this.paging === "legacy" && method === "thread/items/list")) {
+      return Promise.reject(Object.assign(new Error(`app-server request failed: ${method} is not supported yet`), { code: -32601 }));
+    }
+    const { cursor, limit, sortDirection, itemsView } = params as { cursor?: string; limit: number; sortDirection: string; itemsView?: string };
+    const turns = (this.threadReadResult as { thread: { turns: Array<{ id: string; items?: unknown[] }> } }).thread.turns;
+    const rows: unknown[] = method === "thread/items/list"
+      ? turns.flatMap((turn) => (turn.items ?? []).map((item) => ({ turnId: turn.id, item })))
+      : turns.map((turn) => (itemsView === "notLoaded" ? { ...turn, items: [] } : turn));
+    if (sortDirection === "desc") rows.reverse();
+    const from = Number(cursor ?? 0);
+    const to = from + limit;
+    return Promise.resolve({ data: rows.slice(from, to), nextCursor: to < rows.length ? String(to) : null } as T);
   }
 
   private answerModelList<T>(params?: unknown): Promise<T> {

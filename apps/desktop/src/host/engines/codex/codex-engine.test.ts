@@ -2,7 +2,7 @@ import { buildCodexRuntime, prepareSwitchRuntime } from "../../engine-switch-run
 import { bindCodexUsage } from "../../native-usage.js";
 import { createHarness, finishStep, MemFs } from "../../test-harness.js";
 import { summarizeProviderUsage, Session, Outbound } from "../../session.js";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,7 @@ import { NodeFileSystemAdapter, SqlitePersistenceAdapter, SessionPermissionRules
 import type { HostToUiMessage } from "../../../shared/protocol.js";
 import { IpcPermissionBroker } from "../../permission-broker.js";
 import { CodexApprovalBridge } from "./approval-bridge.js";
+import { CodexResponseTooLargeError } from "./app-server-client.js";
 import type { CodexPatchAutoApprovalPolicy } from "./patch-auto-approval.js";
 import type { JsonRpcNotification, JsonRpcServerRequest } from "./protocol.js";
 import { decodeWindowsSandboxReadiness } from "./protocol.js";
@@ -173,10 +174,11 @@ describe("CodexEngine — native session boot", () => {
       "account/read",
       "model/list",
       "thread/resume",
+      "thread/turns/list",
       "thread/read",
       "account/rateLimits/read",
     ]);
-    expect(server.calls.find((call) => call.method === "thread/resume")?.params).toMatchObject({ threadId: "persisted-thread", cwd: "/work", sandbox: "workspace-write", approvalPolicy: "on-request" });
+    expect(server.calls.find((call) => call.method === "thread/resume")?.params).toMatchObject({ threadId: "persisted-thread", excludeTurns: true, cwd: "/work", sandbox: "workspace-write", approvalPolicy: "on-request" });
     expect(server.calls.some((call) => call.method === "turn/start")).toBe(false);
   });
 
@@ -633,6 +635,19 @@ describe("CodexEngine — Stop (blocker)", () => {
     expect(await engine.verifyInputAbsent("rejected")).toBe(true);
     server.threadReadResult = {thread:{id:THREAD,turns:[{id:"partial"}]}};
     expect(await engine.verifyInputAbsent("rejected")).toBe(false);
+    for (const itemsView of ["notLoaded", "summary"]) {
+      server.threadReadResult = {thread:{id:THREAD,turns:[{id:"old",itemsView,items:[]}]}};
+      expect(await engine.verifyInputAbsent("rejected")).toBe(false);
+    }
+    for (const thread of [{id:THREAD}, {id:"OTHER",turns:[]}, {turns:[]}]) {
+      server.threadReadResult = {thread};
+      await expect(engine.verifyInputAbsent("rejected")).rejects.toThrow("invalid history");
+    }
+    // A valid empty history, and a turn stated to be complete, still prove absence.
+    server.threadReadResult = {thread:{id:THREAD,turns:[]}};
+    expect(await engine.verifyInputAbsent("rejected")).toBe(true);
+    server.threadReadResult = {thread:{id:THREAD,turns:[{id:"old",itemsView:"full",items:[]}]}};
+    expect(await engine.verifyInputAbsent("rejected")).toBe(true);
     await engine.dispose("session-close");
   });
   it("interrupts EXACTLY ONCE when the abort lands on a parked iterator, with no notification before it", async () => {
@@ -1167,7 +1182,7 @@ describe("Codex orchestration restart", () => {
     expect(r.initial.closeCount).toBe(1);
     expect(policy.nativeBase!()).toMatchObject({ version: 1, engine: "codex", preset: "ask", configDigest: expect.stringMatching(/^[a-f0-9]{64}$/) });
     expect(r.overrides[0]).toContain('mcp_servers.ambient.enabled=false');
-    expect(r.servers[0]!.calls.find((c) => c.method === "thread/resume")?.params).toMatchObject({ threadId: "fresh-thread", sandbox: "read-only", approvalPolicy: "never" });
+    expect(r.servers[0]!.calls.find((c) => c.method === "thread/resume")?.params).toMatchObject({ threadId: "fresh-thread", sandbox: "read-only", approvalPolicy: "never", excludeTurns: true });
     expect(r.engine.selectPreset("full-access")).toEqual({ ok: false, reason: expect.stringMatching(/Turn Orchestrate off/) });
     await runTurn(r.servers[0]!, r.engine); await runTurn(r.servers[0]!, r.engine);
     for (const params of r.servers[0]!.turnStartParams()) expect(params).toMatchObject({ approvalPolicy: "never", sandboxPolicy: { type: "readOnly", networkAccess: false }, additionalContext: { orchestration: { kind: "application", value: expect.stringContaining("anycode_agent") } } });
@@ -4256,5 +4271,167 @@ describe("Codex explicit OFF recovery", () => {
     await expect(createNativeCodexSession(server, "/work", undefined, undefined, { orchestrationRecovery: { nativeBase } })).rejects.toThrow();
     expect(server.turnStartParams()).toHaveLength(0);
     await server.close();
+  });
+});
+
+// Issue #139: a long thread's whole history does not fit in one response line.
+function storedTurns(count: number, agentMessages = 3) {
+  return Array.from({ length: count }, (_, turn) => ({
+    id: `turn-${turn}`,
+    startedAt: turn * 10,
+    items: [
+      { type: "userMessage", id: "u", content: [{ type: "text", text: `question ${turn}` }] },
+      ...Array.from({ length: agentMessages }, (_message, i) => ({ type: "agentMessage", id: `a${i}`, text: `answer ${turn}.${i}` })),
+    ],
+  }));
+}
+
+describe.each(["paginated", "legacy"] as const)("paged Codex history (%s thread)", (mode) => {
+  async function resume(turns: ReturnType<typeof storedTurns>, log = new RecordingShadowLog(), paging: FakeAppServer["paging"] = mode) {
+    const server = new FakeAppServer();
+    server.paging = paging;
+    server.threadId = "persisted-thread";
+    server.threadReadResult = { thread: { id: "persisted-thread", turns } };
+    const { engine } = await resumeNativeCodexSession(server, "/work", "persisted-thread", undefined, undefined, undefined, log);
+    return { server, engine, log };
+  }
+  async function runCommandTurn(server: FakeAppServer, engine: CodexEngine) {
+    const turn = drive(engine, "run it", new AbortController().signal);
+    await tick(40);
+    const item = { type: "commandExecution", id: "exec-new", command: "echo new", status: "completed", exitCode: 0 };
+    server.stream.push({ method: "item/completed", params: { threadId: engine.threadId, turnId: server.turnId, item } });
+    server.completeTurn("completed");
+    await turn.done;
+  }
+  const reads = (server: FakeAppServer) => server.calls.filter((call) => call.method === "thread/read").length;
+
+  it("hydrates a small thread exactly as the full read does", async () => {
+    const paged = await resume(storedTurns(3));
+    const full = await resume(storedTurns(3), new RecordingShadowLog(), "none");
+    expect(paged.engine.historyItems()).toEqual(full.engine.historyItems());
+    expect(reads(paged.server)).toBe(0);
+  });
+
+  it("shows the newest items of a long thread and keeps turn ordinals", async () => {
+    const log = new RecordingShadowLog();
+    log.listResult = [{ turnOrdinal: 59, positionInTurn: 1, seqInTurn: 0, command: "echo recent", exitCode: 0 }];
+    const { server, engine } = await resume(storedTurns(60), log);
+    const items = engine.historyItems();
+    expect(items.filter((item) => item.kind === "compact_summary")).toHaveLength(1);
+    expect(items[0]!.kind).toBe("compact_summary");
+    expect(items).toHaveLength(201);
+    expect(items.at(-1)!.id).toBe("turn-59:a2");
+    const user = items.findIndex((item) => item.id === "turn-59:u");
+    expect(items[user + 1]!.id).toBe("turn-59:shadow:0:call");
+    expect(items[user + 3]!.id).toBe("turn-59:a0");
+    await runCommandTurn(server, engine);
+    expect(log.writes[0]?.item.turnOrdinal).toBe(60);
+    expect(reads(server)).toBe(0);
+  });
+
+  it("takes the ordinal after /compact from the turn list", async () => {
+    const log = new RecordingShadowLog();
+    const server = new FakeAppServer();
+    server.paging = mode;
+    server.threadReadResult = { thread: { id: THREAD, turns: storedTurns(5) } };
+    const engine = new CodexEngine(server, THREAD, undefined, { compactUsageWaitMs: 10 }, undefined, log, 5);
+    const compact = driveCompact(engine);
+    await tick(40);
+    server.startCompact();
+    server.stream.push({ method: "item/completed", params: { threadId: THREAD, turnId: "compact-native", item: { type: "contextCompaction", id: "c" } } });
+    server.completeTurn("completed", "compact-native");
+    await compact.done;
+    expect(compact.events.find((event) => event.type === "compaction_end")).toMatchObject({ ok: true });
+    server.threadReadResult = { thread: { id: THREAD, turns: [...storedTurns(5), { id: "compact-native", startedAt: 0, items: [] }] } };
+    await runCommandTurn(server, engine);
+    expect(log.writes[0]?.item.turnOrdinal).toBe(6);
+    expect(reads(server)).toBe(0);
+  });
+
+  it("readTranscript() sees a turn added after boot", async () => {
+    const { server, engine } = await resume(storedTurns(2));
+    server.threadReadResult = { thread: { id: "persisted-thread", turns: storedTurns(3) } };
+    expect((await engine.readTranscript()).at(-1)!.id).toBe("turn-2:a2");
+    expect(reads(server)).toBe(0);
+  });
+
+  it("verifyInputAbsent() searches the whole thread, not just the displayed window", async () => {
+    const { server, engine } = await resume(storedTurns(60));
+    expect(await engine.verifyInputAbsent("question 0")).toBe(false);
+    expect(await engine.verifyInputAbsent("never sent")).toBe(true);
+    expect(reads(server)).toBe(0);
+  });
+
+  it("verifyInputAbsent() does not claim absence when part of the history cannot be loaded", async () => {
+    const { server, engine } = await resume(storedTurns(2));
+    const request = server.request.bind(server);
+    // Legacy: full turns never fit, so only summaries come back. Paginated: one item never fits.
+    server.request = <T>(method: string, params?: unknown, opts?: { timeoutMs?: number }) => {
+      const tooLarge = mode === "legacy"
+        ? method === "thread/turns/list" && (params as { itemsView: string }).itemsView === "full"
+        : method === "thread/items/list";
+      return tooLarge ? Promise.reject(new CodexResponseTooLargeError(method, 1_024)) : request<T>(method, params, opts);
+    };
+    expect(await engine.verifyInputAbsent("never sent")).toBe(false);
+  });
+});
+
+describe("Codex resume through the real transport with a history over the line limit", () => {
+  const dirs: string[] = [];
+  afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+  function options(bytesPerItem: number, extra: string[] = []) {
+    const dir = mkdtempSync(join(tmpdir(), "anycode-codex-history-"));
+    dirs.push(dir);
+    const log = join(dir, "requests.jsonl");
+    return {
+      requests: () => readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { method: string; params?: Record<string, unknown> }),
+      resume: () => resumeCodexEngine({
+        binaryPath: process.execPath,
+        binaryArgs: [childPath, `--big-history=${bytesPerItem}`, `--request-log=${log}`, ...extra],
+        cwd: process.cwd(),
+        sourceEnv: { HOME: "/home/test", PATH: process.env.PATH, CODEX_HOME: "/codex-home" },
+        binaryTrust: () => null,
+        bootstrap: { adopt: () => {} } as never,
+        broker: new IpcPermissionBroker(() => {}),
+        workspace: "/work",
+        maxLineBytes: 64 * 1024,
+        externalSessionRef: "thread-180",
+      }),
+    };
+  }
+
+  it("resumes, shows the newest message and accepts a turn without any unpaged request", async () => {
+    // 30 turns of 4 KiB: the whole history is twice the limit, and so is one first page.
+    const rig = options(4_096);
+    const { engine } = await rig.resume();
+    try {
+      expect(JSON.stringify(engine.historyItems().at(-1))).toContain("newest answer");
+      // All 30 turns, behind the "no shadow rows" marker.
+      expect(engine.historyItems()).toHaveLength(61);
+      const events: AgentEvent[] = [];
+      for await (const event of engine.runTurn("next", { signal: new AbortController().signal })) events.push(event);
+      expect(events.some((event) => event.type === "error")).toBe(false);
+      const requests = rig.requests();
+      expect(requests.some((request) => request.method === "turn/start")).toBe(true);
+      expect(requests.filter((r) => r.method === "thread/items/list").map((r) => r.params?.limit).slice(0, 2)).toEqual([50, 12]);
+      expect(requests.some((request) => request.params?.includeTurns === true)).toBe(false);
+      for (const request of requests.filter((r) => r.method === "thread/resume")) expect(request.params?.excludeTurns).toBe(true);
+    } finally {
+      await engine.dispose("session-close");
+    }
+  });
+
+  it("still resumes a history that fits when paging is unavailable", async () => {
+    const { engine } = await options(16, ["--no-paging"]).resume();
+    try {
+      expect(JSON.stringify(engine.historyItems().at(-1))).toContain("newest answer");
+    } finally {
+      await engine.dispose("session-close");
+    }
+  });
+
+  it("says the history is too large when paging is unavailable and it does not fit", async () => {
+    await expect(options(4_096, ["--no-paging"]).resume()).rejects.toThrow(/history is too large/);
   });
 });

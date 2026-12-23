@@ -29,6 +29,7 @@ else if(q.method==='skills/list') {if(process.argv.includes('--timeout'))return;
 else if(q.method==='account/read')result={account:{id:'synthetic'},requiresOpenaiAuth:false};
 else if(q.method==='model/list')result={data:[],nextCursor:null};
 else if(q.method==='config/read')result={config,layers:[]};
+else if(q.method==='thread/turns/list'||q.method==='thread/items/list'){console.log(JSON.stringify({id:q.id,error:{code:-32601,message:'unsupported'}}));return;}
 else if(q.method==='thread/read')result={thread:{id:'thread',turns:[]}};
 else if(q.method==='thread/start'||q.method==='thread/resume') {if(roots.length&&!calls.includes('skills/list'))process.exit(5);result={thread:{id:'thread',turns:[]},model:'synthetic',approvalPolicy:'never',sandbox:{type:'readOnly',networkAccess:false}};}
 else if(q.method==='test/notify'){console.log(JSON.stringify({method:'test/notification'}));return;}

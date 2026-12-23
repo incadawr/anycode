@@ -43,7 +43,8 @@ import type { CodexPatchAutoApprovalPolicy } from "./patch-auto-approval.js";
 import { AppServerClient, type AppServerClientOptions } from "./app-server-client.js";
 import { CodexModelCatalog } from "./catalog.js";
 import { decodeCodexContextUsage, TurnTranslator } from "./event-translator.js";
-import { NATIVE_PERSISTED, projectCodexHistory, type CodexThreadRead } from "./history-projection.js";
+import { NATIVE_PERSISTED, projectCodexHistory } from "./history-projection.js";
+import { CodexHistoryTooLargeError, listTurns, loadRecentThread, resumeThread, walkItemsNewestFirst } from "./thread-history.js";
 import {
   DEFAULT_CODEX_PRESET,
   codexPresetChoices,
@@ -64,7 +65,7 @@ import {
   type WindowsSandboxReadinessStatus,
 } from "./protocol.js";
 
-/** Resume-history projection cap (cut §2(e)); pagination of `thread/read` beyond this is a documented residual. */
+/** Resume-history projection cap (cut §2(e)); older history is not loaded from the app-server past it. */
 export const CODEX_HISTORY_MAX_ITEMS = 200;
 /** Cap on a shadow-logged command's captured output (cut §2(e): outputHead capped at 8 KiB). */
 const SHADOW_OUTPUT_HEAD_CAP = 8192;
@@ -492,21 +493,6 @@ function nativeThread(result: ThreadResult, operation: string): { threadId: stri
   return { threadId, model };
 }
 
-/**
- * Defensively coerces a raw `thread/read` response into `CodexThreadRead`
- * (cut §2(l) tolerant-decoder convention — an unexpected shape degrades to
- * "no history", never a boot-time throw). `turns` on the raw value is used
- * verbatim when present and array-shaped; every item's own field access is
- * ALREADY duck-typed/optional in history-projection.ts.
- */
-function asThreadRead(value: unknown, fallbackThreadId: string): CodexThreadRead {
-  const root = record(value);
-  const thread = record(root?.thread);
-  const id = typeof thread?.id === "string" && thread.id.length > 0 ? thread.id : fallbackThreadId;
-  const turns = Array.isArray(thread?.turns) ? (thread.turns as CodexThreadRead["thread"]["turns"]) : [];
-  return { thread: { id, turns } };
-}
-
 /** Resolves once on abort and never rejects; the listener is always removed. */
 function watchAbort(signal: AbortSignal): { promise: Promise<void>; dispose(): void } {
   if (signal.aborted) return { promise: Promise.resolve(), dispose: () => {} };
@@ -731,7 +717,7 @@ export async function resumeNativeCodexSession(
     }
   });
   try {
-  const resumed = await client.request<ThreadResult>("thread/resume", {
+  const resumed = await resumeThread<ThreadResult>(client, {
     threadId: externalSessionRef,
     ...(selection?.orchestrationRecovery && selection.model ? { model: selection.model } : {}),
     cwd: workspace,
@@ -751,25 +737,22 @@ export async function resumeNativeCodexSession(
     ...(mcpForward?.servers !== undefined && Object.keys(mcpForward.servers).length > 0
       ? { config: { mcp_servers: mcpForward.servers } }
       : {}),
-  }, { timeoutMs: bounds.bootRpcMs });
+  }, bounds.bootRpcMs);
   const offVerified = await verifyRecoveryOff(client, selection, preset, resumed, mcpForward?.servers, workspace, bounds.bootRpcMs);
   const native = nativeThread(resumed, "thread/resume");
   if (native.threadId !== externalSessionRef) {
     throw new Error("Codex thread/resume returned a different native thread");
   }
   // The resume-history hydration (cut §2(e)) runs exactly here, ONCE, before
-  // any new turn: `thread/read` is the only call that ever carries the full
-  // native `turns[]` array (`thread/resume`'s own response does not).
-  const rawRead = await client.request<unknown>(
-    "thread/read",
-    { threadId: native.threadId, includeTurns: true },
-    { timeoutMs: bounds.bootRpcMs },
-  );
-  const threadRead = asThreadRead(rawRead, native.threadId);
+  // any new turn. A whole long history does not fit in one response, so the
+  // resume excludes it and only the newest turns are read, in pages; `turns`
+  // still lists every turn, with `items: []` for the ones not loaded.
+  const { read: threadRead, truncated } = await loadRecentThread(client, native.threadId, CODEX_HISTORY_MAX_ITEMS, bounds.bootRpcMs);
   const quota = await pullQuotaSnapshot(client, bounds.bootRpcMs);
   const shadow = shadowLog !== undefined ? await shadowLog.list(native.threadId) : [];
   const historyItems = projectCodexHistory(threadRead, shadow, {
     maxItems: CODEX_HISTORY_MAX_ITEMS,
+    truncated,
     ...(agentCardLog ? { agentPresentations: await agentCardLog.list() } : {}),
     // A thread with turns but zero shadow rows is either pre-slice or
     // resumed on another machine (cut §2(e) degradation (a)) — the fallback
@@ -1050,9 +1033,10 @@ export class CodexEngine implements SessionEngine {
           try {
             count = (await this.readNativeTurnState()).count;
           } catch (error) {
-            // 0.166 reports this for a fresh thread before its first rollout.
+            // A fresh thread before its first rollout: 0.166 reports "list_turns is
+            // not supported yet", 0.144.3 "not materialized yet".
             // Never apply this fallback once this session has started a turn.
-            if (this.nextNativeTurnOrdinal !== 0 || this.nativeTurnOrdinalDirty || !(error instanceof Error) || !/list_turns is not supported yet/i.test(error.message)) throw error;
+            if (this.nextNativeTurnOrdinal !== 0 || this.nativeTurnOrdinalDirty || !(error instanceof Error) || !/list_turns is not supported yet|not materialized yet/i.test(error.message)) throw error;
             count = 0;
           }
           check();
@@ -1090,7 +1074,7 @@ export class CodexEngine implements SessionEngine {
           let result: ThreadResult;
           let startedReplacement = false;
           try {
-            result = await client.request<ThreadResult>("thread/resume", { ...params, threadId: oldId }, { timeoutMs: this.bounds.bootRpcMs });
+            result = await resumeThread<ThreadResult>(client, { ...params, threadId: oldId }, this.bounds.bootRpcMs);
           } catch (error) {
             if (count !== 0 || !(error instanceof Error) || !/no rollout found/i.test(error.message)) throw error;
             check();
@@ -1157,7 +1141,7 @@ export class CodexEngine implements SessionEngine {
 
   /**
    * Re-runs the SAME resume-history projection `historyItems()` returns a
-   * frozen boot snapshot of, but on demand and against a FRESH `thread/read`.
+   * frozen boot snapshot of, but on demand and against a FRESH history read.
    * Unlike `historyItems()`, this reflects every turn this
    * launch has actually run since boot — the sole authoritative source for a
    * child session's flush-time transcript: the host keeps no durable mirror
@@ -1167,7 +1151,7 @@ export class CodexEngine implements SessionEngine {
    *
    * Fails loudly rather than degrading to an empty transcript: a disposed
    * engine (client already closed) throws immediately instead of issuing an
-   * RPC on a dead transport, and a `thread/read` failure propagates as-is —
+   * RPC on a dead transport, and a history read failure propagates as-is —
    * the caller (`codexFlushHistory`, host/index.ts) must never catch this
    * into a silent "flushed nothing", since that is exactly the failure mode
    * that made codex engine children unsupported before this method existed.
@@ -1176,16 +1160,12 @@ export class CodexEngine implements SessionEngine {
     if (this.disposed) {
       throw new Error("Codex engine is disposed; cannot read a live transcript");
     }
-    const rawRead = await this.client.request<unknown>(
-      "thread/read",
-      { threadId: this.threadId, includeTurns: true },
-      { timeoutMs: this.bounds.bootRpcMs },
-    );
-    const threadRead = asThreadRead(rawRead, this.threadId);
+    const { read: threadRead, truncated } = await loadRecentThread(this.client, this.threadId, CODEX_HISTORY_MAX_ITEMS, this.bounds.bootRpcMs);
     const shadow = this.shadowLog !== undefined ? await this.shadowLog.list(this.threadId) : [];
     return projectCodexHistory(threadRead, shadow, {
       nativeTurnIds: true,
       maxItems: CODEX_HISTORY_MAX_ITEMS,
+      truncated,
       ...(this.agentCardLog ? { agentPresentations: await this.agentCardLog.list() } : {}),
       // Same degradation rule the boot projection uses (cut §2(e)): a thread
       // with turns but zero shadow rows for THIS read is honestly marked,
@@ -1195,12 +1175,20 @@ export class CodexEngine implements SessionEngine {
   }
 
   async verifyInputAbsent(input: string): Promise<boolean> {
-    const raw = await this.client.request<unknown>("thread/read",{threadId:this.threadId,includeTurns:true},{timeoutMs:this.bounds.bootRpcMs});
-    const read = asThreadRead(raw,this.threadId);
-    // Do not infer absence from the capped display projection or from a partial read.
-    if (!Array.isArray(read.thread.turns) || read.thread.turns.some(turn => !Array.isArray(turn.items))) return false;
-    const items = projectCodexHistory(read,[],{nativeTurnIds:true,maxItems:Number.MAX_SAFE_INTEGER});
-    return !items.some(item => item.message.role === "user" && item.message.content === input);
+    // Absence is never inferred from the capped display projection or from a
+    // partial read: every turn is walked, newest first, keeping nothing.
+    try {
+      for await (const batch of walkItemsNewestFirst(this.client, this.threadId, this.bounds.bootRpcMs)) {
+        if (batch.partial) return false;
+        const users = batch.items.filter((item) => item.type === "userMessage");
+        const items = projectCodexHistory({ thread: { id: this.threadId, turns: [{ id: batch.turnId, items: users }] } }, [], { maxItems: Number.MAX_SAFE_INTEGER });
+        if (items.some(item => item.message.role === "user" && item.message.content === input)) return false;
+      }
+    } catch (error) {
+      if (error instanceof CodexHistoryTooLargeError) return false;
+      throw error;
+    }
+    return true;
   }
 
   /**
@@ -1819,16 +1807,8 @@ export class CodexEngine implements SessionEngine {
   private consumeNotification(): void { this.pendingNotification = undefined; }
 
   private async readNativeTurnState(): Promise<{ ids: Set<string>; count: number }> {
-    const response = await this.client.request("thread/read", { threadId: this.threadId, includeTurns: true }, { timeoutMs: this.bounds.bootRpcMs });
-    const thread = record(record(response)?.thread);
-    if (thread?.id !== this.threadId || !Array.isArray(thread.turns)) throw new Error("Codex thread/read returned invalid compaction correlation history");
-    const ids = new Set<string>();
-    for (const turn of thread.turns) {
-      const id = record(turn)?.id;
-      if (typeof id !== "string" || !id.length || ids.has(id)) throw new Error("Codex thread/read returned invalid native turn identities");
-      ids.add(id);
-    }
-    return { ids, count: ids.size };
+    const turns = await listTurns(this.client, this.threadId, this.bounds.bootRpcMs);
+    return { ids: new Set(turns.map((turn) => turn.id)), count: turns.length };
   }
 
   private async *compactNowInner(options: { signal: AbortSignal }): AsyncIterable<AgentEvent> {

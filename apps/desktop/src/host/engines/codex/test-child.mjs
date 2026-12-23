@@ -1,4 +1,4 @@
-import { closeSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, readFileSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import readline from "node:readline";
 
@@ -59,9 +59,46 @@ if (args.includes("--version")) {
     process.on("SIGTERM", () => {});
     forkStubbornGrandchild();
   }
+  // --big-history=<bytes per item>: a stored thread of 30 turns whose full
+  // history is far larger than a test's line limit. --no-paging makes it an old
+  // Codex that refuses `excludeTurns` and both list methods.
+  const bigArg = args.find((arg) => arg.startsWith("--big-history="));
+  const requestLog = args.find((arg) => arg.startsWith("--request-log="))?.slice("--request-log=".length);
+  const history = bigArg && Array.from({ length: 30 }, (_, turn) => ({
+    id: `turn-${turn}`,
+    startedAt: turn,
+    items: [
+      { type: "userMessage", id: `user-${turn}`, content: [{ type: "text", text: `question ${turn}` }] },
+      { type: "agentMessage", id: `agent-${turn}`, text: `${turn === 29 ? "newest answer" : "answer"} ${"x".repeat(Number(bigArg.slice("--big-history=".length)))}` },
+    ],
+  }));
+  const answerHistory = (request) => {
+    const { method, id, params } = request;
+    const reply = (body) => process.stdout.write(`${JSON.stringify({ id, ...body })}\n`);
+    const paged = method === "thread/turns/list" || method === "thread/items/list";
+    if (args.includes("--no-paging") && (paged || params?.excludeTurns)) {
+      const refused = method === "thread/resume" ? "thread/resume.excludeTurns" : method;
+      reply({ error: { code: -32600, message: `${refused} requires experimentalApi capability` } });
+    } else if (method === "thread/resume") {
+      reply({ result: { thread: { id: "thread-180", turns: params.excludeTurns ? [] : history }, model: "gpt-test" } });
+    } else if (method === "thread/read") {
+      reply({ result: { thread: { id: "thread-180", turns: history } } });
+    } else if (paged) {
+      const rows = method === "thread/items/list"
+        ? history.flatMap((turn) => turn.items.map((item) => ({ turnId: turn.id, item })))
+        : history.map((turn) => (params.itemsView === "notLoaded" ? { ...turn, items: [] } : turn));
+      if (params.sortDirection === "desc") rows.reverse();
+      const from = Number(params.cursor ?? 0);
+      const to = from + params.limit;
+      reply({ result: { data: rows.slice(from, to), nextCursor: to < rows.length ? String(to) : null } });
+    } else return false;
+    return true;
+  };
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   rl.on("line", (line) => {
     const request = JSON.parse(line);
+    if (requestLog) appendFileSync(requestLog, `${line}\n`);
+    if (history && answerHistory(request)) return;
     if (request.method === "initialize") {
       // Notification-bearing scenarios emit AFTER the initialize response so
       // their lines survive the client's pre-init drop (amendment §A3.8).
@@ -96,6 +133,8 @@ if (args.includes("--version")) {
       process.stdout.write(`${JSON.stringify({ id: request.id, result: { thread: { id: "thread-180", turns: [] }, model: "gpt-test" } })}\n`);
     } else if (request.method === "thread/read") {
       process.stdout.write(`${JSON.stringify({ id: request.id, result: { thread: { id: "thread-180", turns: [] } } })}\n`);
+    } else if (request.method === "thread/turns/list" || request.method === "thread/items/list") {
+      process.stdout.write(`${JSON.stringify({ id: request.id, error: { code: -32601, message: `${request.method} is not supported yet` } })}\n`);
     } else if (request.method === "turn/start") {
       // cross-review M2: answers with a REAL native turn id so a
       // driven turn can pass Phase A and own an active turn the approval
@@ -103,6 +142,7 @@ if (args.includes("--version")) {
       // (the driving test disposes the engine), matching a live turn parked
       // on an approval.
       process.stdout.write(`${JSON.stringify({ id: request.id, result: { turn: { id: "native-turn-1", status: "inProgress" } } })}\n`);
+      if (history) process.stdout.write(`${JSON.stringify({ method: "turn/completed", params: { threadId: "thread-180", turn: { id: "native-turn-1", status: "completed" } } })}\n`);
     } else if (request.method === "emit-notification") {
       // Forwards an arbitrary notification verbatim (no id to answer — this is
       // a notify): the engine's transport tap indexes `item/started` lines at
@@ -110,6 +150,8 @@ if (args.includes("--version")) {
       process.stdout.write(`${JSON.stringify(request.params)}\n`);
     } else if (request.method === "echo") {
       process.stdout.write(`${JSON.stringify({ id: request.id, result: request.params })}\n`);
+    } else if (request.method === "big-result") {
+      process.stdout.write(`${JSON.stringify({ id: request.id, result: { blob: "x".repeat(request.params.bytes) } })}\n`);
     } else if (request.method === "read-approval-answer") {
       process.stdout.write(`${JSON.stringify({ id: request.id, result: lastApprovalAnswer })}\n`);
     } else if (request.id === 88 || request.id === "request-88") {

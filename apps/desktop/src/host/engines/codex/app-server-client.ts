@@ -121,6 +121,17 @@ export class AppServerClientError extends Error {
   }
 }
 
+/** One response was over the line limit. Only its own request fails; the connection stays usable. */
+export class CodexResponseTooLargeError extends AppServerClientError {
+  constructor(readonly method: string, readonly maxBytes: number) {
+    super(`app-server response to ${method} exceeds ${maxBytes} bytes`);
+    this.name = "CodexResponseTooLargeError";
+  }
+}
+
+/** Matches the start of a successful response line; the only oversized frame that can be dropped safely. */
+const RESULT_LINE_PREFIX = /^\{"id":(\d+),"result":/;
+
 function toPathStat(
   path: string,
   stat: { isFile(): boolean; isDirectory(): boolean; mode: number; uid: number; gid: number; size?: number; mtimeMs?: number },
@@ -208,6 +219,7 @@ export function checkCodexBinaryTrustOnDisk(
 }
 
 type Pending = {
+  method: string;
   resolve(value: unknown): void;
   reject(error: Error): void;
   timer: ReturnType<typeof setTimeout> | undefined;
@@ -383,6 +395,7 @@ export class AppServerClient {
   private child: ChildProcess | null = null;
   private nextRequestId = 1;
   private lineBuffer = "";
+  private discardingLine = false;
   private stderr = "";
   private closing = false;
   /** The one in-flight teardown; every later `close()` awaits this same promise. */
@@ -525,7 +538,7 @@ export class AppServerClient {
             this.pending.delete(id);
             reject(new AppServerClientError(`app-server request timed out: ${method}`));
           }, opts.timeoutMs);
-      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject, timer });
+      this.pending.set(id, { method, resolve: resolve as (value: unknown) => void, reject, timer });
       try {
         this.write({ id, method, ...(params === undefined ? {} : { params }) });
       } catch (error) {
@@ -775,7 +788,14 @@ export class AppServerClient {
   }
 
   private onStdout(chunk: Buffer): void {
-    this.lineBuffer += this.decoder.write(chunk);
+    let text = this.decoder.write(chunk);
+    if (this.discardingLine) {
+      const end = text.indexOf("\n");
+      if (end < 0) return;
+      this.discardingLine = false;
+      text = text.slice(end + 1);
+    }
+    this.lineBuffer += text;
     for (;;) {
       const newline = this.lineBuffer.indexOf("\n");
       if (newline < 0) break;
@@ -783,7 +803,7 @@ export class AppServerClient {
       this.lineBuffer = this.lineBuffer.slice(newline + 1);
       if (line === "") continue;
       if (Buffer.byteLength(line, "utf8") > this.maxLineBytes) {
-        this.failTerminal(new AppServerClientError(`app-server JSON-RPC line exceeds ${this.maxLineBytes} bytes`));
+        if (this.rejectOversized(line)) continue;
         return;
       }
       let message: unknown;
@@ -796,9 +816,30 @@ export class AppServerClient {
       this.dispatch(message);
       if (this.terminalError) return;
     }
-    if (Buffer.byteLength(this.lineBuffer, "utf8") > this.maxLineBytes) {
-      this.failTerminal(new AppServerClientError(`app-server JSON-RPC line exceeds ${this.maxLineBytes} bytes`));
+    if (Buffer.byteLength(this.lineBuffer, "utf8") > this.maxLineBytes && this.rejectOversized(this.lineBuffer)) {
+      this.lineBuffer = "";
+      this.discardingLine = true;
     }
+  }
+
+  /**
+   * An oversized successful response rejects its own request and returns true
+   * (a stale id is simply dropped). Any other oversized frame is terminal.
+   */
+  private rejectOversized(line: string): boolean {
+    const match = RESULT_LINE_PREFIX.exec(line);
+    if (match === null) {
+      this.failTerminal(new AppServerClientError(`app-server JSON-RPC line exceeds ${this.maxLineBytes} bytes`));
+      return false;
+    }
+    const id = Number(match[1]);
+    const pending = this.pending.get(id);
+    if (pending !== undefined) {
+      this.pending.delete(id);
+      if (pending.timer) clearTimeout(pending.timer);
+      pending.reject(new CodexResponseTooLargeError(pending.method, this.maxLineBytes));
+    }
+    return true;
   }
 
   private dispatch(value: unknown): void {

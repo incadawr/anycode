@@ -417,3 +417,24 @@ not promise when an interrupted message is persisted. The smoke therefore
 accepts at most one assistant message after the Stop prompt and checks that
 the live terminal reason is `cancelled`, so a completed turn cannot pass as
 an interruption. The subsequent live GUI smoke passed 10/10 on 2026-12-12.
+
+## History paging (issue #139)
+
+app-server answers with one JSON line, so AnyCode resumes with `excludeTurns`
+and reads history in pages (`thread-history.ts`). Measured with real binaries on
+copied rollouts; "paginated" and "legacy" are `thread.historyMode`.
+
+| Call | 0.177.3 paginated | 0.177.3 legacy | 0.144.3 legacy, `experimentalApi` | 0.144.3, no `experimentalApi` |
+|---|---|---|---|---|
+| `thread/resume` + `excludeTurns` | ok, 0 turns | ok, 0 turns | ok, 0 turns | error -32600 |
+| `thread/turns/list` | ok | ok | ok | error -32600 |
+| `thread/items/list` | ok | error -32601 | error -32601 | error -32600 |
+| `thread/read` + `includeTurns` | ok | ok | ok | ok |
+
+- These methods are in the schema only with `generate-json-schema --experimental`
+  on 0.144.3, so they are not in `pinned-contract.json`; layer 2 checks them.
+- The 0.144.3 schema types `thread/items/list` data as bare `ThreadItem`s; later
+  versions return `{turnId, item}`. A first page without turn ids falls back to
+  `thread/turns/list`.
+- A legacy thread sends no `thread/tokenUsage/updated` after `excludeTurns`.
+- 0.144.3 cannot open paginated threads at all.

@@ -549,8 +549,27 @@ describe.skipIf(!process.env.ANYCODE_CODEX_DRIFT_BIN)("contract-drift layer 2 (e
       rmSync(tmp, { recursive: true, force: true });
     }
   });
-});
 
+  // Issue #139: history paging sits behind the experimental API on older
+  // binaries and is not part of the pinned default schema, so it is checked
+  // here and not by the extractor.
+  it("the live binary still offers the history paging requests with the fields AnyCode sends", () => {
+    const bin = process.env.ANYCODE_CODEX_DRIFT_BIN!;
+    const tmp = mkdtempSync(join(tmpdir(), "anycode-codex-drift-"));
+    try {
+      execFileSync(bin, ["app-server", "generate-json-schema", "--experimental", "--out", tmp], { timeout: 30_000, stdio: "pipe" });
+      const registry = JSON.parse(readFileSync(join(tmp, "ClientRequest.json"), "utf8")) as { oneOf: Array<{ properties: { method: { enum: string[] } } }> };
+      const methods = registry.oneOf.flatMap((request) => request.properties.method.enum);
+      expect(methods).toEqual(expect.arrayContaining(["thread/turns/list", "thread/items/list", "thread/resume"]));
+      const fields = (name: string) => Object.keys((JSON.parse(readFileSync(join(tmp, "v2", `${name}.json`), "utf8")) as { properties: object }).properties);
+      expect(fields("ThreadTurnsListParams")).toEqual(expect.arrayContaining(["threadId", "cursor", "limit", "sortDirection", "itemsView"]));
+      expect(fields("ThreadItemsListParams")).toEqual(expect.arrayContaining(["threadId", "cursor", "limit", "sortDirection"]));
+      expect(fields("ThreadResumeParams")).toContain("excludeTurns");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("manual compact contract", () => {
   it("pins manual compact request acknowledgement and native turn start", () => {

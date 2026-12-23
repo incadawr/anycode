@@ -105,6 +105,8 @@ lines.on("line", line => {
       threadId = request.params.threadId; turns = stored.turns; turnNumber = stored.turnNumber; selectedModel = request.params.model ?? stored.model;
       result = {thread:{id:threadId},model:selectedModel,approvalPolicy:request.params.approvalPolicy,sandbox:{type:"readOnly",networkAccess:false}}; break;
     }
+    case "thread/turns/list": case "thread/items/list":
+      send({id:request.id,error:{code:-32601,message:`${request.method} is not supported yet`}}); return;
     case "thread/read": result = { thread: { id: threadId, turns } }; break;
     case "turn/start": {
       selectedModel = request.params.model ?? selectedModel;

@@ -201,6 +201,8 @@ export interface ProjectCodexHistoryOptions {
    * silent.
    */
   shadowMissing?: boolean;
+  /** The caller already loaded less than the whole history: mark it even when the cap drops nothing. */
+  truncated?: boolean;
 }
 
 const TRUNCATION_MARKER_TEXT = "… earlier history truncated (native thread retains full history)";
@@ -664,7 +666,7 @@ export function projectCodexHistory(
   const anyDropped = kept.length < inBounds.length || droppedOrphanRows > 0;
   const anyShadowDropped = droppedInBoundsShadow || droppedOrphanRows > 0;
 
-  const capped = !anyDropped
+  const capped = !anyDropped && opts.truncated !== true
     ? finalItems
     : (() => {
         const marker: HistoryItem = {

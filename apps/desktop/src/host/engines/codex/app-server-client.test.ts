@@ -9,6 +9,7 @@ import type { BinaryTrustConsent } from "../../../shared/codex-binary-trust.js";
 import {
   AppServerClient,
   AppServerClientError,
+  CodexResponseTooLargeError,
   buildCodexChildEnv,
   checkCodexBinaryTrustOnDisk,
 } from "./app-server-client.js";
@@ -448,6 +449,24 @@ describe("AppServerClient", () => {
       } finally {
         await client.close();
       }
+    }
+  });
+
+  it.each([2_048, 1_100_000])("fails only the request whose %d-byte result is oversized", async (bytes) => {
+    const client = makeClient([], { maxLineBytes: 1_024 });
+    try {
+      await client.start();
+      const unanswered = client.request("never-replied", {}, { timeoutMs: 60_000 });
+      unanswered.catch(() => {});
+      const oversized = client.request("big-result", { bytes });
+      const other = client.request("echo", { value: 1 });
+      const error = await oversized.then(() => null, (reason: unknown) => reason);
+      expect(error).toBeInstanceOf(CodexResponseTooLargeError);
+      expect(error).toMatchObject({ method: "big-result", message: "app-server response to big-result exceeds 1024 bytes" });
+      await expect(other).resolves.toEqual({ value: 1 });
+      await expect(client.request("echo", { value: 2 })).resolves.toEqual({ value: 2 });
+    } finally {
+      await client.close();
     }
   });
 
