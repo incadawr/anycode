@@ -1,4 +1,9 @@
+import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { createCommunicationBroker } from "./communication-broker.js";
+import { writePrivateFile } from "./communication-ledger.js";
 import { createCommunicationController, type CommunicationControllerDeps, type CommunicationServerHandle } from "./communication-controller.js";
 
 const TOKEN = "f".repeat(64);
@@ -259,5 +264,44 @@ describe("communication controller — listSessionOptions passthrough", () => {
     const without = deps();
     await createCommunicationController(without.d).apply({ enabled: true, workspaces: [] });
     expect(without.server.starts[0]).not.toHaveProperty("listSessionOptions");
+  });
+});
+
+describe("communication controller — ledger that opens too slowly", () => {
+  it("keeps one ledger owner until the first write settles, so a delivery accepted later is not erased", async () => {
+    const userData = await realpath(await mkdtemp(join(tmpdir(), "communication-owner-")));
+    try {
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      // The very first write lands on disk and then does not return, as a stuck cleanup would.
+      const writeLedger = vi.fn(async (file: string, text: string) => {
+        await writePrivateFile(file, text);
+        if (writeLedger.mock.calls.length === 1) await held;
+      });
+      const tab = { tabId: "t", sessionId: "recipient", workspace: userData, state: "running", pid: 1 };
+      const post = vi.fn(async () => ({ state: "acknowledged", detail: "accepted" }));
+      const open = (brokerDeadlineMs?: number) => createCommunicationController(deps({
+        userData, brokerDeadlineMs,
+        manager: () => ({ listTabs: () => [tab], communicationRequest: post }) as never,
+        createBroker: options => createCommunicationBroker({ ...options, writeLedger }),
+      }).d);
+      const input = { sessionId: "recipient", payload: "hello", mode: "next_turn" as const, kind: "agent_message" as const, idempotencyKey: "K" };
+      const send = async (controller: ReturnType<typeof open>) =>
+        (await controller.broker()).send({ kind: "external" }, input, async () => tab as never);
+
+      const first = open(50);
+      await expect(first.broker()).rejects.toMatchObject({ code: "storage_timeout" });
+      await expect(first.broker()).rejects.toMatchObject({ code: "storage_timeout" });
+      expect(writeLedger).toHaveBeenCalledTimes(1);
+      release();
+      await vi.waitFor(() => first.broker());
+      expect(await send(first)).toMatchObject({ state: "acknowledged" });
+      await first.dispose();
+
+      const reopened = open();
+      expect(await send(reopened)).toMatchObject({ state: "acknowledged" });
+      await reopened.dispose();
+      expect(post).toHaveBeenCalledTimes(1);
+    } finally { await rm(userData, { recursive: true, force: true }); }
   });
 });

@@ -1,3 +1,4 @@
+import { appendFileSync, mkdirSync } from "node:fs";
 import { appendFile, mkdir, rename, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { types } from "node:util";
@@ -107,9 +108,21 @@ export function createDiagnosticLog(directory: string) {
   const path = join(directory, "anycode.log");
   let queue = Promise.resolve();
   let pending = 0;
+  const format = (source: string, line: string) => `${new Date().toISOString()} [${source}] ${redactDiagnostic(line).slice(0, MAX_LINE)}\n`;
+  /**
+   * For the few lines that must reach the disk while async fs is stuck (watchdog
+   * and quit deadline). Bypasses the queue and does not rotate. Never throws.
+   * It blocks main if the disk itself hangs, as synchronous SQLite already does.
+   */
+  function writeSync(text: string) {
+    try {
+      mkdirSync(directory, { recursive: true });
+      appendFileSync(path, format("main", text), { mode: 0o600 });
+    } catch { /* diagnostics must not break the app */ }
+  }
   function write(source: string, line: string) {
     if (pending >= MAX_PENDING) return;
-    const entry = `${new Date().toISOString()} [${source}] ${redactDiagnostic(line).slice(0, MAX_LINE)}\n`;
+    const entry = format(source, line);
     pending++;
     queue = queue.then(async () => {
       await mkdir(directory, { recursive: true });
@@ -150,7 +163,7 @@ export function createDiagnosticLog(directory: string) {
       flushSuppressed();
     } });
   }
-  return { write, stream, flush: () => queue };
+  return { write, writeSync, stream, flush: () => queue };
 }
 
 export function installConsoleLog(log: ReturnType<typeof createDiagnosticLog>, target: Console = console): void {

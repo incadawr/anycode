@@ -1,11 +1,16 @@
 import { randomUUID } from "node:crypto";
 import type { AgentDelivery, AgentEnvelope } from "../shared/communication.js";
-import { applyDeliveryUpdate, deliveryExtras, type createCommunicationLedger, type CommunicationRecord } from "./communication-ledger.js";
+import { applyDeliveryUpdate, deliveryExtras, StorageTimeoutError, type createCommunicationLedger, type CommunicationRecord } from "./communication-ledger.js";
+import { withDeadline } from "../shared/deadline.js";
 
 /** Main-owned identity, never decoded from tool arguments. */
 export type CommunicationPrincipal = { kind: "external" } | { kind: "session"; sessionId: string; tabId: string };
 export type CommunicationSendInput = Pick<AgentEnvelope, "payload" | "mode" | "kind" | "correlationId" | "replyTo"> & { sessionId: string; idempotencyKey?: string };
 const unavailable = "Host response unavailable; do not blindly resend";
+/** Only where it is proven that nothing with this key was or will be delivered. */
+const notDelivered = () => new StorageTimeoutError("storage_timeout: AnyCode could not access its storage in time. The message was not delivered. You can retry with the same idempotencyKey. If this repeats, restart AnyCode.");
+/** Before the key lookup an earlier attempt may have been delivered, and the record must not be read unauthorised. */
+const nothingSent = () => new StorageTimeoutError("storage_timeout: AnyCode could not access its storage in time. This attempt did not send anything. The result of an earlier attempt with the same idempotencyKey is unknown. Retry with the same idempotencyKey. If this repeats, restart AnyCode.");
 function projectResponse(raw: unknown): Pick<AgentDelivery, "state" | "detail" | "deliveryKind" | "reasonCode"> {
   if (!raw || typeof raw !== "object") return { state: "unknown", detail: unavailable };
   const { state, detail } = raw as Record<string, unknown>;
@@ -20,6 +25,8 @@ export function createCommunicationDispatch(options: {
   post: (sessionId: string, envelope: AgentEnvelope, workspace: string) => Promise<unknown>;
   markLostGeneration: (record: CommunicationRecord) => Promise<unknown>;
   dispatchTimeoutMs?: number;
+  /** Deadline for the side-effect-free checks before a message is reserved. */
+  storageTimeoutMs?: number;
   nativeSessionsEnabled?: boolean;
 }) {
   const { messages, persist } = options.ledger;
@@ -42,9 +49,13 @@ export function createCommunicationDispatch(options: {
   const checkAbort = (signal?: AbortSignal) => { if (signal?.aborted) throw new Error("Send aborted"); };
   const send = async (principal: CommunicationPrincipal, input: CommunicationSendInput, signal?: AbortSignal, authorize = options.authorize, admit?: (record: CommunicationRecord) => void, beforePost?: () => void): Promise<CommunicationRecord> => {
     checkAbort(signal);
-    const recipient = await authorize(input.sessionId);
-    const workspace = await options.resolvePath(recipient.workspace);
-    await authorize(input.sessionId);
+    // No side effects in here, so an answer that arrives after the deadline can do nothing.
+    const { recipient, workspace } = await withDeadline((async () => {
+      const recipient = await authorize(input.sessionId);
+      const workspace = await options.resolvePath(recipient.workspace);
+      await authorize(input.sessionId);
+      return { recipient, workspace };
+    })(), options.storageTimeoutMs ?? 5_000, input.idempotencyKey ? nothingSent : notDelivered);
     checkAbort(signal);
     // Reservation is synchronous after authorization: a second caller sees the
     // first record before any disk or host await can open a duplicate dispatch.
@@ -71,11 +82,13 @@ export function createCommunicationDispatch(options: {
       try {
         try { await persist(); } // Durable acceptance BEFORE any delivery side effect.
         catch (error) {
-          if (record.peer) {
+          // A timed-out write may still land; the ledger's follow-up write then removes the record.
+          const timedOut = error instanceof StorageTimeoutError;
+          if (record.peer || timedOut) {
             messages.delete(envelope.messageId);
             clearTimeout(expiryTimers.get(envelope.messageId)); expiryTimers.delete(envelope.messageId);
           }
-          throw error;
+          throw timedOut ? notDelivered() : error;
         }
         // The shared outcome belongs to the durable message; each caller
         // checks its own cancellation independently after joining it.
@@ -86,8 +99,14 @@ export function createCommunicationDispatch(options: {
           applyDeliveryUpdate(record, response);
         } catch { record.state = "unknown"; record.detail = unavailable; }
       } finally { inFlight.delete(envelope.messageId); }
-      await options.markLostGeneration(record);
-      await persist(); return record;
+      try {
+        await options.markLostGeneration(record);
+        await persist();
+      } catch (error) {
+        // The host already has the message, so report its actual state rather than "not delivered".
+        if (!(error instanceof StorageTimeoutError)) throw error;
+      }
+      return record;
     })();
     pending.set(envelope.messageId, delivery);
     try { const result = await delivery; checkAbort(signal); return result; } finally { pending.delete(envelope.messageId); }

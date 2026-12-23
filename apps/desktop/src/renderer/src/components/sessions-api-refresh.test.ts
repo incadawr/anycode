@@ -6,7 +6,7 @@
  * closed pane.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SESSIONS_API_REFRESH_MS, startSessionsApiRefresh } from "./sessions-api-refresh.js";
+import { SESSIONS_API_DEADLINE_MS, SESSIONS_API_REFRESH_MS, startSessionsApiRefresh } from "./sessions-api-refresh.js";
 import type { CommunicationGetResult, CommunicationView } from "../../../shared/communication-config.js";
 
 const view = (missing: string[]): CommunicationView => ({
@@ -111,7 +111,7 @@ describe("startSessionsApiRefresh", () => {
     startSessionsApiRefresh({ get, onView: () => {} });
 
     await vi.advanceTimersByTimeAsync(SESSIONS_API_REFRESH_MS);
-    await vi.advanceTimersByTimeAsync(SESSIONS_API_REFRESH_MS * 3);
+    await vi.advanceTimersByTimeAsync(SESSIONS_API_REFRESH_MS);
     expect(get).toHaveBeenCalledTimes(1);
 
     resolveRead!(ok([]));
@@ -141,6 +141,18 @@ describe("startSessionsApiRefresh", () => {
 
     await vi.advanceTimersByTimeAsync(SESSIONS_API_REFRESH_MS * 3);
     expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives up on a hung read at the deadline, reports it and goes on reading", async () => {
+    vi.useFakeTimers();
+    const onFailure = vi.fn();
+    const get = vi.fn(() => new Promise<CommunicationGetResult>(() => {}));
+    startSessionsApiRefresh({ get, onView: () => {}, onFailure });
+
+    await vi.advanceTimersByTimeAsync(SESSIONS_API_REFRESH_MS + SESSIONS_API_DEADLINE_MS);
+    expect(onFailure).toHaveBeenCalledWith("timeout");
+    await vi.advanceTimersByTimeAsync(SESSIONS_API_REFRESH_MS);
+    expect(get).toHaveBeenCalledTimes(2);
   });
 
   it("keeps the last view when a read is refused or throws", async () => {

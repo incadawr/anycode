@@ -12,14 +12,31 @@
  * where the folder was most likely deleted or restored.
  */
 import type { CommunicationGetResult } from "../../../shared/communication-config.js";
+import { withDeadline } from "../../../shared/deadline.js";
+
+/** How long the pane waits for main before it says so: a stalled main never answers. */
+export const SESSIONS_API_DEADLINE_MS = 10_000;
+
+export class SessionsApiTimeoutError extends Error {}
+
+export const withSessionsApiDeadline = <T>(work: Promise<T>): Promise<T> =>
+  withDeadline(work, SESSIONS_API_DEADLINE_MS, () => new SessionsApiTimeoutError());
+
+/** Why a read gave no view. Never carries main's raw error text. */
+export type SessionsApiLoadFailure = "timeout" | "rejected" | "refused";
+
+export const loadFailureOf = (error: unknown): SessionsApiLoadFailure =>
+  error instanceof SessionsApiTimeoutError ? "timeout" : "rejected";
 
 /** How often an open pane re-reads the view (folder marks, status, sessions). */
 export const SESSIONS_API_REFRESH_MS = 5_000;
 
 export interface SessionsApiRefreshOptions {
   get(): Promise<CommunicationGetResult>;
-  /** Every successful read; a refusal leaves the last view in place. */
+  /** Every successful read. */
   onView(result: Extract<CommunicationGetResult, { ok: true }>): void;
+  /** Every read that gave no view; the caller keeps whatever it last showed. */
+  onFailure?(failure: SessionsApiLoadFailure): void;
   intervalMs?: number;
 }
 
@@ -29,7 +46,7 @@ export interface SessionsApiRefreshOptions {
  * dropped, so a closed pane is never repainted.
  */
 export function startSessionsApiRefresh(options: SessionsApiRefreshOptions): () => void {
-  const { get, onView, intervalMs = SESSIONS_API_REFRESH_MS } = options;
+  const { get, onView, onFailure, intervalMs = SESSIONS_API_REFRESH_MS } = options;
   let stopped = false;
   let inFlight = false;
 
@@ -38,14 +55,18 @@ export function startSessionsApiRefresh(options: SessionsApiRefreshOptions): () 
       return;
     }
     inFlight = true;
-    void get()
+    // The deadline also releases `inFlight`, so one lost call does not end the loop.
+    void withSessionsApiDeadline(get())
       .then((result) => {
-        if (stopped || !result.ok) {
+        if (stopped) {
           return;
         }
-        onView(result);
+        if (result.ok) onView(result);
+        else onFailure?.("refused");
       })
-      .catch(() => undefined)
+      .catch((error: unknown) => {
+        if (!stopped) onFailure?.(loadFailureOf(error));
+      })
       .finally(() => {
         inFlight = false;
       });

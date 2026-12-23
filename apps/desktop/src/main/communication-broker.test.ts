@@ -199,3 +199,34 @@ it("projects both ledger sides, refreshes settled and new cards, and recovers wi
     expect(restore.some(([, op]) => op === "restore_agent_display")).toBe(false);
   }
 });
+
+it("keeps reconciling, with no unhandled rejection, after a ledger write times out", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "communication-broker-stall-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const unhandled = vi.fn();
+  process.on("unhandledRejection", unhandled);
+  cleanup.push(async () => { process.off("unhandledRejection", unhandled); });
+  const tab = { sessionId: "peer", workspace: dir, state: "running", pid: 1 };
+  const manager = {
+    listTabs: () => [tab],
+    communicationRequest: vi.fn(async (_id: string, op: string) => op === "send_message" ? { state: "queued" } : undefined),
+  };
+  let stuck = false;
+  const broker = await createCommunicationBroker({ manager, ledgerFile: join(dir, "messages"), realpath: async path => path,
+    writeLedger: () => stuck ? new Promise<void>(() => {}) : Promise.resolve() });
+  const sent = await broker.send({ kind: "external" }, { sessionId: "peer", payload: "hello", mode: "next_turn", kind: "agent_message" }, async () => tab);
+  broker.observe({ tabs: async () => [tab], requireSession: async () => tab });
+  stuck = true;
+  vi.useFakeTimers();
+  try {
+    tab.pid = 2; // the host that held the queued message is gone, so reconcile has to persist
+    const first = broker.reconcile();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await first;
+    expect(broker.ledger.messages.get(sent.envelope.messageId)?.state).toBe("unknown");
+    await broker.reconcile();
+    await vi.advanceTimersByTimeAsync(5_000);
+  } finally { vi.useRealTimers(); }
+  await new Promise(resolve => setImmediate(resolve));
+  expect(unhandled).not.toHaveBeenCalled();
+});

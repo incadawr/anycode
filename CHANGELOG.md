@@ -7,6 +7,12 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- AnyCode no longer hangs forever on quit when file access or cleanup stops answering: it ends itself within a fixed time, at most about a minute.
+- When the main process stops getting answers from the file system, a notice "AnyCode can't read or write files" offers a restart. The restart is never automatic.
+- In the same situation the Sessions API settings page shows an error with Retry instead of loading forever, and `send_message` returns `storage_timeout` so the message can be retried safely. The cause of the stall is not fixed yet.
+
 ## [0.0.131] - 2026-12-23
 
 ### Fixed

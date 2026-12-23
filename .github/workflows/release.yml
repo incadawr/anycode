@@ -193,6 +193,13 @@ jobs:
         # @electron/rebuild reads the pinned Electron version from
         # apps/desktop's own node_modules/electron (installed above).
 
+      # The quit helper is an OS process (PowerShell here, /bin/sh elsewhere) and
+      # the test starts a real one. `verify` covers Linux only.
+      - name: Test the quit helper (windows)
+        if: runner.os == 'Windows'
+        working-directory: apps/desktop
+        run: pnpm exec vitest run src/main/quit-deadline.test.ts
+
       # ---- 5. package (sign/notarize gated by secret presence) ----------------
       - name: Compute signing/notarize gates
         id: gates

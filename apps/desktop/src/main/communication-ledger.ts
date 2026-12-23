@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile, rename, mkdir, rm } from "node:fs/promises";
 import { dirname } from "node:path";
+import { withDeadline } from "../shared/deadline.js";
 import type { CommunicationPrincipal } from "./communication-dispatch.js";
 import type { AgentDelivery } from "../shared/communication.js";
 
@@ -37,10 +38,20 @@ export async function writePrivateFile(path: string, text: string): Promise<void
   } finally { await rm(temporary, { force: true }); }
 }
 
+/** A ledger write (or another storage step of a send) did not finish in time. It may still finish later. */
+export class StorageTimeoutError extends Error {
+  readonly code = "storage_timeout";
+  constructor(message = "storage_timeout: the message ledger write did not finish in time") {
+    super(message);
+    this.name = "StorageTimeoutError";
+  }
+}
+
 /** One legacy record store and write queue, shared by its callers. */
 export async function createCommunicationLedger(
   ledgerFile: string,
   writeLedger: (path: string, text: string) => Promise<void> = writePrivateFile,
+  { writeDeadlineMs = 5_000 }: { writeDeadlineMs?: number } = {},
 ) {
   const messages = new Map<string, CommunicationRecord>();
   try {
@@ -61,27 +72,69 @@ export async function createCommunicationLedger(
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   await mkdir(dirname(ledgerFile), { recursive: true, mode: 0o700 });
-  let writes = Promise.resolve();
-  const persist = () => {
-    const snapshot = [...messages.values()].map(record => ({
-      id: record.envelope.messageId, peer: !!record.peer, text: JSON.stringify(record),
-    }));
-    writes = writes.catch(() => {}).then(async () => {
-      // Preserve snapshot ordering; omit peer reservations whose acceptance failed.
-      const retained = snapshot.filter(entry => !entry.peer || messages.has(entry.id));
+  // One chain of real writes: a second concurrent write could let a late rename replace a newer file.
+  let writes: Promise<void> = Promise.resolve();
+  /** The active write is past its deadline; nothing new is queued behind it. */
+  let overdue = false;
+  /** A caller was refused, so the current state has to be written again. A merely slow write does not set it. */
+  let dirty = false;
+  let followUpQueued = false;
+  const snapshot = () => [...messages.values()].map(record => ({ id: record.envelope.messageId, text: JSON.stringify(record) }));
+  const write = async (entries: ReturnType<typeof snapshot>) => {
+    const timer = setTimeout(() => { overdue = true; }, writeDeadlineMs);
+    timer.unref();
+    try {
+      // Preserve snapshot ordering; omit reservations deleted because their acceptance failed.
+      const retained = entries.filter(entry => messages.has(entry.id));
       await writeLedger(ledgerFile, `[${retained.map(entry => {
         const record = JSON.parse(entry.text) as CommunicationRecord;
         if (record.subscription?.messageId && !messages.has(record.subscription.messageId)) record.subscription = { state: "pending" };
         return JSON.stringify(record);
       }).join(",")}]`);
-    });
-    return writes;
+    } finally {
+      clearTimeout(timer);
+      overdue = false;
+      if (dirty) queueFollowUp();
+    }
   };
-  await persist();
+  function queueFollowUp() {
+    if (followUpQueued) return;
+    followUpQueued = true;
+    writes = writes.catch(() => {}).then(() => {
+      followUpQueued = false;
+      dirty = false;
+      return write(snapshot());
+    }).catch(error => console.error("[communication] ledger follow-up write failed", error));
+  }
+  const bounded = (work: Promise<void>, onExpire: () => void = () => {}) =>
+    withDeadline(work, writeDeadlineMs, () => { onExpire(); return new StorageTimeoutError(); });
+  const persist = () => {
+    if (overdue) { dirty = true; return Promise.reject(new StorageTimeoutError()); }
+    const entries = snapshot();
+    let abandoned = false;
+    let running = false;
+    // An abandoned write that has not started is left to the follow-up.
+    writes = writes.catch(() => {}).then(() => {
+      if (abandoned) return;
+      running = true;
+      return write(entries).finally(() => { running = false; });
+    });
+    // The caller's timer was armed just before the write's own, so it has to mark a running write overdue itself.
+    return bounded(writes, () => { abandoned = true; dirty = true; if (running) overdue = true; });
+  };
+  /** Waits for the queued writes, follow-up included, and reports a real write error. */
+  const drain = async () => {
+    let tail: Promise<void>;
+    do { tail = writes; await tail; } while (tail !== writes);
+  };
+  // Creation settles only with its first write: an instance abandoned earlier could later
+  // overwrite what a second instance on the same path accepted. Callers bound their own wait.
+  writes = write(snapshot());
+  await writes;
   return {
     messages,
     persist,
-    flush: () => writes,
+    flush: () => bounded(drain()),
     findByIdempotencyKey: (key: string, principal: CommunicationPrincipal) => [...messages.values()].find((record) => record.idempotencyKey === key && namespace(record.principal ?? { kind: "external" }) === namespace(principal)),
     isFull: () => messages.size >= 10000,
   };

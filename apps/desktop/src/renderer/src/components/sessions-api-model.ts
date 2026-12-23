@@ -116,6 +116,21 @@ export function mutationRefusalText(reason: CommunicationMutationReason): string
   }
 }
 
+export const SESSIONS_API_RETRY_LABEL = "Retry";
+export const SESSIONS_API_STALE_TEXT = "Couldn't refresh. The information below may be out of date.";
+export const SESSIONS_API_CHANGE_TIMEOUT_TEXT = "AnyCode did not confirm the change in time. It may still be applied.";
+export const SESSIONS_API_CHANGE_FAILED_TEXT = "The change could not be made.";
+export const SESSIONS_API_COPY_FAILED_TEXT = "Couldn't copy the config because of an internal error.";
+
+/** Shown in place of the pane when there is no view yet. */
+export function loadFailureText(failure: "timeout" | "rejected" | "refused"): string {
+  switch (failure) {
+    case "timeout": return "AnyCode did not answer in time. File access may be stuck. Try again, or restart AnyCode if this repeats.";
+    case "rejected": return "Couldn't load the Sessions API settings because of an internal error.";
+    case "refused": return "AnyCode refused to load the Sessions API settings.";
+  }
+}
+
 /** Per-tab switch wording: a short row title plus the state on its secondary line. */
 export const SESSION_SWITCH_TITLE = "Sessions API";
 

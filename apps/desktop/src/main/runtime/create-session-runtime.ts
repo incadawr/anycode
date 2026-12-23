@@ -11,6 +11,7 @@ import type { AnycodeSettings } from "../../shared/settings.js";
 import { ENV_ENGINE, ENV_HOST_GENERATION } from "../../shared/engines.js";
 import { connectionById } from "../../shared/settings.js";
 import { loadSettings } from "../../settings/files.js";
+import { withDeadline } from "../../shared/deadline.js";
 import { TabHostManager, type HostForkFn, type TabHostManagerDeps, type WindowLike } from "../tabs.js";
 import { Vault, type SafeStorageLike } from "../vault.js";
 import { buildHostEnvFor } from "./build-host-env-for.js";
@@ -56,6 +57,8 @@ export interface SessionRuntimeDeps {
     communicationDeps: () => Omit<CommunicationControllerDeps, "manager" | "userData">;
     shutdownAdditional: () => Promise<void>;
     closePersistence: () => Promise<void>;
+    /** Where an expired shutdown limit is reported; defaults to `log`. */
+    logDeadline?: (message: string) => void;
   };
 }
 export interface SessionRuntime {
@@ -63,7 +66,8 @@ export interface SessionRuntime {
   readonly communication: ReturnType<typeof createCommunicationController> | null;
   readonly stores: ReturnType<typeof createSessionStores>;
   start(): Promise<void>;
-  shutdown(): Promise<void>;
+  /** `stalled` shortens the desktop waits when main's async fs is known to be stuck. */
+  shutdown(options?: { stalled?: boolean }): Promise<void>;
 }
 
 /** I-1 has no removeListener; multiplex it through one listener per event. */
@@ -106,13 +110,26 @@ export function createSessionRuntime(deps: SessionRuntimeDeps): SessionRuntime {
           closeLastRootAllowed: deps.closeLastRootAllowed,
         });
       },
-      shutdown() {
+      shutdown({ stalled = false } = {}) {
         return stopping ??= (async () => {
-          await communication?.dispose().catch(() => deps.log("[main] communication shutdown failed"));
+          // A step that outlives its limit is logged and left behind; it is not cancelled.
+          const within = async (step: string, ms: number, work: Promise<unknown>) => {
+            const expired = new Error(step);
+            try { await withDeadline(work, ms, () => expired); }
+            catch (error) {
+              if (error !== expired) throw error;
+              (desktop.logDeadline ?? deps.log)(`[main] shutdown step timed out: ${step}`);
+            }
+          };
+          const disposed = Promise.resolve(communication?.dispose())
+            .catch(() => deps.log("[main] communication shutdown failed"));
+          await within("communication dispose", stalled ? 1_000 : 5_000, disposed);
           await Promise.allSettled([
             manager && manager.count() > 0 ? manager.shutdownAllTabHosts() : Promise.resolve(),
-            desktop.shutdownAdditional(),
+            within("additional shutdown", 7_000, desktop.shutdownAdditional()),
           ]);
+          // Stopped hosts settle pending sends, so a healthy ledger can still write its final state.
+          await within("communication dispose after hosts", 2_000, disposed);
           await desktop.closePersistence();
         })();
       },

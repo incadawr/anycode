@@ -11,6 +11,8 @@
  */
 import { communicationDiscoveryFile, startCommunicationServer, type CloseSessionOutcome, type CommunicationManager, type CommunicationServerOptions, type CreateSessionOutcome, type CreateSessionRequest, type LiveCommunicationConfig } from "./communication-server.js";
 import { createCommunicationBroker, type CommunicationBroker } from "./communication-broker.js";
+import { StorageTimeoutError } from "./communication-ledger.js";
+import { withDeadline } from "../shared/deadline.js";
 import type { CommunicationStatus } from "../shared/communication-config.js";
 import type { SessionOptionsCatalog } from "@anycode/core/sessions-api-contract";
 
@@ -25,6 +27,9 @@ export interface CommunicationServerHandle {
 type StartFn = (options: CommunicationServerOptions & ({ configFile: string } | { config: LiveCommunicationConfig })) => Promise<CommunicationServerHandle>;
 
 export interface CommunicationControllerDeps {
+  /** Test seams for the shared broker. */
+  createBroker?: typeof createCommunicationBroker;
+  brokerDeadlineMs?: number;
   /** The live tab manager, or null before boot wires it. */
   manager(): CommunicationManager | null;
   nativeSessionsEnabled?: boolean;
@@ -90,15 +95,19 @@ export function createCommunicationController(deps: CommunicationControllerDeps)
   const bootEnv = deps.env() || undefined;
   let shared: Promise<CommunicationBroker> | undefined;
   let disposed = false;
+  const createBroker = deps.createBroker ?? createCommunicationBroker;
+  /** Bounds one caller's wait. The creation itself stays the only owner of the ledger until it settles. */
+  const bounded = (work: Promise<CommunicationBroker>) =>
+    withDeadline(work, deps.brokerDeadlineMs ?? 5_000, () => new StorageTimeoutError("storage_timeout: the message ledger did not open in time"));
   const getBroker = () => {
     if (disposed) return Promise.reject(new Error("Communication broker closed"));
     if (!shared) shared = (async () => {
       const manager = deps.manager();
       if (!manager) throw new Error("Host not ready");
       const file = await communicationDiscoveryFile(deps.userData, bootEnv, deps.discoveryFileName);
-      return createCommunicationBroker({ manager, ledgerFile: `${file}.messages`, nativeSessionsEnabled: deps.nativeSessionsEnabled });
+      return createBroker({ manager, ledgerFile: `${file}.messages`, nativeSessionsEnabled: deps.nativeSessionsEnabled });
     })().catch((error) => { shared = undefined; throw error; });
-    return shared;
+    return bounded(shared);
   };
   let running: CommunicationServerHandle | null = null;
   let mode: "off" | "settings" | "env" = "off";
@@ -221,7 +230,12 @@ export function createCommunicationController(deps: CommunicationControllerDeps)
       return enqueue(async () => {
         disposed = true;
         await stopRunning();
-        if (shared) { const broker = await shared.catch(() => undefined); await broker?.dispose(); }
+        if (shared) {
+          const opening = shared;
+          const broker = await bounded(opening).catch(() => undefined);
+          if (broker) await broker.dispose();
+          else void opening.then(late => late.dispose()).catch(() => {});
+        }
         mode = "off";
         settingsInput = null;
         current = { state: "off", workspaces: 0, sessions: 0 };

@@ -67,6 +67,7 @@ import type { UpdateActionResult, UpdateStatus } from "../shared/updates.js";
  */
 export interface AutoUpdaterLike {
   autoDownload: boolean;
+  autoInstallOnAppQuit: boolean;
   on(event: "checking-for-update", listener: () => void): unknown;
   on(event: "update-available", listener: (info: { version: string }) => void): unknown;
   on(event: "update-not-available", listener: () => void): unknown;
@@ -140,6 +141,10 @@ export interface UpdaterController {
   check(): Promise<UpdateActionResult>;
   download(): Promise<UpdateActionResult>;
   install(): UpdateActionResult;
+  /** True: an update is downloaded and will be installed on quit unless postponed. */
+  hasPendingUpdate(): boolean;
+  /** Turns install-on-quit off for the rest of this process. The explicit `install` is unaffected. */
+  postponePendingUpdate(): void;
   /** defect 2: opens `UPDATE_RELEASES_URL` in the system browser (darwin honest-manual-path action). */
   openReleasesPage(): UpdateActionResult;
   /** Clears the armed auto-check timer, if any (idempotent). Not wired to any IPC channel — main/index.ts calls it on shutdown for hygiene. */
@@ -180,6 +185,8 @@ export function createUpdaterController(deps: UpdaterDeps): UpdaterController {
   const startupRange = scheduleDeps.startupDelayRangeMs ?? DEFAULT_STARTUP_DELAY_RANGE_MS;
   const intervalRange = scheduleDeps.intervalRangeMs ?? DEFAULT_PERIODIC_INTERVAL_RANGE_MS;
   let timerHandle: unknown = null;
+  /** Outlives `status`: a later check moves the status on, but the install-on-quit stays armed. */
+  let downloaded = false;
 
   function emit(next: UpdateStatus): void {
     status = next;
@@ -234,6 +241,17 @@ export function createUpdaterController(deps: UpdaterDeps): UpdaterController {
     return { ok: true };
   }
 
+  function hasPendingUpdate(): boolean {
+    return deps.isPackaged && !manualOnlyPlatform && downloaded;
+  }
+
+  function postponePendingUpdate(): void {
+    // Also set with nothing downloaded yet: a download that finishes during the quit must not arm an install.
+    if (deps.isPackaged) {
+      deps.autoUpdater.autoInstallOnAppQuit = false;
+    }
+  }
+
   function openReleasesPage(): UpdateActionResult {
     if (!deps.isPackaged) {
       return { ok: false, reason: "not_packaged" };
@@ -279,7 +297,10 @@ export function createUpdaterController(deps: UpdaterDeps): UpdaterController {
         ...sizes,
       });
     });
-    deps.autoUpdater.on("update-downloaded", (info) => emit({ kind: "downloaded", version: info.version }));
+    deps.autoUpdater.on("update-downloaded", (info) => {
+      downloaded = true;
+      emit({ kind: "downloaded", version: info.version });
+    });
     deps.autoUpdater.on("error", (error) => emit({ kind: "error", message: error.message }));
 
     // defect 3: arm the auto-check schedule. Only ever calls
@@ -293,6 +314,8 @@ export function createUpdaterController(deps: UpdaterDeps): UpdaterController {
     check,
     download,
     install,
+    hasPendingUpdate,
+    postponePendingUpdate,
     openReleasesPage,
     stop(): void {
       if (timerHandle !== null) {

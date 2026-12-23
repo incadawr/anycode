@@ -23,6 +23,9 @@ import { claudeOrchestrationEnabled } from "./claude-orchestration-feature.js";
 import { installProcessDiagnostics } from "./process-diagnostics.js";
 import { startLocalCrashReporting } from "./crash-reporting.js";
 import { createDiagnosticLog, installConsoleLog } from "./diagnostic-log.js";
+import { armQuitHelper, QUIT_LIMITS, runTeardown } from "./quit-deadline.js";
+import { createFsWatchdog, noteFsEvent } from "./fs-watchdog.js";
+import { createFsStallNotice } from "./fs-stall-notice.js";
 import { providerProxyConfig } from "./provider-proxy-config.mjs";
 import { createMiniMaxQuotaService } from "./minimax-quota.js";
 import { createOpenCodeGoQuotaService } from "./opencode-go-quota.js";
@@ -598,6 +601,14 @@ const diagnosticLogDir = profile.logDir ?? join(app.getPath("userData"), "logs")
 const diagnosticLog = createDiagnosticLog(diagnosticLogDir);
 installConsoleLog(diagnosticLog);
 installProcessDiagnostics(app, (line) => diagnosticLog.write("main", line));
+/** For watchdog and quit-deadline lines: the async log queue is blind during an fs stall. */
+function logSync(line: string): void {
+  diagnosticLog.writeSync(line);
+  try { process.stderr.write(`${line}\n`); } catch { /* no console */ }
+}
+/** Set once the main window exists; never in self-check. */
+let fsWatchdog: ReturnType<typeof createFsWatchdog> | undefined;
+let fsStallNotice: ReturnType<typeof createFsStallNotice<BrowserWindow>> | undefined;
 console.info("AnyCode started");
 
 /**
@@ -2354,6 +2365,7 @@ void app.whenReady().then(async () => {
         await Promise.allSettled([codexOnboarding?.shutdown() ?? Promise.resolve(), claudeOnboarding?.shutdown() ?? Promise.resolve()]);
       },
       closePersistence: async () => { await persistence?.close(); },
+      logDeadline: logSync,
     },
   });
   const sessionStores = sessionRuntime.stores;
@@ -4175,6 +4187,43 @@ void app.whenReady().then(async () => {
     return;
   }
 
+  // Sleep and wake times only enrich the stall record, so a missing OS source must not block boot.
+  try {
+    powerMonitor.on("suspend", () => noteFsEvent("suspend"));
+    powerMonitor.on("resume", () => noteFsEvent("resume"));
+  } catch (error) {
+    console.warn("[main] power events not recorded", error);
+  }
+  const notice = fsStallNotice = createFsStallNotice<BrowserWindow>({
+    window: () => win,
+    showMessageBox: (parent, options) => dialog.showMessageBox(parent, options),
+    quitting: () => quitting,
+    relaunch: (options) => app.relaunch(options),
+    quit: () => app.quit(),
+    updatePending: () => updaterController?.hasPendingUpdate() ?? false,
+    postponeUpdate: () => updaterController?.postponePendingUpdate(),
+    platform: process.platform,
+    env: process.env,
+  });
+  fsWatchdog = createFsWatchdog({
+    userData: app.getPath("userData"),
+    logDir: diagnosticLogDir,
+    log: logSync,
+    onStall: () => notice.show(),
+    onRecover: () => notice.dismiss(),
+    describe: () => ({
+      app: app.getVersion(),
+      electron: process.versions.electron,
+      node: process.versions.node,
+      uv: process.versions.uv,
+      platform: process.platform,
+      arch: process.arch,
+      tabs: manager?.listTabs().length ?? 0,
+      liveHosts: manager?.liveHostCount() ?? 0,
+    }),
+  });
+  fsWatchdog.start();
+
   // Auto-updater (design/slice-2.6-cut.md §6; W15 adds the auto-check
   // schedule + darwin honest-manual-path): additive register — gated
   // internally on app.isPackaged, so a dev run never touches autoUpdater.
@@ -4314,7 +4363,8 @@ app.on("window-all-closed", () => {
  * are both awaited; persistence closes last, once every host has drained its
  * write-behind queue.
  */
-async function shutdownEverything(): Promise<void> {
+async function shutdownEverything(stalled = false): Promise<void> {
+  fsWatchdog?.stop();
   // stop the retention timers first — synchronous, ahead of the
   // awaited teardown below, so no sweep can start mid-shutdown.
   telemetryRetention?.stop();
@@ -4358,21 +4408,46 @@ async function shutdownEverything(): Promise<void> {
       },
     );
   }
-  if (sessionRuntime) await sessionRuntime.shutdown();
+  if (sessionRuntime) await sessionRuntime.shutdown({ stalled });
   else {
     await Promise.allSettled([codexOnboarding?.shutdown() ?? Promise.resolve(), claudeOnboarding?.shutdown() ?? Promise.resolve()]);
     await persistence?.close();
   }
 }
 
+/** Set once the teardown has settled or hit its ceiling: only then may a quit proceed. */
+let teardownDone = false;
+
 app.on("before-quit", (event) => {
-  if (quitting) {
-    // Second pass after the teardown resolved: let the quit proceed.
-    return;
-  }
-  quitting = true;
+  if (teardownDone) return;
   event.preventDefault();
-  void shutdownEverything().finally(() => app.quit());
+  // A second Cmd+Q while the teardown runs must not skip it.
+  if (quitting) return;
+  quitting = true;
+  fsStallNotice?.dismiss();
+  const stalled = fsWatchdog?.stalled ?? false;
+  const limits = stalled ? QUIT_LIMITS.stalled : QUIT_LIMITS.healthy;
+  const teardown = shutdownEverything(stalled).catch((error) => {
+    console.error("[main] teardown failed", error);
+  });
+  void runTeardown(teardown, limits.ceilingMs).then((expired) => {
+    if (expired) {
+      logSync("[main] quit deadline: teardown did not finish in time");
+      // Committed transactions are safe either way; this is the clean close the teardown never reached.
+      void persistence?.close().catch((error) => console.error("[main] persistence close failed", error));
+    }
+    teardownDone = true;
+    // Armed from a `quit` listener added last, so earlier ones (the updater's
+    // synchronous install) have already run and teardown time is never counted.
+    app.once("quit", () => armQuitHelper({
+      platform: process.platform,
+      pid: process.pid,
+      graceMs: limits.graceMs,
+      systemRoot: process.env.SystemRoot,
+      log: logSync,
+    }));
+    app.quit();
+  });
 });
 
 /**

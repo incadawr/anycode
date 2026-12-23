@@ -129,6 +129,54 @@ it("uses desktop dependencies without server flags and shuts them down in order"
   } finally { await runtime.shutdown().catch(() => {}); await rm(dir, { recursive: true, force: true }); }
 });
 
+it.each([
+  { stalled: false, disposeWaitMs: 5_000 },
+  { stalled: true, disposeWaitMs: 1_000 },
+])("desktop shutdown gets past a dispose and an additional shutdown that never settle (stalled: $stalled)", async ({ stalled, disposeWaitMs }) => {
+  const dir = await mkdtemp(join(tmpdir(), "desktop-session-shutdown-"));
+  const events: string[] = [];
+  const expired: string[] = [];
+  class Host extends EventEmitter {
+    pid = 1234;
+    postMessage(message: { type?: string }) { if (message.type === "shutdown") { events.push("hosts"); queueMicrotask(() => this.emit("exit", 0)); } }
+    kill() { this.emit("exit", 0); return true; }
+  }
+  const never = () => new Promise<void>(() => {});
+  const runtime = createSessionRuntime({
+    dataDir: dir, settingsPath: join(dir, "settings.json"), dbPath: ":memory:", hostEntry: "/desktop-host.js",
+    safeStorage: { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => "" },
+    getWindow: () => null, appVersion: "desktop", isPackaged: false, closeLastRootAllowed: false, log: () => {},
+    hostLiveness: { listLiveHosts: async () => [], terminate: async () => {} },
+    fork: () => { const host = new Host(); queueMicrotask(() => host.emit("spawn")); return host; },
+    desktop: {
+      managerDeps: () => ({ env: () => ({}) }),
+      communicationDeps: () => ({ logger: { error: () => {} }, env: () => undefined, isSessionExposed: () => false }),
+      shutdownAdditional: () => { events.push("additional"); return never(); },
+      closePersistence: async () => { events.push("persistence"); },
+      logDeadline: line => expired.push(line),
+    },
+  });
+  try {
+    await runtime.start();
+    expect(runtime.manager!.createTab({ workspace: dir, sessionId: "desktop-root", resume: false }).ok).toBe(true);
+    runtime.communication!.dispose = () => { events.push("dispose"); return never(); };
+    vi.useFakeTimers();
+    const stopping = runtime.shutdown({ stalled });
+    await vi.advanceTimersByTimeAsync(disposeWaitMs - 1);
+    expect(events).toEqual(["dispose"]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(events).toEqual(["dispose", "hosts", "additional"]);
+    await vi.advanceTimersByTimeAsync(7_000 + 2_000);
+    await stopping;
+    expect(events).toEqual(["dispose", "hosts", "additional", "persistence"]);
+    expect(expired).toEqual([
+      "[main] shutdown step timed out: communication dispose",
+      "[main] shutdown step timed out: additional shutdown",
+      "[main] shutdown step timed out: communication dispose after hosts",
+    ]);
+  } finally { vi.useRealTimers(); await rm(dir, { recursive: true, force: true }); }
+});
+
 it("uses the injected vault and live project policy for API admission", async () => {
   const dir = await mkdtemp(join(tmpdir(), "session-policy-"));
   const workspace = join(dir, "project"); await mkdir(workspace);

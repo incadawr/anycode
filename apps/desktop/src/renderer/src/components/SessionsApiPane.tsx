@@ -19,7 +19,10 @@ import {
   SESSIONS_API_AGENT_PROJECTS_EMPTY,
   SESSIONS_API_AGENT_PROJECTS_HINT,
   SESSIONS_API_AGENT_PROJECT_SWITCH_LABEL,
+  SESSIONS_API_CHANGE_FAILED_TEXT,
+  SESSIONS_API_CHANGE_TIMEOUT_TEXT,
   SESSIONS_API_CONNECT_HELP,
+  SESSIONS_API_COPY_FAILED_TEXT,
   SESSIONS_API_ENABLE_LABEL,
   SESSIONS_API_ENV_NOTE,
   SESSIONS_API_FOOTER,
@@ -27,7 +30,10 @@ import {
   SESSIONS_API_PROJECTS_TITLE,
   SESSIONS_API_REGENERATE_CONFIRM,
   SESSIONS_API_REGENERATE_HINT,
+  SESSIONS_API_RETRY_LABEL,
+  SESSIONS_API_STALE_TEXT,
   copyConfigEnabled,
+  loadFailureText,
   mutationRefusalText,
   parsePortInput,
   portFieldValue,
@@ -46,7 +52,12 @@ import type {
 } from "../../../shared/communication-config.js";
 import { AGENT_PROJECT_ESCALATION_LABEL } from "./project-agent-switch.js";
 import { RowHelp } from "./RowHelp.js";
-import { startSessionsApiRefresh } from "./sessions-api-refresh.js";
+import {
+  loadFailureOf,
+  startSessionsApiRefresh,
+  withSessionsApiDeadline,
+  type SessionsApiLoadFailure,
+} from "./sessions-api-refresh.js";
 
 /** Subset of `window.anycode.communication` this pane drives (injectable for tests). */
 export interface CommunicationBridge {
@@ -80,6 +91,8 @@ export interface SessionsApiPaneViewProps {
   view: CommunicationView;
   envControlled: boolean;
   error: string | null;
+  /** The last refresh failed; kept apart from `error` so neither erases the other. */
+  stale?: boolean;
   portText: string;
   copyClient: CommunicationCopyClient;
   copied: { label: string; note: string } | null;
@@ -107,6 +120,11 @@ export function SessionsApiPaneView(props: SessionsApiPaneViewProps) {
   const rowIds = useId();
   return (
     <section className="settings-section sessions-api-pane" aria-label="Sessions API">
+      {props.stale && (
+        <div className="mcp-problem-strip" role="status">
+          <span>{SESSIONS_API_STALE_TEXT}</span>
+        </div>
+      )}
       {error && (
         <div className="mcp-problem-strip" role="alert">
           <span>{error}</span>
@@ -278,29 +296,44 @@ export function SessionsApiPane({ bridge = window.anycode.communication }: Sessi
   const [copied, setCopied] = useState<{ label: string; note: string } | null>(null);
   const [confirmingRegenerate, setConfirmingRegenerate] = useState(false);
 
+  const [loadFailure, setLoadFailure] = useState<SessionsApiLoadFailure | null>(null);
+  const [stale, setStale] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
   useEffect(() => {
     let cancelled = false;
+    let shown = false;
     // Every read lands here: the first one and the live refreshes (see
     // sessions-api-refresh.ts), so a folder that disappears or returns while
     // this pane stays open updates its mark without reopening Settings.
-    const apply = (result: CommunicationGetResult): void => {
-      if (cancelled || !result.ok) return;
+    const apply = (result: Extract<CommunicationGetResult, { ok: true }>): void => {
+      if (cancelled) return;
       setView(result.view);
       setEnvControlled(result.envControlled);
-    };
-    void bridge.get().then((result) => {
-      apply(result);
+      setLoadFailure(null);
+      setStale(false);
       // The port FIELD is the user's draft (Apply commits it): only the first
-      // read seeds it, refreshes leave it alone while it is being edited.
-      if (cancelled || !result.ok) return;
-      setPortText(portFieldValue(result.view.port));
-    });
-    const stopRefresh = startSessionsApiRefresh({ get: () => bridge.get(), onView: apply });
+      // view seeds it, refreshes leave it alone while it is being edited.
+      if (!shown) setPortText(portFieldValue(result.view.port));
+      shown = true;
+    };
+    const fail = (failure: SessionsApiLoadFailure): void => {
+      if (cancelled) return;
+      if (shown) setStale(true);
+      else setLoadFailure(failure);
+    };
+    // A failed first read is not a failed refresh: it says nothing once a view is up.
+    const failFirst = (failure: SessionsApiLoadFailure): void => { if (!shown) fail(failure); };
+    void withSessionsApiDeadline(bridge.get()).then(
+      (result) => (result.ok ? apply(result) : failFirst("refused")),
+      (failure: unknown) => failFirst(loadFailureOf(failure)),
+    );
+    const stopRefresh = startSessionsApiRefresh({ get: () => bridge.get(), onView: apply, onFailure: fail });
     return () => {
       cancelled = true;
       stopRefresh();
     };
-  }, [bridge]);
+  }, [bridge, attempt]);
 
   function take(result: CommunicationMutationResult | CommunicationRegenerateResult): void {
     if (result.ok) {
@@ -312,8 +345,25 @@ export function SessionsApiPane({ bridge = window.anycode.communication }: Sessi
     setError(mutationRefusalText(result.reason) || null);
   }
 
+  function change(work: Promise<CommunicationMutationResult | CommunicationRegenerateResult>): void {
+    void withSessionsApiDeadline(work).then(take, (failure: unknown) => {
+      setError(loadFailureOf(failure) === "timeout" ? SESSIONS_API_CHANGE_TIMEOUT_TEXT : SESSIONS_API_CHANGE_FAILED_TEXT);
+    });
+  }
+
   if (view === null) {
-    return <section className="settings-section sessions-api-pane" aria-label="Sessions API"><p>Loading…</p></section>;
+    return (
+      <section className="settings-section sessions-api-pane" aria-label="Sessions API">
+        {loadFailure === null ? <p>Loading…</p> : (
+          <>
+            <div className="mcp-problem-strip" role="alert">
+              <span>{loadFailureText(loadFailure)}</span>
+            </div>
+            <Button type="button" onClick={() => { setLoadFailure(null); setAttempt(attempt + 1); }}>{SESSIONS_API_RETRY_LABEL}</Button>
+          </>
+        )}
+      </section>
+    );
   }
 
   return (
@@ -321,11 +371,12 @@ export function SessionsApiPane({ bridge = window.anycode.communication }: Sessi
       view={view}
       envControlled={envControlled}
       error={error}
+      stale={stale}
       portText={portText}
       copyClient={copyClient}
       copied={copied}
       confirmingRegenerate={confirmingRegenerate}
-      onToggle={(enabled) => void bridge.setEnabled(enabled).then(take)}
+      onToggle={(enabled) => change(bridge.setEnabled(enabled))}
       onPortText={setPortText}
       onApplyPort={() => {
         const parsed = parsePortInput(portText);
@@ -333,15 +384,15 @@ export function SessionsApiPane({ bridge = window.anycode.communication }: Sessi
           setError(mutationRefusalText("invalid"));
           return;
         }
-        void bridge.setPort(parsed).then(take);
+        change(bridge.setPort(parsed));
       }}
-      onAgentProjectEscalation={(key, enabled) => { void bridge.agentProjectsSetEscalation?.(key, enabled).then(take); }}
-      onAgentProjectOff={(key) => void bridge.agentProjectsOff(key).then(take)}
-      onDefaultAccess={(access) => void bridge.setDefaultAccess(access).then(take)}
-      onAgentTaskApprovals={(enabled) => void bridge.setAgentTaskApprovals(enabled).then(take)}
+      onAgentProjectEscalation={(key, enabled) => { const work = bridge.agentProjectsSetEscalation?.(key, enabled); if (work) change(work); }}
+      onAgentProjectOff={(key) => change(bridge.agentProjectsOff(key))}
+      onDefaultAccess={(access) => change(bridge.setDefaultAccess(access))}
+      onAgentTaskApprovals={(enabled) => change(bridge.setAgentTaskApprovals(enabled))}
       onCopyClient={setCopyClient}
       onCopy={(client, label) => {
-        void bridge.copyConfig(client).then((result) => {
+        void withSessionsApiDeadline(bridge.copyConfig(client)).then((result) => {
           if (!result.ok) {
             setError(copyRefusalText(result.reason));
             return;
@@ -349,12 +400,14 @@ export function SessionsApiPane({ bridge = window.anycode.communication }: Sessi
           navigator.clipboard?.writeText(result.json)?.catch(() => undefined);
           setCopied({ label, note: result.note });
           setError(null);
+        }, (failure: unknown) => {
+          setError(loadFailureOf(failure) === "timeout" ? loadFailureText("timeout") : SESSIONS_API_COPY_FAILED_TEXT);
         });
       }}
       onRegenerateAsk={() => setConfirmingRegenerate(true)}
       onRegenerateConfirm={() => {
         setConfirmingRegenerate(false);
-        void bridge.regenerateToken().then(take);
+        change(bridge.regenerateToken());
       }}
       onRegenerateCancel={() => setConfirmingRegenerate(false)}
     />

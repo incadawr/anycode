@@ -1,8 +1,8 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
-import { createCommunicationLedger, writePrivateFile } from "./communication-ledger.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createCommunicationLedger, writePrivateFile, type CommunicationRecord } from "./communication-ledger.js";
 import { createCommunicationDispatch, type CommunicationPrincipal } from "./communication-dispatch.js";
 
 const roots: string[] = [];
@@ -159,4 +159,91 @@ it("checks a joining caller's own abort after the shared dispatch settles", asyn
   expect(a.status).toBe("fulfilled");
   expect(b).toMatchObject({ status: "rejected", reason: new Error("Send aborted") });
   expect(f.post).toHaveBeenCalledTimes(1);
+});
+
+describe("storage stall", () => {
+  const notDelivered = "storage_timeout: AnyCode could not access its storage in time. The message was not delivered. You can retry with the same idempotencyKey. If this repeats, restart AnyCode.";
+  const nothingSent = "storage_timeout: AnyCode could not access its storage in time. This attempt did not send anything. The result of an earlier attempt with the same idempotencyKey is unknown. Retry with the same idempotencyKey. If this repeats, restart AnyCode.";
+  async function stallFixture(resolvePath: (path: string) => Promise<string> = async path => path) {
+    const root = await mkdtemp(join(tmpdir(), "communication-stall-")); roots.push(root);
+    const path = join(root, "messages");
+    const writer = vi.fn(writePrivateFile);
+    const ledger = await createCommunicationLedger(path, writer, { writeDeadlineMs: 30 });
+    const post = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ state: "acknowledged", detail: "accepted" }));
+    const dispatch = createCommunicationDispatch({ ledger, resolvePath, post, storageTimeoutMs: 30, markLostGeneration: async () => false,
+      authorize: async () => ({ workspace: "/workspace", pid: 42 }) });
+    disposers.push(dispatch.dispose);
+    /** The next ledger write hangs until released. */
+    const stick = () => {
+      const hold = deferred();
+      writer.mockImplementationOnce(async (file, text) => { await hold.promise; await writePrivateFile(file, text); });
+      return hold.resolve;
+    };
+    const onDisk = async () => JSON.parse(await readFile(path, "utf8")) as Array<{ envelope: { messageId: string } }>;
+    return { ledger, writer, post, stick, onDisk, ...dispatch };
+  }
+
+  it("creates no record and posts nothing when the path never resolves, even if it resolves later", async () => {
+    const hold = deferred();
+    const f = await stallFixture(async path => { await hold.promise; return path; });
+    await expect(f.send(external, input)).rejects.toThrow(nothingSent);
+    hold.resolve();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(f.ledger.messages.size).toBe(0);
+    expect(f.post).not.toHaveBeenCalled();
+  });
+
+  it("does not claim an earlier delivery failed when a retry of its key stalls before the lookup", async () => {
+    let hung = false;
+    const f = await stallFixture(path => hung ? new Promise<string>(() => {}) : Promise.resolve(path));
+    expect(await f.send(external, input)).toMatchObject({ state: "acknowledged" });
+    hung = true;
+    await expect(f.send(external, input)).rejects.toThrow(nothingSent);
+    await expect(f.send(external, { ...input, idempotencyKey: undefined })).rejects.toThrow("The message was not delivered.");
+    expect(f.post).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops the record when acceptance times out, and a retry with the same key delivers exactly once", async () => {
+    const f = await stallFixture();
+    const release = f.stick();
+    const outcomes = await Promise.allSettled([f.send(external, input), f.send(external, input)]);
+    for (const outcome of outcomes) expect(outcome).toMatchObject({ status: "rejected", reason: { code: "storage_timeout", message: notDelivered } });
+    expect(f.post).not.toHaveBeenCalled();
+    expect(f.ledger.messages.size).toBe(0);
+    expect(f.inFlight.size).toBe(0);
+    await expect(f.send(external, input)).rejects.toThrow(notDelivered);
+    release();
+    await f.ledger.flush();
+    expect(await f.onDisk()).toEqual([]);
+    const sent = await f.send(external, input);
+    expect((await f.send(external, input)).envelope.messageId).toBe(sent.envelope.messageId);
+    expect(f.post).toHaveBeenCalledTimes(1);
+    expect((await f.onDisk()).map(entry => entry.envelope.messageId)).toEqual([sent.envelope.messageId]);
+  });
+
+  it("returns the delivered state when the final write is stuck, and the same key does not post again", async () => {
+    const f = await stallFixture();
+    let release!: () => void;
+    f.post.mockImplementationOnce(async () => { release = f.stick(); return { state: "acknowledged", detail: "accepted" }; });
+    const sent = await f.send(external, input);
+    expect(sent).toMatchObject({ state: "acknowledged", detail: "accepted" });
+    expect((await f.send(external, input)).envelope.messageId).toBe(sent.envelope.messageId);
+    expect(f.post).toHaveBeenCalledTimes(1);
+    release();
+    await vi.waitFor(async () => expect((await f.onDisk())[0]).toMatchObject({ state: "acknowledged" }));
+  });
+
+  it("gives a peer sender the same error and lets its coordinator release the reservation", async () => {
+    const f = await stallFixture();
+    f.stick();
+    let reservation: CommunicationRecord | undefined;
+    const failed = vi.fn((record: CommunicationRecord | undefined) => { expect(f.ledger.messages.has(record!.envelope.messageId)).toBe(false); });
+    const sending = f.send(session("a"), input, undefined, undefined, record => {
+      record.peer = { chainId: record.envelope.messageId, startedAt: 0, hop: 0, acceptedAt: 0, senderWorkspace: "/workspace" };
+      reservation = record;
+    }).catch(error => { failed(reservation); throw error; });
+    await expect(sending).rejects.toThrow(notDelivered);
+    expect(failed).toHaveBeenCalledTimes(1);
+    expect(f.post).not.toHaveBeenCalled();
+  });
 });

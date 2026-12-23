@@ -634,6 +634,7 @@ Services that bridge an outside channel use the same tools. See the
 | `get_session_status` or `send_message` says `not_exposed` | The session's **Sessions API** row is off. Switch it on. |
 | `get_session_status` or `send_message` says `project_not_enabled` | The project is off. Tick **Allow agents to open tasks here** in the project's sidebar **⋯** menu, or press **Enable** in the session's environment menu. |
 | Either call says `not_found` | No open session has that id. |
+| `send_message` says `storage_timeout` | AnyCode could not access its storage within a few seconds. Retry with the same `idempotencyKey`; it cannot deliver twice. The error says either that the message was not delivered, or only that this attempt did not send anything: then the result of an earlier attempt with that key is still unknown. If it repeats, restart AnyCode; see [file access stalls](troubleshooting.md#anycode-cant-read-or-write-files). |
 | `create_session` says `project_not_enabled` | Tick **Allow agents to open tasks here** in the project's sidebar **⋯** menu. |
 | `create_session` says `not_trusted` | Trust the folder first (Settings → Permissions). |
 | `create_session` says `rate_limited` or `too_many` | At most 5 per minute; active agent-opened tabs and all open tabs have separate configurable limits. Wait for work to finish or close a tab. |

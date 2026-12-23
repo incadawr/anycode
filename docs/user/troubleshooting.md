@@ -136,6 +136,30 @@ macOS; elsewhere run `claude auth login` in your terminal.
 See [engines](engines.md). Claude Orchestrate is disabled in 0.0.90 because no
 CLI version has qualified live capability evidence.
 
+## AnyCode can't read or write files
+
+This notice means the AnyCode main process has stopped getting answers from the
+file system. It normally appears within about two minutes of awake time. Saving
+settings, opening sessions and sending through the Sessions API may not work.
+The Sessions API settings page shows an error with **Retry**, and `send_message`
+answers `storage_timeout`. The cause is not known yet.
+
+- **Not now** keeps AnyCode running. The notice closes by itself if file access
+  comes back.
+- **Restart AnyCode** quits and starts the app again, which may clear the
+  problem. Running turns are stopped, as with any quit. AnyCode never restarts
+  on its own.
+
+While file access is stuck, quitting can take up to about a minute. AnyCode then
+ends its own process instead of waiting forever.
+
+To report it:
+
+1. On macOS, before you restart, run `sample <pid>` in a terminal, where `<pid>`
+   is the AnyCode main process shown in Activity Monitor, and keep the output.
+2. Attach `logs/anycode.log` (see below) and that output to the report. Look
+   for lines that start with `[fs-watchdog]`, and review files before sharing.
+
 ## Logs and crash dumps
 
 - **Problem strips:** Settings → Skills, Subagents, MCP and Plugins show loading

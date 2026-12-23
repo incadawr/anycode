@@ -1,6 +1,7 @@
 import * as nativeFs from "node:fs/promises";
 import { posix, win32 } from "node:path";
 import { performance } from "node:perf_hooks";
+import { noteFsEvent } from "./fs-watchdog.js";
 import { normalizePeerWorkspaceKey } from "./session-peer-policy.js";
 
 interface Metadata {
@@ -128,7 +129,8 @@ export function createWorkspaceFileObserver(deps: {
       } catch { partial("error"); }
     }
     let workSettled = false;
-    const work = scan(deps.workspace).finally(() => { workSettled = true; });
+    noteFsEvent("scanStart");
+    const work = scan(deps.workspace).finally(() => { workSettled = true; noteFsEvent("scanEnd"); });
     let timer: ReturnType<typeof setTimeout>;
     const interrupt = new Promise<void>(resolve => {
       cancel = () => { stopped = true; result.coverage = "unknown"; result.reason = "disposed"; resolve(); };

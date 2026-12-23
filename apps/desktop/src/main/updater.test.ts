@@ -25,6 +25,7 @@ import {
 /** In-memory fake honouring AutoUpdaterLike; captures registered listeners so a test can fire them exactly like the real library would from inside its own async work. */
 class FakeAutoUpdater implements AutoUpdaterLike {
   autoDownload = true; // electron-updater's own default (design §6: registration must flip this to false)
+  autoInstallOnAppQuit = true;
   private readonly listeners = new Map<string, (...args: never[]) => void>();
   readonly checkForUpdates = vi.fn(async () => undefined);
   readonly downloadUpdate = vi.fn(async () => undefined);

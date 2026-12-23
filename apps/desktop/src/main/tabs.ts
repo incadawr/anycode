@@ -89,6 +89,7 @@ import type { RecognizerConfigChanged } from "../shared/recognizer.js";
 import { evaluateManagedStartupTransition } from "./managed-child-startup.js";
 import { ENV_CONNECTION_ID, ENV_MODEL, ENV_REASONING_EFFORT, ENV_REASONING_EFFORT_MODEL, ENV_SUBAGENT_MAX_TURNS } from "./host-env.js";
 import type { CloseTabResult } from "../shared/tabs.js";
+import { noteFsEvent } from "./fs-watchdog.js";
 import { sessionToolEnv } from "../shared/session-env.js";
 import { ENV_MCP_SECRETS } from "../shared/mcp-secrets.js";
 import {
@@ -1309,6 +1310,11 @@ export class TabHostManager {
     return this.rootCount();
   }
 
+  /** Host processes currently attached, hidden child tabs included. */
+  liveHostCount(): number {
+    return [...this.tabs.values()].filter(tab => tab.proc).length;
+  }
+
   private rootCount(): number {
     let n = 0;
     for (const tab of this.tabs.values()) {
@@ -2288,12 +2294,14 @@ export class TabHostManager {
 
 
     child.on("spawn", () => {
+      noteFsEvent("hostSpawn");
       const span = this.perfSpawns.get(tab);
       if (span?.child === child) span.started = performance.now();
       this.logger.log(`[main] tab ${tab.tabId} host spawned (pid ${child.pid ?? "?"})`);
     });
     this.worktreeHosts.set(tab, child);
     child.once("exit", (code: number) => {
+      noteFsEvent("hostExit");
       this.observedExits.add(child);
       if (tab.childWorktree && (code !== 0 || tab.state !== "closing" || this.engineRegistrations(tab).length > 0)) this.uncertainWorktreeWriters.add(tab);
       this.handleExit(tab, child, code, startupStderr);
