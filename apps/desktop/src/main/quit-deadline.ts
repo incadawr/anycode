@@ -1,7 +1,7 @@
 /**
  * Upper bound on quitting. The JS teardown is bounded by `runTeardown`. After
  * the `quit` event no JS runs, and native cleanup waits forever for async fs
- * requests that never complete, so a short-lived detached OS process ends us.
+ * requests that never complete, so a short-lived OS process ends us.
  */
 import { spawn as nodeSpawn, type SpawnOptions } from "node:child_process";
 import { win32 } from "node:path";
@@ -61,7 +61,9 @@ export function armQuitHelper(options: {
   try {
     const { command, args } = buildQuitHelper(platform, pid, graceMs, systemRoot);
     const child = (options.spawn ?? nodeSpawn)(command, args, {
-      detached: true, stdio: "ignore", windowsHide: true, cwd: platform === "win32" ? systemRoot : "/",
+      // Windows PowerShell exits at once without a console, which is what `detached` gives it there.
+      // Attached, libuv's job object also ends the helper together with us, so it never meets a reused pid.
+      detached: platform !== "win32", stdio: "ignore", windowsHide: true, cwd: platform === "win32" ? systemRoot : "/",
     });
     child.on("error", error => log(`[main] quit helper error: ${error.name}`));
     if (child.pid === undefined) return fallback();

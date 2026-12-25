@@ -57,6 +57,12 @@ describe("armQuitHelper", () => {
     expect(kill).not.toHaveBeenCalled();
   });
 
+  it("keeps the helper attached on win32, where a detached PowerShell never runs", () => {
+    const spawnHelper = vi.fn(() => Object.assign(new EventEmitter(), { pid: 7, unref: vi.fn() }));
+    armQuitHelper({ ...base, platform: "win32", systemRoot: "D:\\Win", spawn: spawnHelper, log: vi.fn() });
+    expect(spawnHelper).toHaveBeenCalledWith(expect.stringContaining("powershell.exe"), expect.any(Array), { detached: false, stdio: "ignore", windowsHide: true, cwd: "D:\\Win" });
+  });
+
   it.each([
     ["spawn throws", () => { throw new Error("EMFILE"); }],
     ["there is no pid", () => Object.assign(new EventEmitter(), { unref: () => {} })],
