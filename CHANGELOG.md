@@ -7,6 +7,8 @@ and version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.132] - 2026-12-25
+
 ### Fixed
 
 - AnyCode no longer hangs forever on quit when file access or cleanup stops answering: it ends itself within a fixed time, at most about a minute.
